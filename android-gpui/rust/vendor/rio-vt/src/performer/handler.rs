@@ -33,8 +33,10 @@ use super::parser::{Params, ParamsIter, Parser, Perform};
 /// shorter hold drew the rest as it came, racing through the history.
 const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(1000);
 
-/// Maximum number of bytes read in one synchronized update (2MiB).
-const SYNC_BUFFER_SIZE: usize = 0x20_0000;
+/// Maximum number of bytes read in one synchronized update (16MiB). Above
+/// herdr-core's largest repaint (a 4MiB backlog limit, which a repaint may
+/// pass): past this, the rest of the update is drawn as it arrives.
+const SYNC_BUFFER_SIZE: usize = 0x100_0000;
 
 /// Number of bytes in the BSU/ESU CSI sequences.
 const SYNC_ESCAPE_LEN: usize = 8;
@@ -597,10 +599,31 @@ fn next_bsu_end(bytes: &[u8]) -> Option<usize> {
     }
 }
 
+/// Where a BSU that began in `before` (the end of the last read) and ends
+/// in `bytes` ends in `bytes`, else where the first BSU in `bytes` ends.
+fn next_bsu_end_after(before: &[u8], bytes: &[u8]) -> Option<usize> {
+    if !before.is_empty() {
+        let head = &bytes[..bytes.len().min(SYNC_ESCAPE_LEN - 1)];
+        let joined = [before, head].concat();
+        for bsu in [BSU_CSI.as_slice(), BSU_DCS.as_slice()] {
+            let spanning = memchr::memmem::find_iter(&joined, bsu)
+                .map(|at| at + bsu.len())
+                .find(|&end| end > before.len());
+            if let Some(end) = spanning {
+                return Some(end - before.len());
+            }
+        }
+    }
+    next_bsu_end(bytes)
+}
+
 #[derive(Default)]
 pub struct Processor {
     state: ProcessorState,
     parser: Parser,
+    /// The last bytes parsed outside a synchronized update, so a BSU split
+    /// across two reads still holds the rest of the second one.
+    parsed_tail: Vec<u8>,
 }
 
 impl Processor {
@@ -642,17 +665,30 @@ impl Processor {
         H: Handler,
     {
         loop {
-            let split = next_bsu_end(bytes).unwrap_or(bytes.len());
+            let split = next_bsu_end_after(&self.parsed_tail, bytes).unwrap_or(bytes.len());
+            let parsed = &bytes[..split];
             let mut performer = Performer::new(&mut self.state, handler);
-            self.parser.advance(&mut performer, &bytes[..split]);
-            bytes = &bytes[split..];
-            if bytes.is_empty() {
-                return;
+            self.parser.advance(&mut performer, parsed);
+            let keep = SYNC_ESCAPE_LEN - 1;
+            if parsed.len() >= keep {
+                self.parsed_tail.clear();
+            } else {
+                let drop = (self.parsed_tail.len() + parsed.len()).saturating_sub(keep);
+                self.parsed_tail.drain(..drop);
             }
+            self.parsed_tail.extend_from_slice(&parsed[parsed.len().saturating_sub(keep)..]);
+            bytes = &bytes[split..];
             // A BSU inside a string (an OSC payload, say) begins nothing:
             // keep parsing.
             if self.state.sync_state.timeout.pending_timeout() {
-                self.advance_sync(handler, bytes);
+                // What follows is the update's, not adjacent to these bytes.
+                self.parsed_tail.clear();
+                if !bytes.is_empty() {
+                    self.advance_sync(handler, bytes);
+                }
+                return;
+            }
+            if bytes.is_empty() {
                 return;
             }
         }

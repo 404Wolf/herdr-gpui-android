@@ -559,6 +559,29 @@ mod tests {
         assert_eq!(text_at(&session, 0, 9), "history 1");
     }
 
+    /// A repaint's BSU can be cut between two reads; the rest of the
+    /// second read is still part of the update.
+    #[test]
+    fn a_synchronized_update_whose_begin_is_split_across_reads_is_held() {
+        let (session, mut remote, _) = session();
+        remote.write_all(b"old frame").unwrap();
+        until(|| text_at(&session, 0, 9) == "old frame");
+        remote.write_all(b"\x1b[?20").unwrap();
+        // Long past the session's 20 ms read timeout: two separate reads.
+        std::thread::sleep(Duration::from_millis(150));
+        remote
+            .write_all(b"26h\x1b[H\x1b[2Jhistory 1\r\nhistory 2\r\n")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            text_at(&session, 0, 9),
+            "old frame",
+            "mid-repaint, the old frame still shows"
+        );
+        remote.write_all(b"new screen\x1b[?2026l").unwrap();
+        until(|| text_at(&session, 2, 10) == "new screen");
+    }
+
     #[test]
     fn keys_and_paste_follow_the_modes_the_program_set() {
         let (session, mut remote, _) = session();
