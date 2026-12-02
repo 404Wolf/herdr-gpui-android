@@ -972,6 +972,30 @@ mod tests {
         reply(&mut remote, b"y");
     }
 
+    /// herdr-core sends each repaint (history, then the screen) as one
+    /// synchronized update, in many frames. Arriving slowly over a phone
+    /// link, it is still held until it ends: the old frame stays, then the
+    /// new screen shows at once, instead of the history racing past.
+    #[test]
+    fn a_synchronized_repaint_arriving_slowly_is_held_until_it_ends() {
+        let (session, mut remote, _) = session();
+        remote.write_all(b"old frame").unwrap();
+        until(|| text_at(&session, 0, 9) == "old frame");
+        remote
+            .write_all(b"\x1b[?2026h\x1b[H\x1b[2Jhistory 1\r\nhistory 2\r\n")
+            .unwrap();
+        // Past the 150 ms that rio held an update for before.
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            text_at(&session, 0, 9),
+            "old frame",
+            "mid-repaint, the old frame still shows"
+        );
+        remote.write_all(b"new screen\x1b[?2026l").unwrap();
+        until(|| text_at(&session, 2, 10) == "new screen");
+        assert_eq!(text_at(&session, 0, 9), "history 1");
+    }
+
     #[test]
     fn keys_and_paste_follow_the_modes_the_program_set() {
         let (session, mut remote, _) = session();
