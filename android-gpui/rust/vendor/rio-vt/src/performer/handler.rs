@@ -26,8 +26,12 @@ use std::fmt::Write;
 use super::osc;
 use super::parser::{Params, ParamsIter, Parser, Perform};
 
-/// Maximum time before a synchronized update is aborted.
-const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
+/// Maximum time before a synchronized update is aborted. One second, as in
+/// Ghostty and the Herdr desktop app: herdr-core sends each repaint (up to
+/// a thousand history rows and the screen) as one synchronized update, and
+/// over a phone link it can take several hundred milliseconds to arrive. A
+/// shorter hold drew the rest as it came, racing through the history.
+const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// Maximum number of bytes read in one synchronized update (2MiB).
 const SYNC_BUFFER_SIZE: usize = 0x20_0000;
@@ -583,6 +587,16 @@ impl StdSyncHandler {
     }
 }
 
+/// Where the first BSU (CSI or DCS form) in `bytes` ends.
+fn next_bsu_end(bytes: &[u8]) -> Option<usize> {
+    let csi = memchr::memmem::find(bytes, &BSU_CSI).map(|at| at + BSU_CSI.len());
+    let dcs = memchr::memmem::find(bytes, &BSU_DCS).map(|at| at + BSU_DCS.len());
+    match (csi, dcs) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 #[derive(Default)]
 pub struct Processor {
     state: ProcessorState,
@@ -609,14 +623,38 @@ impl Processor {
             // the deadline itself and never reach this branch.
             if self.state.sync_state.timeout.expired() {
                 self.stop_sync(handler);
-                let mut performer = Performer::new(&mut self.state, handler);
-                self.parser.advance(&mut performer, bytes);
+                self.advance_parsed(handler, bytes);
             } else {
                 self.advance_sync(handler, bytes);
             }
         } else {
+            self.advance_parsed(handler, bytes);
+        }
+    }
+
+    /// Parse `bytes`, stopping after each BSU: once one begins a
+    /// synchronized update, the bytes after it in the same read are part
+    /// of that update and wait for its end too, instead of being drawn
+    /// before it (herdr-core's repaints begin with a BSU, then a thousand
+    /// history rows, in one read).
+    fn advance_parsed<H>(&mut self, handler: &mut H, mut bytes: &[u8])
+    where
+        H: Handler,
+    {
+        loop {
+            let split = next_bsu_end(bytes).unwrap_or(bytes.len());
             let mut performer = Performer::new(&mut self.state, handler);
-            self.parser.advance(&mut performer, bytes);
+            self.parser.advance(&mut performer, &bytes[..split]);
+            bytes = &bytes[split..];
+            if bytes.is_empty() {
+                return;
+            }
+            // A BSU inside a string (an OSC payload, say) begins nothing:
+            // keep parsing.
+            if self.state.sync_state.timeout.pending_timeout() {
+                self.advance_sync(handler, bytes);
+                return;
+            }
         }
     }
 
