@@ -803,12 +803,20 @@ final class ComposerBar {
 
     /** The keyboard showed or hid; hiding it ends typing, the text stays as ghost text. */
     void imeVisible(boolean visible) {
+        boolean changed = keyboardUp != visible;
+        keyboardUp = visible;
         if (visible) {
             if (typing) imeShown = true;
+        } else if (typing && imeShown) {
+            stopTyping();
             return;
         }
-        if (typing && imeShown) stopTyping();
+        // The cluster's first slot follows the keyboard itself ("hide" while any is up).
+        if (changed) pushGhost();
     }
+
+    /** The window's insets say the keyboard is visible (imeVisible), the composer's own or not. */
+    private boolean keyboardUp;
 
     /** Physical keys go to the draft, not the terminal, while typing. */
     boolean ownsKeys() {
@@ -951,6 +959,7 @@ final class ComposerBar {
     /** The "type" control: opens the keyboard, or closes it while it is up. */
     private void toggleTyping() {
         if (typing) hideKeyboard();
+        else if (keyboardUp) host.hideKeyboard();
         else startTyping();
     }
 
@@ -1212,6 +1221,7 @@ final class ComposerBar {
         long now = android.os.SystemClock.uptimeMillis();
         Line in = new Line();
         in.typing = typing;
+        in.keyboardUp = keyboardUp;
         in.talks = dictates
                 ? talks()
                 : java.util.Collections.emptyList();

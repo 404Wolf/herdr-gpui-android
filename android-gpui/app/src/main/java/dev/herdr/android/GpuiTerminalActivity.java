@@ -422,6 +422,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (ime && !imeShown) markUsed();
                 imeShown = ime;
                 if (composer != null) composer.imeVisible(ime);
+                // The padding just changed under the panel, the cluster and the edge strip: lay
+                // them out again with it, not only when the width changes (ScreenLayout).
+                root.post(this::applyWorkPanel);
             } else {
                 // Pre-R edge-to-edge uses adjustResize for IME and stable bars for our padding.
                 view.setPadding(insets.getStableInsetLeft(), insets.getStableInsetTop(),
@@ -684,9 +687,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
     }
 
-    /** A compact window has no room to show the rail beside the terminal. */
+    /** The cover: the same test the panel, the rail and Back use (ScreenLayout). */
     private boolean compactWindow() {
-        return getResources().getConfiguration().screenWidthDp < 600;
+        return ScreenLayout.cover(getResources().getConfiguration().screenWidthDp);
     }
 
     /**
@@ -704,8 +707,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** No room to dock the rail: the cover, or the unfolded screen while the work panel takes its half. */
     private boolean railCompact() {
-        return compactWindow() || WorkPanelLayout.splitsWithRail(getResources().getConfiguration().screenWidthDp, shellMode(),
-                panelChoice().hidden);
+        return ScreenLayout.of(null, getResources().getConfiguration().screenWidthDp, shellMode(), false,
+                panelChoice(), imeShown).railCompact;
     }
 
     /** Opens the rail as a drawer over the terminal, never narrowing it. */
@@ -1330,7 +1333,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // it too, for TalkBack and anyone the gesture doesn't suit, on the unfolded screen as on
         // the cover: a panel hidden there always has a visible way back (11-23).
         if (!shellMode()) {
-            boolean cover = getResources().getConfiguration().screenWidthDp < WorkPanelLayout.COVER_DP;
+            boolean cover = ScreenLayout.cover(getResources().getConfiguration().screenWidthDp);
             boolean panelShown = cover ? workPanelOpen : !panelChoice().hidden;
             menu.getMenu().add(0, 9, MoreMenu.USAGE, panelShown ? "Hide overview and tasks" : "Overview and tasks");
         }
@@ -1342,7 +1345,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 showReconfirm();
             }
             else if (item.getItemId() == 9) {
-                if (getResources().getConfiguration().screenWidthDp < WorkPanelLayout.COVER_DP) toggleWorkPanel(!workPanelOpen);
+                if (ScreenLayout.cover(getResources().getConfiguration().screenWidthDp)) toggleWorkPanel(!workPanelOpen);
                 else choosePanel(WorkPanelLayout.toggled(panelChoice()));
             }
             else if (item.getItemId() == 8) showUsage();
@@ -1437,11 +1440,15 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (workPanel == null || terminalRoot == null) return;
         int widthDp = getResources().getConfiguration().screenWidthDp;
         WorkPanelLayout.Choice choice = panelChoice();
+        screen = ScreenLayout.of(screen, widthDp, shellMode(), workPanelOpen, choice, imeShown);
+        if (screen.modeChanged) endPanelGestures();
+        workPanelOpen = screen.coverOpen;
         // A finger on the divider or the edge: the panel is exactly where it is, nothing kept yet.
-        boolean cover = widthDp < WorkPanelLayout.COVER_DP;
+        boolean cover = screen.cover;
         boolean coverMoving = cover && !shellMode() && !Float.isNaN(coverLive);
         WorkPanelLayout layout = Float.isNaN(panelLive) || shellMode() || cover
-                ? WorkPanelLayout.of(widthDp, shellMode(), workPanelOpen || coverMoving, choice) : WorkPanelLayout.live(widthDp, panelLive);
+                ? (coverMoving ? WorkPanelLayout.of(widthDp, shellMode(), true, choice) : screen.panel)
+                : WorkPanelLayout.live(widthDp, panelLive);
         int rootWidth = root().getWidth();
         // The cover's page follows the finger, then settles (coverSettle animates it); docked it never moves.
         if (!coverSettling) {
@@ -1466,6 +1473,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     rootWidth - (layout.shown ? width : 0), rootWidth, origin[0]);
         }
 
+    }
+
+    /** The screen's last layout (ScreenLayout): folded or not, the cover's page, the keyboard. */
+    private ScreenLayout screen;
+
+    /**
+     * Folded or unfolded under a finger or a settling page: what it was doing
+     * belonged to the other layout, so it ends here and the page sits where the
+     * new layout puts it (a cancelled settle never runs its end action).
+     */
+    private void endPanelGestures() {
+        panelLive = Float.NaN;
+        coverLive = Float.NaN;
+        coverSettling = false;
+        reopenPanelAfterFile = false;
+        if (workPanel == null) return;
+        workPanel.view().animate().cancel();
+        workPanel.view().setTranslationX(0);
     }
 
     private View root() {
@@ -2772,10 +2797,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // cover must not keep half the terminal covered by the rail, and unfolding
         // restores what the user asked for.
         // Item 83: the stored choice is open, minimized to a strip, or closed.
-        int widthDp = getResources().getConfiguration().screenWidthDp;
         // A drawer open across the fold ends here: it never decides the docked choice.
         railPanel = storedRailPanel();
-        RailPanel.Shown next = RailPanel.Shown.configured(railPanel, widthDp >= 600 && !railCompact(), shellMode());
+        RailPanel.Shown next = RailPanel.Shown.configured(railPanel, !railCompact(), shellMode());
         boolean opening = next.open && !sidebarOpen;
         setRailShown(next);
         applySidebarWidth();
@@ -5753,6 +5777,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (update.equals(posture)) return;
                 posture = update;
                 applyPosture();
+                applyWorkPanel();
             }));
         }
     }

@@ -102,7 +102,10 @@ public final class PanelModelTest {
     @Test public void theActivityPlacesThePanelAndRoutesBackTypingAndQuotes() throws IOException {
         String gta = TerminalSource.text();
         assertTrue(gta.contains("return railShown().drawer(railCompact());"));
-        assertTrue(gta.contains("WorkPanelLayout.splitsWithRail(getResources().getConfiguration().screenWidthDp, shellMode(),"));
+        // The rail's room comes from the one screen layout (ScreenLayout: the cover, or the unfolded split).
+        assertTrue(gta.contains("return ScreenLayout.of(null, getResources().getConfiguration().screenWidthDp, shellMode(), false,"));
+        assertTrue(new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/ScreenLayout.java")),
+                StandardCharsets.UTF_8).contains("cover || WorkPanelLayout.splitsWithRail(widthDp, shell, c.hidden)"));
         assertTrue(gta.contains("if (workPanelBack()) return;"));
         assertTrue(gta.contains("@Override public boolean typing() { return imeShown || (composer != null && composer.busy() != null); }"));
         assertTrue(gta.contains("private void quoteToDraft(String header, String text)"));

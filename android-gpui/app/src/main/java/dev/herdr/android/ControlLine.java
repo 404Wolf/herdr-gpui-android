@@ -19,6 +19,11 @@ final class ControlLine {
     /** What the controls' line shows: its state, for {@link #controls(State, int)}. */
     static class State {
         boolean typing;
+        /**
+         * The window's insets say the keyboard is up, whoever raised it (the app for a
+         * waiting agent, the terminal's own input, one the system kept across a fold).
+         */
+        boolean keyboardUp;
         /** "talk"'s words from the fullest to the shortest; none without dictation. */
         List<GhostText.Control> talks = java.util.Collections.emptyList();
         boolean recording;
@@ -204,7 +209,9 @@ final class ControlLine {
         java.util.List<GhostText.Control> out = new java.util.ArrayList<>();
         // The keyboard up: the same slot, the same width, says "hide" and puts it away (Back and a
         // downward swipe do too). It was an untappable rule here until asks 9 and 10.
-        out.add(in.typing ? new GhostText.Control("type", "hide", "dim") : new GhostText.Control("type", "type", "dim"));
+        // Any keyboard over the window, not only the composer's: one left up must always have a way down.
+        out.add(in.typing || in.keyboardUp ? new GhostText.Control("type", "hide", "dim")
+                : new GhostText.Control("type", "type", "dim"));
         if (!in.talks.isEmpty()) {
             GhostText.Control t = in.talks.get(in.talks.size() - 1);
             out.add(new GhostText.Control("talk", padded(t.spans, TALK_SLOT)));

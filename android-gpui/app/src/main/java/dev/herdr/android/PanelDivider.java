@@ -179,7 +179,9 @@ final class PanelDivider {
         edge.setVisibility(movable && edgeShows ? View.VISIBLE : View.GONE);
         // The strip sits where the thumb is: the lower half, above the icon cluster.
         if (edge.getParent() instanceof View && edge.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            int heightDp = Math.round(((View) edge.getParent()).getHeight() / density());
+            // The room it lives in: inside the root's padding, which the keyboard and bars set.
+            View parent = (View) edge.getParent();
+            int heightDp = Math.round((parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom()) / density());
             FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) edge.getLayoutParams();
             int bottom = dp(WorkPanelLayout.edgeBottomDp(heightDp));
             if (at.bottomMargin != bottom || at.gravity != (Gravity.END | Gravity.BOTTOM)) {
