@@ -4,6 +4,7 @@
 use crate::{
     model::{self, Command, Palette},
     remote::{self, Error, Result},
+    submit::Submit,
 };
 use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
@@ -160,8 +161,23 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Text { text } => session.type_text(text),
         Command::Keys { keys } => keys.iter().all(|key| send_key(session, key)),
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
-        Command::Compose { text } => session.paste(text) && send_key(session, "enter"),
+        Command::Compose { text } => compose(session, text, Submit::Enter),
         Command::Close => false,
+    }
+}
+
+/// A composer message: one paste, then submitted as `submit` says. Escape,
+/// the pause and Enter queue in order behind the paste, so no other input
+/// lands between them.
+pub(crate) fn compose(session: &Session, text: &str, submit: Submit) -> bool {
+    if !session.paste(text) {
+        return false;
+    }
+    match submit {
+        Submit::Enter => send_key(session, "enter"),
+        Submit::LeaveInsertThenEnter => {
+            session.escape() && session.pause(crate::submit::ESCAPE_GAP) && send_key(session, "enter")
+        }
     }
 }
 
@@ -190,7 +206,9 @@ fn send_key(session: &Session, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Command, close, input, send, theme};
+    use super::{Command, close, compose, input, send, theme};
+    use crate::submit::{ESCAPE_GAP, Submit};
+    use std::time::Instant;
     use crate::{model, remote::Error};
     use gpui_rio::Session;
     use std::{io::Read, os::unix::net::UnixStream, time::Duration};
@@ -245,6 +263,50 @@ mod tests {
         let mut received = vec![0; expected.len()];
         remote.read_exact(&mut received).unwrap();
         assert_eq!(received, expected);
+    }
+
+    /// A live-only composer message to Antigravity in Vim Insert mode: the
+    /// paste, Escape, then Enter as a write of its own after the gap, so the
+    /// program never reads ESC CR (Alt+Enter, a newline). Raw keys are as
+    /// before, Escape and Enter included, and so is a plain compose.
+    #[test]
+    fn a_compose_that_leaves_insert_mode_sends_escape_then_enter_apart() {
+        let (local, mut remote) = UnixStream::pair().unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        remote
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let session = Session::start(
+            local.try_clone().unwrap(),
+            local,
+            |_, _| {},
+            theme(&model::palette()),
+            80,
+            24,
+        )
+        .unwrap();
+        let mut read = |expected: &[u8]| {
+            let mut received = vec![0; expected.len()];
+            remote.read_exact(&mut received).unwrap();
+            assert_eq!(received, expected);
+            Instant::now()
+        };
+        let before = Instant::now();
+        assert!(compose(&session, "one\ntwo", Submit::LeaveInsertThenEnter));
+        read(b"one\rtwo\x1b");
+        // Enter waits the whole gap behind Escape.
+        assert!(read(b"\r").duration_since(before) >= ESCAPE_GAP);
+        assert!(compose(&session, "a\nb", Submit::Enter));
+        read(b"a\rb\r");
+        assert!(send(
+            &session,
+            &Command::Keys {
+                keys: ["esc", "enter"].map(String::from).to_vec()
+            }
+        ));
+        read(b"\x1b\r");
     }
 
     #[test]

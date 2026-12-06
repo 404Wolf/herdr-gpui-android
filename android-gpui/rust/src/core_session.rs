@@ -3607,94 +3607,185 @@ mod connection_tests {
         assert!(runtime.join().unwrap().is_ok());
         peer.join().unwrap();
     }
+    /// A session attached to one live terminal `t1` with these labels, whose
+    /// core writes each `paint` on the attach's channel when sent and passes
+    /// on, with its arrival time, everything the phone types on that channel.
+    struct HeldFixture {
+        owner: Arc<Session>,
+        paint: mpsc::SyncSender<&'static [u8]>,
+        typed: mpsc::Receiver<(Instant, Vec<u8>)>,
+        runtime: std::thread::JoinHandle<Result<()>>,
+        peer: std::thread::JoinHandle<()>,
+    }
+    impl HeldFixture {
+        fn start(labels: Value) -> Self {
+            let (phone, mut core) = UnixStream::pair().unwrap();
+            core.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+            let (commands, rx) = mpsc::sync_channel(256);
+            let owner = Arc::new(Session {
+                id: 0,
+                state: Mutex::new(State::new(json!({"revision":0,"panes":[]}))),
+                cancel: CancellationToken::new(),
+                commands,
+                focus: Mutex::new(None),
+                heard: crate::remote::Heard::default(),
+                visible: std::sync::atomic::AtomicBool::new(true),
+                uses: Box::leak(Box::new(crate::remote::LastUse::new())),
+            });
+            let worker = owner.clone();
+            let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, true, rx));
+            let (paint, paint_rx) = mpsc::sync_channel::<&'static [u8]>(4);
+            let (typed, typed_rx) = mpsc::sync_channel(8);
+            let peer = std::thread::spawn(move || {
+                let mut hello = String::new();
+                read_hello(&core, &mut hello);
+                core.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"generation\":1,\"core\":{\"id\":\"fixture\"},\"framed\":true}}\n").unwrap();
+                let mut decoder = Decoder::default();
+                for expected in ["events.subscribe", "terminal.list", "doc.get", "doc.get", "terminal.attach"] {
+                    let request: Value = serde_json::from_slice(&frame(&mut core, &mut decoder).bytes).unwrap();
+                    assert_eq!(request["method"], expected);
+                    let result = match expected {
+                        "events.subscribe" => json!({"channel":1,"seq":0,"terminals":[]}),
+                        "terminal.list" => json!({"terminals":[{"address":"t1","state":"live","labels":labels,"cwd":"/tmp"}]}),
+                        "doc.get" => json!({"value":null,"version":0}),
+                        _ => json!({"channel":2}),
+                    };
+                    let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+                    write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                }
+                // Everything the phone types on the attach's channel, and each
+                // paint the test asks for (the first paint only when it does).
+                let until = Instant::now() + Duration::from_secs(20);
+                while Instant::now() < until {
+                    if let Ok(bytes) = paint_rx.try_recv() {
+                        write_frame(&mut core, 2, 0, bytes).unwrap();
+                    }
+                    let mut bytes = [0; 4096];
+                    match core.read(&mut bytes) {
+                        Ok(0) => break,
+                        Ok(n) => decoder.bytes.extend_from_slice(&bytes[..n]),
+                        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                        Err(_) => break,
+                    }
+                    while let Some(frame) = decoder.next().unwrap() {
+                        if frame.channel == 2 && frame.kind == DATA {
+                            typed.send((Instant::now(), frame.bytes)).unwrap();
+                        }
+                    }
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while lock(&owner.state).render_id == 0 {
+                assert!(Instant::now() < until, "never attached");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Self { owner, paint, typed: typed_rx, runtime, peer }
+        }
+        fn attach(&self) -> u64 {
+            lock(&self.owner.state).render_id
+        }
+        /// Paints `bytes` and waits until the phone's screen shows `shown`.
+        fn paint(&self, bytes: &'static [u8], shown: &str) {
+            self.paint.send(bytes).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let ready = {
+                    let state = lock(&self.owner.state);
+                    state.painted && state.terminal.as_ref().is_some_and(|t| t.live_screen_text().contains(shown))
+                };
+                if ready {
+                    return;
+                }
+                assert!(Instant::now() < until, "never painted {shown:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        fn next(&self) -> (Instant, Vec<u8>) {
+            self.typed.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+        /// Asserts nothing more was typed, and ends the session.
+        fn finish(self) {
+            assert!(self.typed.recv_timeout(Duration::from_millis(300)).is_err());
+            self.owner.cancel.cancel();
+            assert!(self.runtime.join().unwrap().is_ok());
+            self.peer.join().unwrap();
+        }
+    }
     /// Stage 1's one-tap send: a held message is typed only into the attach
     /// that was on screen at the tap, after its first paint, as one paste
     /// then Enter; a stale or unpainted attach gets nothing (E5, E7, E14).
     #[test]
     fn a_held_message_is_typed_only_into_the_painted_attach_it_was_tapped_over() {
         use crate::remote::{Typed, compose_on};
-        let (phone, mut core) = UnixStream::pair().unwrap();
-        core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        let (commands, rx) = mpsc::sync_channel(256);
-        let owner = Arc::new(Session {
-            id: 0,
-            state: Mutex::new(State::new(json!({"revision":0,"panes":[]}))),
-            cancel: CancellationToken::new(),
-            commands,
-            focus: Mutex::new(None),
-            heard: crate::remote::Heard::default(),
-            visible: std::sync::atomic::AtomicBool::new(true),
-            uses: Box::leak(Box::new(crate::remote::LastUse::new())),
-        });
-        let worker = owner.clone();
-        let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, true, rx));
-        let (paint, paint_rx) = mpsc::sync_channel::<()>(1);
-        let (typed, typed_rx) = mpsc::sync_channel(8);
-        let peer = std::thread::spawn(move || {
-            let mut hello = String::new();
-            read_hello(&core, &mut hello);
-            core.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"generation\":1,\"core\":{\"id\":\"fixture\"},\"framed\":true}}\n").unwrap();
-            let mut decoder = Decoder::default();
-            for expected in ["events.subscribe", "terminal.list", "doc.get", "doc.get", "terminal.attach"] {
-                let request: Value = serde_json::from_slice(&frame(&mut core, &mut decoder).bytes).unwrap();
-                assert_eq!(request["method"], expected);
-                let result = match expected {
-                    "events.subscribe" => json!({"channel":1,"seq":0,"terminals":[]}),
-                    "terminal.list" => json!({"terminals":[{"address":"t1","state":"live","labels":{},"cwd":"/tmp"}]}),
-                    "doc.get" => json!({"value":null,"version":0}),
-                    _ => json!({"channel":2}),
-                };
-                let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
-                write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
-            }
-            // The first paint comes only when the test says so.
-            paint_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            write_frame(&mut core, 2, 0, b"$ ").unwrap();
-            // Everything the phone types on the attach's channel from now on.
-            let until = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < until {
-                let mut bytes = [0; 4096];
-                match core.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(n) => decoder.bytes.extend_from_slice(&bytes[..n]),
-                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-                    Err(_) => break,
-                }
-                while let Some(frame) = decoder.next().unwrap() {
-                    if frame.channel == 2 && frame.kind == DATA {
-                        typed.send(frame.bytes).unwrap();
-                    }
-                }
-            }
-        });
-        let until = Instant::now() + Duration::from_secs(20);
-        while lock(&owner.state).render_id == 0 {
-            assert!(Instant::now() < until, "never attached");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let attach = lock(&owner.state).render_id;
+        let fixture = HeldFixture::start(json!({}));
+        let attach = fixture.attach();
         let wait = Duration::from_secs(5);
         // Attached but not painted yet: nothing is typed.
-        assert_eq!(compose_on(&owner, attach, "too early", wait), Typed::Unwritten);
-        paint.send(()).unwrap();
-        while !lock(&owner.state).painted {
-            assert!(Instant::now() < until, "never painted");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(compose_on(&fixture.owner, attach, "too early", wait), Typed::Unwritten);
+        fixture.paint(b"$ ", "$");
         // Another attach than the one on screen (an older tap): nothing is typed.
-        assert_eq!(compose_on(&owner, attach + 1, "stale tap", wait), Typed::Unwritten);
-        assert_eq!(compose_on(&owner, 0, "no attach", wait), Typed::Unwritten);
+        assert_eq!(compose_on(&fixture.owner, attach + 1, "stale tap", wait), Typed::Unwritten);
+        assert_eq!(compose_on(&fixture.owner, 0, "no attach", wait), Typed::Unwritten);
         // The attach on screen: one paste, then Enter, in that order.
-        assert_eq!(compose_on(&owner, attach, "go\nnow", wait), Typed::Written);
-        assert_eq!(typed_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"go\rnow");
-        assert_eq!(typed_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"\r");
+        assert_eq!(compose_on(&fixture.owner, attach, "go\nnow", wait), Typed::Written);
+        assert_eq!(fixture.next().1, b"go\rnow");
+        assert_eq!(fixture.next().1, b"\r");
         // Nothing else was typed: not the early tap, not the stale ones.
-        assert!(typed_rx.recv_timeout(Duration::from_millis(300)).is_err());
-        owner.cancel.cancel();
-        assert!(runtime.join().unwrap().is_ok());
-        peer.join().unwrap();
+        let owner = fixture.owner.clone();
+        fixture.finish();
         // The session is gone: a later tap writes nothing.
         assert_eq!(compose_on(&owner, attach, "after the end", wait), Typed::Unwritten);
+    }
+    /// Antigravity's prompt with bracketed paste on and this status line.
+    const AGY_INSERT: &[u8] = b"\x1b[?2004h\xe2\x97\x8f Done.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts   auto \xc2\xb7 Gemini";
+    const AGY_INSERT_KITTY: &[u8] = b"\x1b[>1u\x1b[H\x1b[2J\xe2\x97\x8f Done again.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts";
+    const AGY_NORMAL: &[u8] = b"\x1b[?2004h\x1b[H\x1b[2J\xe2\x97\x8f Idle.\r\n\r\n> \r\n\r\n? for shortcuts   auto \xc2\xb7 Gemini";
+    /// Antigravity with Vim mode on, in Insert mode, where Enter inserts a
+    /// newline: the held message is pasted, Escape leaves Insert mode, and
+    /// Enter, a write of its own after a pause, submits it once. A multiline
+    /// message stays one bracketed paste, its line breaks inside it.
+    #[test]
+    fn a_held_message_to_antigravity_in_vim_insert_mode_leaves_insert_mode_then_submits_once() {
+        use crate::remote::{Typed, compose_on};
+        let fixture = HeldFixture::start(json!({"agent.kind":"agy"}));
+        let attach = fixture.attach();
+        let wait = Duration::from_secs(5);
+        fixture.paint(AGY_INSERT, "-- INSERT --");
+        let before = Instant::now();
+        assert_eq!(compose_on(&fixture.owner, attach, "fix the tests", wait), Typed::Written);
+        assert_eq!(fixture.next().1, b"\x1b[200~fix the tests\x1b[201~");
+        assert_eq!(fixture.next().1, b"\x1b");
+        let (entered, enter) = fixture.next();
+        assert_eq!(enter, b"\r");
+        // Not read together as Alt+Enter: Enter waits the whole gap.
+        assert!(entered.duration_since(before) >= crate::submit::ESCAPE_GAP);
+        // Multiline, and under the kitty keyboard protocol, where Escape is CSI 27 u.
+        fixture.paint(AGY_INSERT_KITTY, "again");
+        assert_eq!(compose_on(&fixture.owner, attach, "one\ntwo\nthree", wait), Typed::Written);
+        assert_eq!(fixture.next().1, b"\x1b[200~one\rtwo\rthree\x1b[201~");
+        assert_eq!(fixture.next().1, b"\x1b[27u");
+        assert_eq!(fixture.next().1, b"\r");
+        // Normal mode (or Vim mode off): Enter submits, and no Escape is sent,
+        // which there would cancel a running turn.
+        fixture.paint(AGY_NORMAL, "Idle.");
+        assert_eq!(compose_on(&fixture.owner, attach, "a\nb", wait), Typed::Written);
+        assert_eq!(fixture.next().1, b"\x1b[200~a\rb\x1b[201~");
+        assert_eq!(fixture.next().1, b"\r");
+        fixture.finish();
+    }
+    /// The same screen in another agent's pane: paste and Enter, never Escape.
+    #[test]
+    fn a_held_message_to_claude_or_codex_is_pasted_and_entered_whatever_the_screen_shows() {
+        use crate::remote::{Typed, compose_on};
+        for kind in ["claude", "codex"] {
+            let fixture = HeldFixture::start(json!({"agent.kind":kind}));
+            let attach = fixture.attach();
+            fixture.paint(AGY_INSERT, "-- INSERT --");
+            assert_eq!(compose_on(&fixture.owner, attach, "x\ny", Duration::from_secs(5)), Typed::Written);
+            assert_eq!(fixture.next().1, b"\x1b[200~x\ry\x1b[201~", "{kind}");
+            assert_eq!(fixture.next().1, b"\r", "{kind}");
+            fixture.finish();
+        }
     }
     #[test]
     fn a_coalesced_attach_reply_initial_resize_and_paint_are_all_applied_without_echo() {

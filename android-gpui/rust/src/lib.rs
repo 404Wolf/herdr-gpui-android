@@ -17,6 +17,8 @@ pub mod shell;
 #[cfg(all(feature = "remote", unix))]
 mod snapshot;
 #[cfg(all(feature = "remote", unix))]
+mod submit;
+#[cfg(all(feature = "remote", unix))]
 mod ghost_bridge;
 /// Agent question dialogs read from the screen, answered from native controls.
 #[cfg(all(feature = "remote", unix))]

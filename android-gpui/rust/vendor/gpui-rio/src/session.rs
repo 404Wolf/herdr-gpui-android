@@ -27,7 +27,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Input chunks waiting for the writer. A full queue refuses more input
@@ -106,6 +106,9 @@ pub struct Session {
 enum Input {
     Typed(Vec<u8>),
     Reply(Vec<u8>),
+    /// Nothing written for this long: the next write reaches the program
+    /// as a read of its own (see [`Session::pause`]).
+    Pause(Duration),
 }
 
 impl Session {
@@ -216,6 +219,12 @@ impl Session {
                     let (to, bytes): (&mut Box<dyn Write + Send>, Vec<u8>) = match write {
                         Input::Typed(bytes) => (&mut input, bytes),
                         Input::Reply(bytes) => (answers.as_mut().unwrap_or(&mut input), bytes),
+                        Input::Pause(gap) => {
+                            // This thread only writes input: the pause holds
+                            // back later input, in order, and nothing else.
+                            thread::sleep(gap);
+                            continue;
+                        }
                     };
                     if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
                         break;
@@ -276,26 +285,14 @@ impl Session {
     /// The rows on screen as text: trailing blanks and blank last rows trimmed.
     pub fn screen_text(&self) -> String {
         let grid = self.grid.lock();
-        let offset = grid.display_offset() as i32;
-        let mut text = String::new();
-        for row in 0..grid.screen_lines() as i32 {
-            let start = text.len();
-            for column in 0..grid.columns() {
-                let pos = Pos::new(Line(row - offset), Column(column));
-                if grid.grid[pos].wide() == Wide::Spacer {
-                    continue;
-                }
-                text.extend(
-                    grid.grid
-                        .cell_text(pos)
-                        .map(|c| if c == '\0' { ' ' } else { c }),
-                );
-            }
-            text.truncate(start + text[start..].trim_end().len());
-            text.push('\n');
-        }
-        text.truncate(text.trim_end().len());
-        text
+        let offset = grid.display_offset();
+        rows_text(&grid, offset)
+    }
+
+    /// [`Self::screen_text`] of the live screen, wherever the view is
+    /// scrolled: what the program shows now.
+    pub fn live_screen_text(&self) -> String {
+        rows_text(&self.grid.lock(), 0)
     }
 
     /// The palette colour queries are answered with.
@@ -444,6 +441,31 @@ impl Session {
         self.write(bytes)
     }
 
+    /// Escape that no reader can take for the start of a longer key: the
+    /// kitty keyboard protocol's CSI 27 u when the program turned it on,
+    /// else a lone ESC, which a program tells from Alt+key only by the
+    /// pause after it (see [`Self::pause`]). Ordinary Escape keys keep
+    /// [`Self::key`]'s plain ESC.
+    pub fn escape_bytes(&self) -> Vec<u8> {
+        if self.follow_input().intersects(Mode::KITTY_KEYBOARD_PROTOCOL) {
+            b"\x1b[27u".to_vec()
+        } else {
+            b"\x1b".to_vec()
+        }
+    }
+
+    /// Writes [`Self::escape_bytes`]. False when the input queue is full.
+    pub fn escape(&self) -> bool {
+        let bytes = self.escape_bytes();
+        self.write(bytes)
+    }
+
+    /// Holds back the input queued after this for `gap`, in order, so it
+    /// reaches the program as a read of its own. False when the queue is full.
+    pub fn pause(&self, gap: Duration) -> bool {
+        self.input.try_send(Input::Pause(gap)).is_ok()
+    }
+
     /// What [`Self::key`] would send for `key` now, without sending it;
     /// None when it is not a terminal key.
     pub fn key_bytes(&self, key: &KeyPress) -> Option<Vec<u8>> {
@@ -550,6 +572,30 @@ impl Session {
     fn write(&self, bytes: Vec<u8>) -> bool {
         bytes.is_empty() || self.input.try_send(Input::Typed(bytes)).is_ok()
     }
+}
+
+/// The screen's rows as text, `offset` rows back in history: trailing blanks
+/// and blank last rows trimmed.
+fn rows_text(grid: &Crosswords<Listener>, offset: usize) -> String {
+    let mut text = String::new();
+    for row in 0..grid.screen_lines() as i32 {
+        let start = text.len();
+        for column in 0..grid.columns() {
+            let pos = Pos::new(Line(row - offset as i32), Column(column));
+            if grid.grid[pos].wide() == Wide::Spacer {
+                continue;
+            }
+            text.extend(
+                grid.grid
+                    .cell_text(pos)
+                    .map(|c| if c == '\0' { ' ' } else { c }),
+            );
+        }
+        text.truncate(start + text[start..].trim_end().len());
+        text.push('\n');
+    }
+    text.truncate(text.trim_end().len());
+    text
 }
 
 struct Reader {

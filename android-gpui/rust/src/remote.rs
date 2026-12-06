@@ -1,5 +1,6 @@
 //! herdr-core sessions over embedded SSH. No TUI bridge or binary projection.
 use crate::model;
+use crate::submit::Submit;
 #[cfg(feature = "android-ui")]
 use gpui_rio::ghost::PromptKind;
 use herdr_remote_transport::{CancellationToken, Config, Credentials, IrohTarget, Transport};
@@ -1026,7 +1027,14 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
         return Err(Error::StaleTarget);
     }
     let terminal = state.terminal.as_ref().ok_or(Error::StaleTarget)?;
-    let sent = crate::shell::send(terminal, &model::parse_command(raw)?);
+    let sent = match model::parse_command(raw)? {
+        // A composer message submits as the program on screen needs.
+        model::Command::Compose { text } => {
+            let submit = Submit::for_view(&state.view, &terminal.live_screen_text());
+            crate::shell::compose(terminal, &text, submit)
+        }
+        command => crate::shell::send(terminal, &command),
+    };
     Ok(json!({"queued":sent}).to_string())
 }
 /// Create a shell using herdr-app labels, or end the selected terminal.
@@ -1060,7 +1068,9 @@ fn action_reply(reply: std::result::Result<Result<String>, mpsc::RecvTimeoutErro
 }
 /// Types a held message into the attach `attach` (the phone's AttachId, the
 /// one on screen when Wolf tapped Send): its paste, then Enter, both on that
-/// attach's stream or not at all. Blocks the caller (the outbox's own
+/// attach's stream or not at all. Antigravity in Vim Insert mode gets the
+/// paste and Escape, then Enter as a second write after `submit::ESCAPE_GAP`;
+/// should that second write fail, the outcome is `unsure`. Blocks the caller (the outbox's own
 /// thread) until the session thread wrote it. `{"outcome": ..}` is
 /// `written` (every byte left for that attach; nothing says it arrived),
 /// `unwritten` (nothing was written: that attach is gone or not painted,
@@ -1085,7 +1095,9 @@ fn composable(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duration) -> Typed {
-    let parts = {
+    // The paste and how it is submitted; Enter last, after a pause of its
+    // own when the program needs Escape first (see `Submit`).
+    let (parts, then_enter) = {
         let state = lock(&owner.state);
         // Checked again by the session thread just before it writes; this
         // check only spares encoding for an attach that is already gone.
@@ -1105,8 +1117,29 @@ pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duratio
         let Some(enter) = terminal.key_bytes(&enter) else {
             return Typed::Unwritten;
         };
-        vec![terminal.paste_bytes(text), enter]
+        let paste = terminal.paste_bytes(text);
+        match Submit::for_view(&state.view, &terminal.live_screen_text()) {
+            Submit::Enter => (vec![paste, enter], None),
+            Submit::LeaveInsertThenEnter => (vec![paste, terminal.escape_bytes()], Some(enter)),
+        }
     };
+    let typed = write_compose(owner, attach, parts, wait);
+    let Some(enter) = then_enter else {
+        return typed;
+    };
+    if typed != Typed::Written {
+        return typed;
+    }
+    // This is the outbox's own thread: the pause blocks nothing else.
+    std::thread::sleep(crate::submit::ESCAPE_GAP);
+    match write_compose(owner, attach, vec![enter], wait) {
+        Typed::Written => Typed::Written,
+        // The paste was written: it may sit unsent in the input box.
+        Typed::Unwritten | Typed::Unsure => Typed::Unsure,
+    }
+}
+/// One write of `parts` to the attach `attach`, on the session thread.
+fn write_compose(owner: &Session, attach: u64, parts: Vec<Vec<u8>>, wait: Duration) -> Typed {
     let (tx, rx) = mpsc::sync_channel(1);
     if owner
         .commands
