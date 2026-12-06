@@ -3740,10 +3740,11 @@ mod connection_tests {
     const AGY_INSERT: &[u8] = b"\x1b[?2004h\xe2\x97\x8f Done.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts   auto \xc2\xb7 Gemini";
     const AGY_INSERT_KITTY: &[u8] = b"\x1b[>1u\x1b[H\x1b[2J\xe2\x97\x8f Done again.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts";
     const AGY_NORMAL: &[u8] = b"\x1b[?2004h\x1b[H\x1b[2J\xe2\x97\x8f Idle.\r\n\r\n> \r\n\r\n? for shortcuts   auto \xc2\xb7 Gemini";
-    /// Antigravity with Vim mode on, in Insert mode, where Enter inserts a
-    /// newline: the held message is pasted, Escape leaves Insert mode, and
-    /// Enter, a write of its own after a pause, submits it once. A multiline
-    /// message stays one bracketed paste, its line breaks inside it.
+    /// Antigravity with Vim mode on, in Insert mode after the paste, where
+    /// Enter inserts a newline: the held message is pasted, Escape leaves
+    /// Insert mode, and Enter, a write of its own after a pause, submits it
+    /// once. A multiline message stays one bracketed paste, its line breaks
+    /// inside it.
     #[test]
     fn a_held_message_to_antigravity_in_vim_insert_mode_leaves_insert_mode_then_submits_once() {
         use crate::remote::{Typed, compose_on};
@@ -3771,8 +3772,24 @@ mod connection_tests {
         assert_eq!(compose_on(&fixture.owner, attach, "a\nb", wait), Typed::Written);
         assert_eq!(fixture.next().1, b"\x1b[200~a\rb\x1b[201~");
         assert_eq!(fixture.next().1, b"\r");
+        // Normal mode before the paste, Insert after it (the paste switched
+        // modes): the screen the paste left decides, so Escape goes first.
+        let typing = std::thread::spawn({
+            let owner = fixture.owner.clone();
+            move || compose_on(&owner, attach, "from normal", wait)
+        });
+        let (pasted, paste) = fixture.next();
+        assert_eq!(paste, b"\x1b[200~from normal\x1b[201~");
+        fixture.paint(AGY_INSERT_AFTER_PASTE, "Pasted.");
+        let (escaped, escape) = fixture.next();
+        assert_eq!(escape, b"\x1b[27u", "the kitty keyboard is still on");
+        assert!(escaped.duration_since(pasted) >= crate::submit::PASTE_GAP);
+        assert_eq!(fixture.next().1, b"\r");
+        assert_eq!(typing.join().unwrap(), Typed::Written);
         fixture.finish();
     }
+    const AGY_INSERT_AFTER_PASTE: &[u8] =
+        b"\x1b[H\x1b[2J\xe2\x97\x8f Pasted.\r\n\r\n> from normal\r\n\r\n-- INSERT --  ? for shortcuts";
     /// The same screen in another agent's pane: paste and Enter, never Escape.
     #[test]
     fn a_held_message_to_claude_or_codex_is_pasted_and_entered_whatever_the_screen_shows() {

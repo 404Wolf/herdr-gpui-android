@@ -1030,7 +1030,7 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
     let sent = match model::parse_command(raw)? {
         // A composer message submits as the program on screen needs.
         model::Command::Compose { text } => {
-            let submit = Submit::for_view(&state.view, &terminal.live_screen_text());
+            let submit = Submit::for_view(&state.view);
             crate::shell::compose(terminal, &text, submit)
         }
         command => crate::shell::send(terminal, &command),
@@ -1068,9 +1068,10 @@ fn action_reply(reply: std::result::Result<Result<String>, mpsc::RecvTimeoutErro
 }
 /// Types a held message into the attach `attach` (the phone's AttachId, the
 /// one on screen when Wolf tapped Send): its paste, then Enter, both on that
-/// attach's stream or not at all. Antigravity in Vim Insert mode gets the
-/// paste and Escape, then Enter as a second write after `submit::ESCAPE_GAP`;
-/// should that second write fail, the outcome is `unsure`. Blocks the caller (the outbox's own
+/// attach's stream or not at all. An idle Antigravity gets the paste, then,
+/// with its screen as the paste left it, Escape and Enter after
+/// `submit::ESCAPE_GAP` in Vim Insert mode, else Enter, each a write of its
+/// own; should one of those fail, the outcome is `unsure`. Blocks the caller (the outbox's own
 /// thread) until the session thread wrote it. `{"outcome": ..}` is
 /// `written` (every byte left for that attach; nothing says it arrived),
 /// `unwritten` (nothing was written: that attach is gone or not painted,
@@ -1118,9 +1119,9 @@ pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duratio
             return Typed::Unwritten;
         };
         let paste = terminal.paste_bytes(text);
-        match Submit::for_view(&state.view, &terminal.live_screen_text()) {
+        match Submit::for_view(&state.view) {
             Submit::Enter => (vec![paste, enter], None),
-            Submit::LeaveInsertThenEnter => (vec![paste, terminal.escape_bytes()], Some(enter)),
+            Submit::AfterPaste => (vec![paste], Some(enter)),
         }
     };
     let typed = write_compose(owner, attach, parts, wait);
@@ -1130,8 +1131,25 @@ pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duratio
     if typed != Typed::Written {
         return typed;
     }
-    // This is the outbox's own thread: the pause blocks nothing else.
-    std::thread::sleep(crate::submit::ESCAPE_GAP);
+    // This is the outbox's own thread: the waits block nothing else. Another
+    // attach on screen meanwhile reads as no badge; its Enter is refused.
+    let screen = || {
+        let state = lock(&owner.state);
+        match &state.terminal {
+            Some(terminal) if state.render_id == attach => terminal.live_screen_text(),
+            _ => String::new(),
+        }
+    };
+    if crate::submit::leaves_insert_after_paste(screen) {
+        let escape = lock(&owner.state).terminal.as_ref().map(|t| t.escape_bytes());
+        let Some(escape) = escape else {
+            return Typed::Unsure;
+        };
+        if write_compose(owner, attach, vec![escape], wait) != Typed::Written {
+            return Typed::Unsure;
+        }
+        std::thread::sleep(crate::submit::ESCAPE_GAP);
+    }
     match write_compose(owner, attach, vec![enter], wait) {
         Typed::Written => Typed::Written,
         // The paste was written: it may sit unsent in the input box.

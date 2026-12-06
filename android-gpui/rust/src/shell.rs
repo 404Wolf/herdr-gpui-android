@@ -6,7 +6,7 @@ use crate::{
     remote::{self, Error, Result},
     submit::Submit,
 };
-use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
+use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme, Then};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
 use std::{
     collections::HashMap,
@@ -166,19 +166,38 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
     }
 }
 
-/// A composer message: one paste, then submitted as `submit` says. Escape,
-/// the pause and Enter queue in order behind the paste, so no other input
-/// lands between them.
+/// A composer message: one paste, then submitted as `submit` says. For
+/// Antigravity the decision runs on the input thread behind the paste, with
+/// the screen as the paste left it; Escape, the pause and Enter go in order,
+/// so no other input lands between them.
 pub(crate) fn compose(session: &Session, text: &str, submit: Submit) -> bool {
     if !session.paste(text) {
         return false;
     }
-    match submit {
-        Submit::Enter => send_key(session, "enter"),
-        Submit::LeaveInsertThenEnter => {
-            session.escape() && session.pause(crate::submit::ESCAPE_GAP) && send_key(session, "enter")
+    let enter = match submit {
+        Submit::Enter => return send_key(session, "enter"),
+        Submit::AfterPaste => session.key_bytes(&KeyPress {
+            key: "enter".into(),
+            control: false,
+            alt: false,
+            shift: false,
+            text: None,
+        }),
+    };
+    let Some(enter) = enter else {
+        return false;
+    };
+    session.then(move |live| {
+        if crate::submit::leaves_insert_after_paste(|| live.text()) {
+            vec![
+                Then::Write(live.escape_bytes()),
+                Then::Pause(crate::submit::ESCAPE_GAP),
+                Then::Write(enter),
+            ]
+        } else {
+            vec![Then::Write(enter)]
         }
-    }
+    })
 }
 
 /// One of the app's key names (see `model::valid_key`) as a terminal key.
@@ -207,7 +226,7 @@ fn send_key(session: &Session, name: &str) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::{Command, close, compose, input, send, theme};
-    use crate::submit::{ESCAPE_GAP, Submit};
+    use crate::submit::{ESCAPE_GAP, PASTE_GAP, Submit};
     use std::time::Instant;
     use crate::{model, remote::Error};
     use gpui_rio::Session;
@@ -265,18 +284,22 @@ mod tests {
         assert_eq!(received, expected);
     }
 
-    /// A live-only composer message to Antigravity in Vim Insert mode: the
-    /// paste, Escape, then Enter as a write of its own after the gap, so the
-    /// program never reads ESC CR (Alt+Enter, a newline). Raw keys are as
-    /// before, Escape and Enter included, and so is a plain compose.
+    /// A live-only composer message to an idle Antigravity: the screen as
+    /// the paste left it decides. Normal mode before, Insert after (the paste
+    /// switched modes): Escape, then Enter as a write of its own after the
+    /// gap, so the program never reads ESC CR (Alt+Enter, a newline). Still
+    /// Normal after it: Enter alone. Input typed meanwhile waits its turn.
+    /// Raw keys are as before, Escape and Enter included, and so is a plain
+    /// compose.
     #[test]
-    fn a_compose_that_leaves_insert_mode_sends_escape_then_enter_apart() {
+    fn a_compose_to_antigravity_decides_after_the_paste() {
+        use std::io::Write;
         let (local, mut remote) = UnixStream::pair().unwrap();
         local
             .set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         remote
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         let session = Session::start(
             local.try_clone().unwrap(),
@@ -287,17 +310,29 @@ mod tests {
             24,
         )
         .unwrap();
+        let mut draw = remote.try_clone().unwrap();
         let mut read = |expected: &[u8]| {
             let mut received = vec![0; expected.len()];
             remote.read_exact(&mut received).unwrap();
             assert_eq!(received, expected);
             Instant::now()
         };
-        let before = Instant::now();
-        assert!(compose(&session, "one\ntwo", Submit::LeaveInsertThenEnter));
-        read(b"one\rtwo\x1b");
-        // Enter waits the whole gap behind Escape.
-        assert!(read(b"\r").duration_since(before) >= ESCAPE_GAP);
+        let normal = b"\x1b[H\x1b[2J> \r\n? for shortcuts";
+        let insert = b"\x1b[H\x1b[2J> one\r\n-- INSERT --  ? for shortcuts";
+        draw.write_all(normal).unwrap();
+        assert!(compose(&session, "one\ntwo", Submit::AfterPaste));
+        assert!(send(&session, &Command::Text { text: "z".into() }));
+        let pasted = read(b"one\rtwo");
+        draw.write_all(insert).unwrap();
+        let escaped = read(b"\x1b");
+        assert!(escaped.duration_since(pasted) >= PASTE_GAP);
+        // Enter waits the whole gap behind Escape; the typed z after it.
+        assert!(read(b"\r").duration_since(escaped) >= ESCAPE_GAP);
+        read(b"z");
+        // Normal mode stays: Enter alone.
+        draw.write_all(normal).unwrap();
+        assert!(compose(&session, "a", Submit::AfterPaste));
+        read(b"a\r");
         assert!(compose(&session, "a\nb", Submit::Enter));
         read(b"a\rb\r");
         assert!(send(

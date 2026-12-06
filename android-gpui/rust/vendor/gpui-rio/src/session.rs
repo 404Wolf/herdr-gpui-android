@@ -109,6 +109,34 @@ enum Input {
     /// Nothing written for this long: the next write reaches the program
     /// as a read of its own (see [`Session::pause`]).
     Pause(Duration),
+    /// Writes decided from the live screen when its turn comes (see [`Session::then`]).
+    Then(Box<dyn FnOnce(&Live) -> Vec<Then> + Send>),
+}
+
+/// The live screen for a [`Session::then`] decision, read afresh at each
+/// call: the decision may wait on the input thread for the program to draw.
+pub struct Live {
+    grid: Arc<FairMutex<Crosswords<Listener>>>,
+}
+
+impl Live {
+    /// [`Session::live_screen_text`], now.
+    pub fn text(&self) -> String {
+        rows_text(&self.grid.lock(), 0)
+    }
+
+    /// [`Session::escape_bytes`], now.
+    pub fn escape_bytes(&self) -> Vec<u8> {
+        escape_bytes(self.grid.lock().mode().intersects(Mode::KITTY_KEYBOARD_PROTOCOL))
+    }
+}
+
+/// One write a [`Session::then`] decision makes, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    Write(Vec<u8>),
+    /// Nothing written for this long before the next.
+    Pause(Duration),
 }
 
 impl Session {
@@ -210,23 +238,37 @@ impl Session {
             grid_controls: Mutex::new(std::collections::VecDeque::new()),
         });
         let (input_queue, queued) = mpsc::sync_channel::<Input>(INPUT_QUEUE);
+        let screen = grid.clone();
         thread::Builder::new()
             .name("rio-input".into())
             .spawn(move || {
                 let mut input = input;
                 let mut answers = answers;
+                let send = |to: &mut Box<dyn Write + Send>, bytes: &[u8]| {
+                    to.write_all(bytes).and_then(|()| to.flush()).is_ok()
+                };
                 for write in queued {
-                    let (to, bytes): (&mut Box<dyn Write + Send>, Vec<u8>) = match write {
-                        Input::Typed(bytes) => (&mut input, bytes),
-                        Input::Reply(bytes) => (answers.as_mut().unwrap_or(&mut input), bytes),
+                    let written = match write {
+                        Input::Typed(bytes) => send(&mut input, &bytes),
+                        Input::Reply(bytes) => send(answers.as_mut().unwrap_or(&mut input), &bytes),
+                        // This thread only writes input: a pause holds back
+                        // later input, in order, and nothing else.
                         Input::Pause(gap) => {
-                            // This thread only writes input: the pause holds
-                            // back later input, in order, and nothing else.
                             thread::sleep(gap);
-                            continue;
+                            true
+                        }
+                        Input::Then(decide) => {
+                            let live = Live { grid: screen.clone() };
+                            decide(&live).into_iter().all(|then| match then {
+                                Then::Write(bytes) => send(&mut input, &bytes),
+                                Then::Pause(gap) => {
+                                    thread::sleep(gap);
+                                    true
+                                }
+                            })
                         }
                     };
-                    if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
+                    if !written {
                         break;
                     }
                 }
@@ -447,17 +489,16 @@ impl Session {
     /// pause after it (see [`Self::pause`]). Ordinary Escape keys keep
     /// [`Self::key`]'s plain ESC.
     pub fn escape_bytes(&self) -> Vec<u8> {
-        if self.follow_input().intersects(Mode::KITTY_KEYBOARD_PROTOCOL) {
-            b"\x1b[27u".to_vec()
-        } else {
-            b"\x1b".to_vec()
-        }
+        escape_bytes(self.follow_input().intersects(Mode::KITTY_KEYBOARD_PROTOCOL))
     }
 
-    /// Writes [`Self::escape_bytes`]. False when the input queue is full.
-    pub fn escape(&self) -> bool {
-        let bytes = self.escape_bytes();
-        self.write(bytes)
+    /// Queues `decide`, run on the input thread once every input queued
+    /// before it is written: it reads the live screen from then on (it may
+    /// wait there for the program to draw what that input did), and what it
+    /// returns is written in order, before any later input.
+    /// False when the input queue is full.
+    pub fn then(&self, decide: impl FnOnce(&Live) -> Vec<Then> + Send + 'static) -> bool {
+        self.input.try_send(Input::Then(Box::new(decide))).is_ok()
     }
 
     /// Holds back the input queued after this for `gap`, in order, so it
@@ -572,6 +613,10 @@ impl Session {
     fn write(&self, bytes: Vec<u8>) -> bool {
         bytes.is_empty() || self.input.try_send(Input::Typed(bytes)).is_ok()
     }
+}
+
+fn escape_bytes(kitty: bool) -> Vec<u8> {
+    if kitty { b"\x1b[27u".to_vec() } else { b"\x1b".to_vec() }
 }
 
 /// The screen's rows as text, `offset` rows back in history: trailing blanks
@@ -868,7 +913,7 @@ pub fn resolve_color(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::Session;
+    use super::{Session, Then};
     use crate::{KeyPress, TerminalColor, TerminalTheme};
     use rio_vt::crosswords::pos::{Column, Line, Pos};
     use std::{
@@ -1007,6 +1052,31 @@ mod tests {
             writes[2].1
         );
         assert_eq!(writes[3], ("typed", b"x".to_vec()));
+    }
+
+    /// A decision runs when its turn comes, not when it was queued: it sees
+    /// the screen the program drew meanwhile, and what it writes goes before
+    /// input queued after it.
+    #[test]
+    fn a_decision_sees_the_live_screen_when_its_turn_comes() {
+        let (session, mut remote, _) = session();
+        assert!(session.type_text("a"));
+        assert!(session.pause(Duration::from_millis(500)));
+        assert!(session.then(|live| {
+            let insert = live.text().contains("INSERT");
+            let mut writes = vec![Then::Write(b"seen:".to_vec())];
+            if insert {
+                writes.extend([Then::Write(live.escape_bytes()), Then::Pause(Duration::from_millis(20))]);
+            }
+            writes.push(Then::Write(b"\r".to_vec()));
+            writes
+        }));
+        assert!(session.type_text("z"));
+        reply(&mut remote, b"a");
+        // Drawn after the decision was queued, before its turn.
+        remote.write_all(b"\x1b[>1u-- INSERT --").unwrap();
+        until(|| session.live_screen_text().contains("INSERT"));
+        reply(&mut remote, b"seen:\x1b[27u\rz");
     }
 
     #[test]
