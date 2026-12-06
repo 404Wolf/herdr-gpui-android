@@ -57,6 +57,42 @@ final class WorkPanelLayout {
         return now.hidden ? shownAgain(now) : new Choice(now.share, true);
     }
 
+    /**
+     * Where the split is kept: per posture, then per orientation. The cover
+     * and the unfolded screen never share one (cover and unfolded portrait
+     * shared 'work_panel_port' until 11-23). The old keys stay the unfolded
+     * screen's, so the width Wolf saved there carries over, and only there.
+     */
+    static String choiceKey(boolean cover, boolean landscape) {
+        return "work_panel_" + (cover ? "cover_" : "") + (landscape ? "land" : "port");
+    }
+
+    /** The panel after a fold or unfold: the cover's page open or not, and the inner display's split. */
+    static final class Fold {
+        final boolean coverOpen;
+        final Choice inner;
+
+        Fold(boolean coverOpen, Choice inner) {
+            this.coverOpen = coverOpen;
+            this.inner = inner;
+        }
+    }
+
+    /**
+     * Wolf's fold transitions (11-23). Folding closes Overview: the cover
+     * shows the terminal, and its page opens again only on an explicit
+     * reveal. Unfolding with the cover's page open gives the inner split at
+     * once, at the inner display's saved width (shown again if it was hidden
+     * there), never a full page; the cover's page is closed behind it.
+     * Otherwise nothing changes. Tabs and agent are the panel's own and stay.
+     */
+    static Fold crossed(boolean wasCover, boolean nowCover, boolean coverOpen, Choice inner) {
+        Choice kept = inner == null ? Choice.DEFAULT : inner;
+        if (wasCover == nowCover) return new Fold(coverOpen, kept);
+        if (nowCover) return new Fold(false, kept);
+        return new Fold(false, coverOpen && kept.hidden ? shownAgain(kept) : kept);
+    }
+
     /** Wolf's own split, as the divider left it: the panel's share, and whether it is hidden. */
     static final class Choice {
         /** The panel's share of the width; 0 for the default (half unfolded, 30% wider). */
@@ -104,10 +140,35 @@ final class WorkPanelLayout {
         this.hidden = hidden;
     }
 
+    /**
+     * The cover's full page, or the split: the display decides, not the
+     * window (fold regressions of 11-23). An unfolded window narrowed by
+     * split screen or a freeform window still splits; only the cover display
+     * itself (under {@link #COVER_DP}) gets the page. {@code displayWidthDp}
+     * 0 (unknown, before API 30): the window's width decides, as before.
+     */
+    static boolean onCover(int windowWidthDp, int displayWidthDp) {
+        return (displayWidthDp > 0 ? displayWidthDp : windowWidthDp) < COVER_DP;
+    }
+
+    /**
+     * A Back swipe from the right edge starting {@code yDp} down a window
+     * {@code heightDp} tall brings the hidden panel in: the lower half, where
+     * the thumb is, above the icon cluster. Anywhere else it stays Back.
+     */
+    static boolean takesEdgeBack(float yDp, int heightDp) {
+        return heightDp > 0 && yDp >= heightDp / 2f && yDp <= heightDp - EDGE_CLEAR_DP;
+    }
+
     /** At {@code widthDp}; {@code open}: the cover's panel was opened; {@code choice}: the divider's. */
     static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice) {
+        return of(widthDp, widthDp < COVER_DP, shell, open, choice);
+    }
+
+    /** As {@link #of(int, boolean, boolean, Choice)}, with {@code cover} from {@link #onCover}. */
+    static WorkPanelLayout of(int widthDp, boolean cover, boolean shell, boolean open, Choice choice) {
         if (shell) return new WorkPanelLayout(false, false, false, 0, false, false);
-        if (widthDp < COVER_DP) return new WorkPanelLayout(open, true, true, 1, false, false);
+        if (cover) return new WorkPanelLayout(open, true, true, 1, false, false);
         Choice c = choice == null ? Choice.DEFAULT : choice;
         float fallback = widthDp <= SPLIT_DP ? 0.5f : 0.3f;
         float share = clamp(c.share > 0 ? c.share : fallback, widthDp);
