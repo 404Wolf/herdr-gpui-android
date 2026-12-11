@@ -2509,21 +2509,25 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
     let terminals = terminals
         .as_array()
         .ok_or_else(|| Error::Protocol("invalid terminal list".into()))?;
-    if terminals.len() > 1024 {
+    if terminals.len() > 16_384 {
         return Err(Error::Capacity);
     }
     let mut spaces = Vec::new();
     let mut tabs = Vec::new();
     let mut panes = Vec::new();
+    let mut seen_spaces = std::collections::HashSet::new();
+    let mut seen_tabs = std::collections::HashSet::new();
     if let Some(items) = doc["spaces"].as_array() {
         for space in items {
             let Some(id) = space["id"].as_str() else {
                 continue;
             };
+            seen_spaces.insert(id.to_owned());
             spaces.push(json!({"id":id,"label":space["name"].as_str().unwrap_or(id),"focused":false,"status":""}));
             if let Some(items) = space["tabs"].as_array() {
                 for tab in items {
                     if let Some(tab_id) = tab["id"].as_str() {
+                        seen_tabs.insert((id.to_owned(), tab_id.to_owned()));
                         // `named`: whether someone named the tab (the desktop's
                         // window names: an unnamed one goes by its task).
                         tabs.push(json!({"id":tab_id,"workspace_id":id,"label":tab["name"].as_str().unwrap_or(tab_id),"named":tab["named"].as_bool(),"focused":false,"zoomed":false,"status":""}));
@@ -2546,7 +2550,7 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
             .filter(|s| !s.is_empty())
             .unwrap_or("loose");
         let tab = terminal["labels"]["herdr.tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(id);
-        if !spaces.iter().any(|s| s["id"] == space) {
+        if seen_spaces.insert(space.to_owned()) {
             // A space missing from the app document is named as the desktop
             // shows it: the `where` label's space part, else the folder.
             let named = terminal["labels"]["where"]
@@ -2566,10 +2570,7 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
             };
             spaces.push(json!({"id":space,"label":label,"focused":false,"status":""}));
         }
-        if !tabs
-            .iter()
-            .any(|t| t["id"] == tab && t["workspace_id"] == space)
-        {
+        if seen_tabs.insert((space.to_owned(), tab.to_owned())) {
             tabs.push(json!({"id":tab,"workspace_id":space,"label":terminal["name"].as_str().unwrap_or(tab),"focused":false,"zoomed":false,"status":""}));
         }
         let title = terminal["title"]
@@ -2630,7 +2631,7 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
             "program": terminal["foreground"]["name"].as_str().unwrap_or(""),
         }));
     }
-    if spaces.len() > 256 || tabs.len() > 512 {
+    if spaces.len() > 4096 || tabs.len() > 16_384 {
         return Err(Error::Capacity);
     }
     // Compare with focus already marked: the fresh lists start unfocused, so
@@ -2704,8 +2705,8 @@ fn discovery_peers(status: &Value) -> Result<Vec<Value>> {
             continue;
         }
         peers.push(json!({"host":host,"name":peer["HostName"].as_str().unwrap_or(host),"online":peer["Online"].as_bool().unwrap_or(is_self),"os":peer["OS"].as_str().unwrap_or(""),"self":is_self,"core":"unverified"}));
-        if peers.len() > 256 {
-            return Err(Error::Capacity);
+        if peers.len() >= 1024 {
+            break;
         }
     }
     peers.sort_by_key(|p| {
@@ -3454,6 +3455,67 @@ b""#, r#""group":7"#] {
             ]
         );
         assert_eq!(peers[1]["self"], true);
+        Ok(())
+    }
+    #[test]
+    fn project_handles_large_fleets_above_legacy_limits() -> Result<()> {
+        // 300 spaces (>256), 1200 live terminals (>1024), and 1200 tabs (>512)
+        // including overlap with doc spaces/tabs so HashSet deduplication is exercised.
+        let doc_spaces: Vec<Value> = (0..200)
+            .map(|i| {
+                json!({
+                    "id": format!("sp{i}"),
+                    "name": format!("Space {i}"),
+                    "tabs": [{"id": format!("tab{i}"), "name": format!("DocTab {i}")}]
+                })
+            })
+            .collect();
+        let mut terminals = Vec::with_capacity(1200);
+        for i in 0..1200 {
+            let sp = format!("sp{}", i % 300);
+            let tab = if i < 200 {
+                format!("tab{i}")
+            } else {
+                format!("t{i}")
+            };
+            terminals.push(json!({
+                "id": format!("p{i}"),
+                "state": "live",
+                "title": format!("Term {i}"),
+                "labels": {"herdr.space": sp, "herdr.tab": tab}
+            }));
+        }
+        let mut view = json!({"revision": 0});
+        project(
+            &mut view,
+            &Value::Array(terminals),
+            &json!({"spaces": doc_spaces}),
+        )?;
+        assert_eq!(view["workspaces"].as_array().map(Vec::len), Some(300));
+        assert_eq!(view["tabs"].as_array().map(Vec::len), Some(1200));
+        assert_eq!(view["panes"].as_array().map(Vec::len), Some(1200));
+        assert_eq!(view["revision"], 1);
+        Ok(())
+    }
+    #[test]
+    fn discovery_caps_peers_at_1024_without_capacity_error() -> Result<()> {
+        let mut peer_map = serde_json::Map::new();
+        for i in 0..1100 {
+            peer_map.insert(
+                format!("k{i}"),
+                json!({
+                    "HostName": format!("host-{i}"),
+                    "DNSName": format!("host-{i}.tail.ts.net."),
+                    "OS": "linux",
+                    "Online": true
+                }),
+            );
+        }
+        let peers = discovery_peers(&json!({
+            "Self": {"HostName": "server", "DNSName": "server.tail.ts.net.", "OS": "linux"},
+            "Peer": peer_map
+        }))?;
+        assert_eq!(peers.len(), 1024);
         Ok(())
     }
 }

@@ -373,8 +373,10 @@ async fn ssh_handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         cancelled: Box::pin(owned.cancelled_owned()),
     };
     let settings = client::Config {
-        window_size: 256 * 1024,
-        channel_buffer_size: 8,
+        window_size: 1024 * 1024,
+        channel_buffer_size: 64,
+        keepalive_interval: Some(Duration::from_secs(10)),
+        keepalive_max: 3,
         nodelay: true,
         ..Default::default()
     };
