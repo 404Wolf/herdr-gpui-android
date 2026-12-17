@@ -37,10 +37,11 @@ A pin is retired in one of three ways:
 | `theTerminalAndHomeSetNoAlphaButTheListed` | `OfflineNeverDimsTest` |
 | `theLinkPathOpensNoDialogScrimOrOverlay` | `OfflineNeverDimsTest` |
 
-## Replaced or removed in the test-foundation cleanup
+## Retired
 
 | Was | Now |
 | --- | --- |
+| `HeldScrollEntryTest` (5), which compiled the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler and loaded them by reflection; and `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame`, which pinned that `requestScroll` branches on nothing before `HeldScroll` | (a) `HeldScroll.entry` reads the pane on screen through `HeldScroll.Screen` and routes each signed step; `requestScroll` is `return HeldScroll.entry(scrollScreen, lines);` and the activity's `Screen` is one plain read or call per method. `HeldScrollEntryTest` (8) runs drags and flings through `entry` for every pane state, a pane that changes mid-fling, and a step nothing takes. Turning its doubt and step into `false, -lines` fails all 8. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
 | `AgentFooterPreferenceTest`'s `Proxy`, and reflection on `PendingClip`'s constructor | `testing/InMemoryPrefs`, and the test-side factory `dictation/PendingClips`. |
@@ -87,8 +88,7 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 | Pins | Replace with |
 | --- | --- |
 | `CachedSwitchTest.theCachedPaneIsShownBeforeTheConnectionIsOpened`, `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2) | (a) A switch's steps (offline path, cached frame, connect on the connector, the waiting pick at every end) as a plan the activity carries out, tested like `HostLandingTest`. |
-| `OfflineNeverDimsTest` (6): the indicator lives in the tab row, a raw shell's end, the held scroll entry, no focus wash, the indicator's touches, the collapse timing | Emulator for the layout and focus. The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
-| `HeldScrollEntryTest` (5): compiles the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler, among stand-ins for the connection, the link's doubt and the three sinks, and runs drags and flings through them (loaded by reflection) | The only check that what the activity passes to `HeldScroll.scroll` (the connection's fields, the doubt, the signed step) and how its sinks forward each step are right: `HeldScrollTest` feeds the router directly. (a) once `Connection` is a class of its own: a `HeldScroll.scroll(target, doubt, lines, sink)` overload that reads the fields itself, so `requestScroll` only forwards, tested here without the compiler. |
+| `OfflineNeverDimsTest` (5): the indicator lives in the tab row, a raw shell's end, no focus wash, the indicator's touches, the collapse timing | Emulator for the layout and focus. The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
 
 ### home
 

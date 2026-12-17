@@ -1936,17 +1936,34 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** Drag down reveals older lines: the client scrolls its own buffered rows. */
     private boolean requestScroll(int lines) {
-        final Connection target;
-        synchronized (stateLock) { target = connection; }
-        sayRoute(target);
-        return HeldScroll.scroll(shellMode(), target != null, target != null && target.isClosed(),
-                target == null ? 0 : target.remoteHandle, target != null && target.ready, linkInDoubt(target), lines,
-                new HeldScroll.Sink() {
-                    @Override public boolean held(int step) { return scrollHeld(step, false); }
-                    @Override public boolean live(int step) { return scrollLive(target, step); }
-                    @Override public boolean local(int step) { return scrollLocalOnly(target, step); }
-                });
+        return HeldScroll.entry(scrollScreen, lines);
     }
+
+    /** The terminal as a scroll step sees it: plain reads of the connection; HeldScroll decides. */
+    private final HeldScroll.Screen<Connection> scrollScreen = new HeldScroll.Screen<Connection>() {
+        @Override public Connection pane() {
+            final Connection target;
+            synchronized (stateLock) { target = connection; }
+            sayRoute(target);
+            return target;
+        }
+
+        @Override public boolean shell() { return shellMode(); }
+
+        @Override public boolean closed(Connection pane) { return pane.isClosed(); }
+
+        @Override public long remoteHandle(Connection pane) { return pane.remoteHandle; }
+
+        @Override public boolean ready(Connection pane) { return pane.ready; }
+
+        @Override public boolean inDoubt(Connection pane) { return linkInDoubt(pane); }
+
+        @Override public boolean held(int lines) { return scrollHeld(lines, false); }
+
+        @Override public boolean live(Connection pane, int lines) { return scrollLive(pane, lines); }
+
+        @Override public boolean local(Connection pane, int lines) { return scrollLocalOnly(pane, lines); }
+    };
 
     /**
      * Whether a live pane's link is in doubt (no network, or quiet just after a change): then a
