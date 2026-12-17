@@ -55,9 +55,14 @@ public final class ClearDuringDictationTest {
             state = s;
         }
 
-        @Override public void enter() {
+        /** A tap on Send now, for the pane on screen. */
+        void enter() {
+            enter(Owners.TAP);
+        }
+
+        @Override public void enter(dev.herdr.android.composer.InputOwner owner) {
             if (DictationRouting.onEnter(state) != DictationRouting.Enter.SEND) {
-                routing.sendWhenDone();
+                routing.sendWhenDone(owner);
                 return;
             }
             String outgoing = drafts.outgoing();

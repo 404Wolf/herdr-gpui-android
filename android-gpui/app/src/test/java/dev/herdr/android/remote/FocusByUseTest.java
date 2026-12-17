@@ -40,7 +40,7 @@ public final class FocusByUseTest {
         int fold = watcher0.indexOf("if (folds.isUse(posture, update)) markUsed();");
         assertTrue("counted before the same-posture return", fold >= 0 && fold < watcher0.indexOf("if (update.equals(posture)) return;"));
         // Typing into the composer: the keyboard's window sends Herdr no touches.
-        assertTrue(SourceText.section(ui, "private ComposerBar.Host composerHost(", "@Override public void enterKey(")
+        assertTrue(SourceText.section(ui, "private ComposerBar.Host composerHost(", "@Override public void enter(")
                 .contains("public void typed() { markUsed(); }"));
         String watcher = SourceText.section(SourceText.of("ComposerBar"), "@Override public void afterTextChanged(", "EnterPaths.withoutTypedNewline(");
         int typed = watcher.indexOf("host.typed();");

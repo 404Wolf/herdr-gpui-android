@@ -65,9 +65,8 @@ public final class ClearUndoTest {
         World(File file, Clips clips) {
             this.file = file;
             this.clips = clips;
-            courier = new OutboxCourier(file, Runnable::run, (handle, attach, text) -> {
-                throw new AssertionError("nothing is sent here");
-            });
+            // Nothing is sent here: it is given no wire.
+            courier = new OutboxCourier(file, Runnable::run);
             drafts.setHost("h");
             drafts.switchTo("t1");
         }

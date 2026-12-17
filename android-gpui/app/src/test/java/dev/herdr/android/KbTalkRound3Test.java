@@ -155,7 +155,7 @@ public final class KbTalkRound3Test {
         final DictationRouting routing = new DictationRouting(drafts, this);
         @Override public void showText(String text) { }
         @Override public void setDictationState(DictationEngine.State s) { }
-        @Override public void enter() { }
+        @Override public void enter(dev.herdr.android.composer.InputOwner owner) { }
         @Override public void notice(String text) { }
         @Override public void appendDictation(String pane, String text) { drafts.append(pane, text); }
         @Override public void appendDictation(String hostId, String pane, String text, int[] cuts) {

@@ -67,25 +67,23 @@ final class RemoteNative {
     /** Paints the native body and returns metadata only; zero tokens refresh frame/navigation. */
     static native String pollTerminal(long handle, long sinceRevision, long sinceChromeRevision,
             long generation, String hostId, String shortcuts);
-    static native String input(long handle, String paneId, String commandJson);
+    /**
+     * An owned command ({@code {"type":"owned",..}}, GpuiTerminalProtocol.ownedCommand) handed
+     * to the session thread's one input queue: written to its pane's attach in its input epoch,
+     * or not at all. {"outcome":"queued"}: its outcome comes from {@link #outcomes} (when it
+     * names an attempt); {"outcome":"unwritten","why"}: refused now (stale, closed, busy).
+     * Never blocks on the link.
+     */
+    static native String inputOwned(long handle, String commandJson);
+    /**
+     * The outcomes of owned input answered since the last call:
+     * {@code [{"attempt","outcome":written|unwritten|unsure}]}. Never blocks.
+     */
+    static native String outcomes(long handle);
     static native String focus(long handle, String paneId);
     static native String focusTab(long handle, String tabId);
     static native String focusWorkspace(long handle, String workspaceId);
     static native String sessionAction(long handle, String action);
-    /**
-     * A held message typed into the attach {@code attach} (the AttachId the poll reported, on
-     * screen at the user's tap): its paste then the key that submits there (Antigravity's Ctrl+Enter,
-     * else Enter), on that attach's stream or not at all.
-     * Blocks until the session thread wrote it, so only the outbox's thread calls it.
-     * {"outcome": written|unwritten|unsure}; written means the bytes left, never that they arrived.
-     */
-    static native String compose(long handle, long attach, String text);
-    /**
-     * The send-now key of {@code provider} (its view name) pressed on attach {@code attach} only,
-     * and only while that pane still runs it, working, within {@code withinMs}: the native side
-     * checks right before it writes. {"outcome": ..} as compose. Blocks.
-     */
-    static native String press(long handle, long attach, String provider, long withinMs);
     /**
      * Puts {@code data} (at most 8 MB) beside the pane's terminal on its machine over the core
      * connection (terminal.put), named {@code name}; types nothing. {"queued":true,"path"} or
@@ -150,6 +148,13 @@ final class RemoteNative {
     static native long openShell(String configJson, String credentialJson, int columns, int rows);
     /** Sends one mailbox command; false when the shell's input queue is full. */
     static native boolean shellInput(long handle, String commandJson);
+    /**
+     * An owned command for the shell: {"outcome":"queued"} (its outcome comes from
+     * {@link #shellOutcomes}), or "unwritten"/"unsure" now. Never blocks.
+     */
+    static native String shellInputOwned(long handle, String commandJson);
+    /** As {@link #outcomes}, for the shell: written once Rio wrote every byte. */
+    static native String shellOutcomes(long handle);
     static native boolean shellAlive(long handle);
     /** After shellAlive turns false: the host ended the shell (it exited), not a lost connection. */
     static native boolean shellExited(long handle);

@@ -270,20 +270,26 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_pollTerminal(
 }
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_herdr_android_RemoteNative_input(
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_inputOwned(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
-    pane: JString<'_>,
     command: JString<'_>,
 ) -> jstring {
-    let Some(pane) = read(&mut env, &pane, 1024) else {
-        return std::ptr::null_mut();
-    };
     let Some(command) = read(&mut env, &command, crate::model::MAX_COMMAND_JSON) else {
         return std::ptr::null_mut();
     };
-    result_string(&mut env, remote::input(handle as u64, &pane, &command))
+    result_string(&mut env, remote::input_owned(handle as u64, &command))
+}
+/// [`remote::outcomes`]: never blocks.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_outcomes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    result_string(&mut env, remote::outcomes(handle as u64))
 }
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -416,41 +422,6 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_openSaved(
             0
         }
     }
-}
-/// A held message, typed into the attach `attach` only (the one on screen
-/// at Wolf's tap). Blocks: Java calls it from the outbox's thread.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_herdr_android_RemoteNative_compose(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    attach: jlong,
-    text: JString<'_>,
-) -> jstring {
-    let Some(text) = read(&mut env, &text, crate::model::MAX_TEXT_BYTES) else {
-        return std::ptr::null_mut();
-    };
-    result_string(&mut env, remote::compose(handle as u64, attach as u64, &text))
-}
-/// The send-now key of `provider` (its view name) pressed on the attach
-/// `attach` only, while that agent still works and within `within_ms` (see
-/// `remote::press`). Blocks: Java calls it from a worker thread.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_herdr_android_RemoteNative_press(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    attach: jlong,
-    provider: JString<'_>,
-    within_ms: jlong,
-) -> jstring {
-    let Some(provider) = read(&mut env, &provider, 32) else {
-        return std::ptr::null_mut();
-    };
-    let within = std::time::Duration::from_millis(u64::try_from(within_ms).unwrap_or(0));
-    result_string(&mut env, remote::press(handle as u64, attach as u64, &provider, within))
 }
 /// A bounded transcript read of the pane `terminal` (see `remote::read_transcript`).
 /// Blocks: Java calls it from a worker thread.
@@ -674,6 +645,31 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_openShell(
             0
         }
     }
+}
+
+/// [`shell::input_owned`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_shellInputOwned(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    command: JString<'_>,
+) -> jstring {
+    let Some(command) = read(&mut env, &command, crate::model::MAX_COMMAND_JSON) else {
+        return std::ptr::null_mut();
+    };
+    result_string(&mut env, shell::input_owned(handle as u64, &command))
+}
+/// [`shell::outcomes`]: never blocks.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_shellOutcomes(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jstring {
+    result_string(&mut env, Ok(shell::outcomes(handle as u64).to_string()))
 }
 
 /// Sends one mailbox command; false means the input queue was full.

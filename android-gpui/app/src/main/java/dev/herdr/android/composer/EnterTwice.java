@@ -13,7 +13,7 @@ public final class EnterTwice {
     /**
      * Something other than an Enter went in: the gesture starts again.
      */
-    public void other() {
+    public synchronized void other() {
         lastAt = 0;
     }
 
@@ -23,11 +23,19 @@ public final class EnterTwice {
      * that reports {@code status}: the send-now key's name to press instead, or null when it is
      * an Enter like any other.
      */
-    public String press(String attach, long now, long window, PaneProvider provider, String status) {
+    public synchronized String press(String attach, long now, long window, PaneProvider provider, String status) {
         boolean second = window > 0 && lastAt > 0 && now - lastAt <= window && attach.equals(lastAttach);
         String sendNow = second ? provider.sendNowWhile(status) : null;
         lastAttach = attach;
         lastAt = sendNow == null ? now : 0;
         return sendNow;
+    }
+
+    /**
+     * The last Enter on {@code attach} was not written after all (refused, stale, or unknown):
+     * it does not count, so the next Enter there is an Enter like any other.
+     */
+    public synchronized void undo(String attach) {
+        if (attach.equals(lastAttach)) lastAt = 0;
     }
 }

@@ -94,7 +94,7 @@ final class Outbox {
     }
 
     /**
-     * What one send did, as the session thread's write reports it ({@code RemoteNative.compose}),
+     * What one send did, as the session thread's write reports it ({@code RemoteNative.outcomes}),
      * never as a queue's admission.
      */
     enum Outcome {

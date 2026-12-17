@@ -1,13 +1,13 @@
 //! herdr-core sessions over embedded SSH. No TUI bridge or binary projection.
 use crate::model;
-use crate::provider::{Key, Provider};
+use crate::provider::Provider;
 #[cfg(feature = "android-ui")]
 use gpui_rio::ghost::PromptKind;
 use herdr_remote_transport::{CancellationToken, Config, Credentials, IrohTarget, Transport};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -412,6 +412,9 @@ pub(crate) struct Session {
     /// The phone's input gate for this session (its link machine's
     /// `inputAllowed`): see [`InputGate`].
     pub(crate) input: Arc<InputGate>,
+    /// The owned input whose outcome the phone waits for, oldest first: its
+    /// attempt, and where the session thread answers it ([`outcomes`]).
+    pub(crate) outcomes: Mutex<VecDeque<(String, mpsc::Receiver<Typed>)>>,
     /// Wolf's uses of the phone this session reports (item 71): the phone's
     /// own [`USE`], which every session shares, since one person holds one
     /// phone (a host switched to just now was just used). Tests give each
@@ -440,6 +443,11 @@ impl Ticket {
     /// The epoch's number, as the phone stamps a gesture with it.
     pub(crate) fn epoch(self) -> u64 {
         self.0
+    }
+    /// The ticket of a gesture stamped with `epoch` ([`Self::epoch`]): what
+    /// it admits is the epoch then, never the one open when a queue drains it.
+    pub(crate) fn carried(epoch: u64) -> Self {
+        Self(epoch)
     }
 }
 impl InputGate {
@@ -644,6 +652,12 @@ pub(crate) struct Compose {
     /// Never started after this: its caller then stops waiting for an answer
     /// soon after, and a write it never hears of must not happen.
     pub(crate) start_by: Instant,
+    /// Answered `Written` only once herdr-core read it (a ping after it came
+    /// back); false for a key nobody waits on, answered when it is written.
+    pub(crate) receipt: bool,
+    /// Written instead when `only_if` no longer holds at the write (a
+    /// double Enter's send-now falls back to the plain submit key).
+    pub(crate) fallback: Option<Vec<Vec<u8>>>,
 }
 /// Why a send-now key is pressed: `provider`'s turn was working when the
 /// phone decided, and the key means "take what I queued now" only while it
@@ -792,6 +806,7 @@ pub fn connect_credentials_grid(
         heard: Heard::default(),
         visible: AtomicBool::new(true),
         input: Arc::new(InputGate::open()),
+        outcomes: Mutex::default(),
         uses: &USE,
     });
     let worker = owner.clone();
@@ -982,8 +997,8 @@ pub(crate) const DEPARTED_MAX: usize = 2;
 /// Grids of panes a session just switched away from, oldest first: an attach
 /// drops its outgoing grid, and the phone saves it from here on its own thread
 /// (maybe after the next attach), so a pane looked at online can be read offline.
-fn departed() -> &'static Mutex<std::collections::VecDeque<Kept>> {
-    static DEPARTED: OnceLock<Mutex<std::collections::VecDeque<Kept>>> = OnceLock::new();
+fn departed() -> &'static Mutex<VecDeque<Kept>> {
+    static DEPARTED: OnceLock<Mutex<VecDeque<Kept>>> = OnceLock::new();
     DEPARTED.get_or_init(Mutex::default)
 }
 /// Session `session` is replacing `pane`'s grid with another pane's: keep it
@@ -1372,32 +1387,106 @@ fn focus_group(id: u64, field: &str, value: &str) -> Result<String> {
         .ok_or(Error::StaleTarget)?;
     focus(id, &target)
 }
-pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
-    input_on(&*session(id)?, terminal, raw)
+/// The most owned inputs a session holds outcomes for at once.
+pub(crate) const MAX_OUTCOMES: usize = 64;
+/// Writes one owned input ([`model::Command::Owned`]) the phone took from its
+/// queue, as stamped at the gesture: on that pane's attach, in that input
+/// epoch, painted and ready, or not at all. A stale or closed target is an
+/// ordinary refusal, `{"outcome":"unwritten","why":..}` at once, never an
+/// error that ends the link. Otherwise `{"outcome":"queued"}`: the bytes go
+/// on the session thread's one queue, in order with everything else typed,
+/// and an input with an attempt is answered later by [`outcomes`].
+pub fn input_owned(id: u64, raw: &str) -> Result<String> {
+    input_owned_on(&*session(id)?, raw)
 }
-/// [`input`] on a session already found. The composer's message and its
-/// Enter button take the submit key of the agent the view shows there.
-pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
-    // Early out: the keys carry a ticket from here, and the session thread
-    // checks it at the write.
-    if owner.input.ticket().is_none() {
-        return Err(Error::InputClosed);
-    }
-    let state = lock(&owner.state);
-    if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
-        return Err(Error::StaleTarget);
-    }
-    let terminal = state.terminal.as_ref().ok_or(Error::StaleTarget)?;
-    let sent = match model::parse_command(raw)? {
-        // A composer message submits as the program on screen needs.
-        model::Command::Compose { text } => {
-            let submit = Provider::for_view(&state.view).input().submit;
-            crate::shell::compose(terminal, &text, submit)
-        }
-        model::Command::Enter {} => terminal.key(&Provider::for_view(&state.view).input().submit.press()),
-        command => crate::shell::send(terminal, &command),
+/// [`input_owned`] on a session already found.
+pub(crate) fn input_owned_on(owner: &Session, raw: &str) -> Result<String> {
+    let model::Command::Owned { pane, attach, epoch, attempt, command } = model::parse_command(raw)? else {
+        return Err(Error::Input(crate::Error::InvalidCommand));
     };
-    Ok(json!({"queued":sent}).to_string())
+    let refused = |why: &str| Ok(json!({"outcome":"unwritten","why":why}).to_string());
+    let ticket = Ticket::carried(epoch);
+    let encoded = {
+        let state = lock(&owner.state);
+        if !owner.input.admits(ticket) {
+            return refused("closed");
+        }
+        let here = attach != 0
+            && state.view["pane_id"] == pane.as_str()
+            && state.render_id == attach
+            && state.painted
+            && state.view["state"] == "ready";
+        let Some(terminal) = state.terminal.as_ref().filter(|_| here) else {
+            return refused("stale");
+        };
+        owned_parts(terminal, &state.view, &command)
+    };
+    let (parts, only_if, fallback) = encoded.ok_or(Error::Input(crate::Error::InvalidKeys))?;
+    let receipt = !attempt.is_empty();
+    if receipt && lock(&owner.outcomes).len() >= MAX_OUTCOMES {
+        return refused("busy");
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let start_by = Instant::now() + Duration::from_secs(15);
+    let compose = Compose { attach, parts, only_if, ticket, start_by, receipt, fallback };
+    if owner.commands.try_send(Operation::Compose(compose, tx)).is_err() {
+        return refused("busy");
+    }
+    if receipt {
+        lock(&owner.outcomes).push_back((attempt, rx));
+    }
+    Ok(json!({"outcome":"queued"}).to_string())
+}
+/// An owned command's bytes for `terminal`, as the program on screen
+/// (`view`) takes them: the parts in order, the intent a send-now is
+/// written under, and the submit key it falls back to. None for a key that
+/// is no terminal key.
+pub(crate) type OwnedParts = (Vec<Vec<u8>>, Option<SendNow>, Option<Vec<Vec<u8>>>);
+pub(crate) fn owned_parts(terminal: &gpui_rio::Session, view: &Value, command: &model::Command) -> Option<OwnedParts> {
+    let submit = || terminal.key_bytes(&Provider::for_view(view).input().submit.press());
+    let parts = match command {
+        model::Command::Text { text } => vec![terminal.text_bytes(text)],
+        model::Command::Keys { keys } => {
+            keys.iter().map(|key| crate::shell::key_bytes(terminal, key)).collect::<Option<Vec<_>>>()?
+        }
+        model::Command::Submit { text } => {
+            vec![terminal.text_bytes(text), crate::shell::key_bytes(terminal, "enter")?]
+        }
+        // A composer message submits as the program on screen needs.
+        model::Command::Compose { text } => vec![terminal.paste_bytes(text), submit()?],
+        model::Command::Enter {} => vec![submit()?],
+        model::Command::SendNow { provider, within_ms, alone } => {
+            let provider = Provider::parse(provider)?;
+            let key = provider.input().send_now?;
+            let intent = SendNow { provider, until: Instant::now() + Duration::from_millis(*within_ms) };
+            let fallback = if *alone { None } else { Some(vec![submit()?]) };
+            return Some((vec![terminal.key_bytes(&key.press())?], Some(intent), fallback));
+        }
+        model::Command::Close | model::Command::Owned { .. } => return None,
+    };
+    Some((parts, None, None))
+}
+/// The outcomes of owned input answered since the last call, oldest first:
+/// `[{"attempt":..,"outcome":"written"|"unwritten"|"unsure"}]`. `written` is
+/// herdr-core read every byte (a ping after them came back), which is all
+/// the phone can know: no input of the core is acknowledged on its own.
+/// An input the session ended before it ran was never written.
+pub fn outcomes(id: u64) -> Result<String> {
+    Ok(outcomes_on(&*session(id)?).to_string())
+}
+pub(crate) fn outcomes_on(owner: &Session) -> Value {
+    let mut waiting = lock(&owner.outcomes);
+    let mut answered = Vec::new();
+    waiting.retain(|(attempt, rx)| {
+        let typed = match rx.try_recv() {
+            Ok(typed) => typed,
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => Typed::Unwritten,
+        };
+        answered.push(json!({"attempt":attempt,"outcome":typed.word()}));
+        false
+    });
+    Value::Array(answered)
 }
 /// Create a shell using herdr-app labels, or end the selected terminal.
 pub fn session_action(id: u64, action: &str) -> Result<String> {
@@ -1429,48 +1518,10 @@ fn action_reply(reply: std::result::Result<Result<String>, mpsc::RecvTimeoutErro
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::Closed),
     }
 }
-/// Types a held message into the attach `attach` (the phone's AttachId, the
-/// one on screen when Wolf tapped Send): its paste and the key that submits
-/// to the program there (`provider::Input::submit`: Antigravity's Ctrl+Enter,
-/// else Enter), as one write on that attach's stream or not at all. Blocks
-/// the caller (the outbox's own thread) until the session thread wrote it.
-/// `{"outcome": ..}` is `written` (every byte left for that attach; nothing
-/// says it arrived), `unwritten` (nothing was written: that attach is gone
-/// or not painted, or the session is) or `unsure`.
-pub fn compose(id: u64, attach: u64, text: &str) -> Result<String> {
-    if !composable(text) {
-        return Err(Error::Input(crate::Error::InvalidText));
-    }
-    let Ok(owner) = session(id) else {
-        return Ok(outcome(Typed::Unwritten));
-    };
-    Ok(outcome(compose_on(&owner, attach, text, Duration::from_secs(15))))
-}
-/// Presses the send-now key of `provider` (its view name) on the attach
-/// `attach` only, as [`compose`] types: after a flush of held messages into
-/// a working agent. Written only while that attach is on screen and its
-/// pane still runs `provider`, working, and within `within` of now (see
-/// [`SendNow`]); else nothing is written (`unwritten`). Answers as
-/// `compose` does.
-pub fn press(id: u64, attach: u64, provider: &str, within: Duration) -> Result<String> {
-    let provider = Provider::parse(provider).ok_or(Error::Input(crate::Error::InvalidKeys))?;
-    let key = provider.input().send_now.ok_or(Error::Input(crate::Error::InvalidKeys))?;
-    let Ok(owner) = session(id) else {
-        return Ok(outcome(Typed::Unwritten));
-    };
-    let intent = SendNow { provider, until: Instant::now() + within };
-    Ok(outcome(press_on(&owner, attach, key, intent, Duration::from_secs(15))))
-}
-fn outcome(typed: Typed) -> String {
-    json!({"outcome": typed.word()}).to_string()
-}
-/// A held message's text: not blank, one compose command at most, and no
-/// control but line breaks and tabs.
-fn composable(text: &str) -> bool {
-    !text.trim().is_empty()
-        && text.len() <= model::MAX_TEXT_BYTES
-        && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
-}
+/// A held message typed with a fresh ticket and awaited: the tests' way to
+/// drive one compose through the session thread. The phone's own sends are
+/// owned input ([`input_owned`]), stamped at the gesture.
+#[cfg(test)]
 pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duration) -> Typed {
     let Some((parts, ticket)) = encode_for(owner, attach, |terminal, view| {
         let submit = Provider::for_view(view).input().submit;
@@ -1478,16 +1529,17 @@ pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duratio
     }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, Compose { attach, parts, only_if: None, ticket, start_by: Instant::now() + wait })
+    write_compose(owner, Compose { attach, parts, only_if: None, ticket, start_by: Instant::now() + wait, receipt: true, fallback: None })
 }
-pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, intent: SendNow, wait: Duration) -> Typed {
+#[cfg(test)]
+pub(crate) fn press_on(owner: &Session, attach: u64, key: crate::provider::Key, intent: SendNow, wait: Duration) -> Typed {
     let Some((parts, ticket)) = encode_for(owner, attach, |terminal, view| {
         intent.holds(view, Instant::now()).then_some(())?;
         Some(vec![terminal.key_bytes(&key.press())?])
     }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, Compose { attach, parts, only_if: Some(intent), ticket, start_by: Instant::now() + wait })
+    write_compose(owner, Compose { attach, parts, only_if: Some(intent), ticket, start_by: Instant::now() + wait, receipt: true, fallback: None })
 }
 /// `encode`'s bytes for the attach `attach` while it is the one on screen,
 /// painted and ready, with the program's current keyboard modes, and the
@@ -1495,6 +1547,7 @@ pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, intent: SendNow, 
 /// closed). The session thread checks the attach and the epoch again just
 /// before each part it writes: this only spares encoding for an attach
 /// that is already gone.
+#[cfg(test)]
 fn encode_for(
     owner: &Session,
     attach: u64,
@@ -1510,7 +1563,9 @@ fn encode_for(
 /// One write of `compose` on the session thread.
 /// The session thread's answer for a compose it started comes within this of
 /// its start: every part's write deadline, then its receipt's ping.
+#[cfg(test)]
 const COMPOSE_SETTLES: Duration = Duration::from_secs(15);
+#[cfg(test)]
 fn write_compose(owner: &Session, compose: Compose) -> Typed {
     let wait = compose.start_by.saturating_duration_since(Instant::now()) + COMPOSE_SETTLES;
     let (tx, rx) = mpsc::sync_channel(1);

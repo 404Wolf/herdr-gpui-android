@@ -991,6 +991,37 @@ pub extern "system" fn Java_dev_herdr_android_GpuiTerminalActivity_nativeTakeCom
     }
 }
 
+/// Who input queued for `generation` from now on is for (`model::InputStamp`):
+/// `mode` 0 untargeted, 1 the pane `pane` on the attach `attach` in input
+/// epoch `epoch`, 2 refused. False for an old generation or bad arguments.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_GpuiTerminalActivity_nativeSetInputStamp(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    generation: jlong,
+    mode: jint,
+    pane: JString<'_>,
+    attach: jlong,
+    epoch: jlong,
+) -> jboolean {
+    let stamp = match mode {
+        0 => model::InputStamp::Untargeted,
+        1 => {
+            let Ok(Some(pane)) = bounded_string(&mut env, &pane, model::MAX_OWNED_PANE) else {
+                return 0;
+            };
+            if pane.is_empty() || attach <= 0 || epoch < 0 {
+                return 0;
+            }
+            model::InputStamp::Core { pane, attach: attach as u64, epoch: epoch as u64 }
+        }
+        2 => model::InputStamp::Refused,
+        _ => return 0,
+    };
+    u8::from(model::mailbox().set_stamp(generation, stamp).is_ok())
+}
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_herdr_android_GpuiTerminalActivity_nativeSendKey(

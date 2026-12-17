@@ -236,7 +236,7 @@ public final class CutMarksTest {
         DictationRouting routing = new DictationRouting(drafts, new DictationRouting.Bar() {
             @Override public void showText(String text) { shown[0] = text; }
             @Override public void setDictationState(DictationEngine.State state) { }
-            @Override public void enter() { }
+            @Override public void enter(dev.herdr.android.composer.InputOwner owner) { }
             @Override public void notice(String text) { }
             @Override public void appendDictation(String pane, String text) { drafts.append(pane, text); }
             @Override public void clipLength(String clipId, long durationMs) { }

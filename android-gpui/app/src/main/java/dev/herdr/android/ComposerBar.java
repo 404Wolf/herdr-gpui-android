@@ -24,6 +24,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.InputOwner;
+import dev.herdr.android.composer.RecentlySent;
+import dev.herdr.android.composer.SendDoubts;
 import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
@@ -56,29 +59,44 @@ final class ComposerBar {
         /** Queues a mailbox command for the pane on screen; false when it was not queued. */
         boolean queue(String commandJson);
         /**
-         * Sends a finished draft to the pane on screen: at once when the link
-         * is up, or through the outbox when it is not. False keeps the draft.
+         * Who a gesture made now types for, read once at the gesture and carried to the write;
+         * null when nothing can be typed (no connection).
          */
-        boolean send(String text);
+        InputOwner ownerNow();
         /**
-         * Step 2 of the Send handoff ({@link SendHandoff}): holds {@code text} under submission
-         * {@code id} durably, then acts on it (typed at once in the live pane, or kept). False
-         * when it was not held: the draft stays.
+         * Step 2 of the Send handoff ({@link SendHandoff}) for {@code owner}: holds {@code text}
+         * under submission {@code id} durably, then acts on it (typed at once in the live pane, or
+         * kept): {@link SendHandoff.Hold#HELD}. A pane nothing can be held for is typed live:
+         * {@link SendHandoff.Hold#WRITING}, once {@code record.writing()} is on disk, and
+         * {@code written} hears the write's outcome on the main thread.
+         * {@link SendHandoff.Hold#NOT_HELD}: neither; the draft stays.
          */
-        default boolean send(String text, String id) { return send(text); }
+        SendHandoff.Hold send(String text, String id, InputOwner owner, Runnable writing,
+                java.util.function.Consumer<InputOutcome> written);
         /**
-         * Step 4 of the Send handoff: message {@code id}, held by {@link #send(String, String)},
-         * may now be acted on (typed at once when its pane is live): its draft's clear is on disk.
+         * Step 4 of the Send handoff: message {@code id}, held by {@link #send}, may now be acted
+         * on (typed at once when its pane is live): its draft's clear is on disk.
          */
-        default void act(String id) { }
+        void act(String id);
         /** Whether the held message {@code id} can be taken back for editing (not being sent). */
         default boolean queuedEditable(String id) { return queuedText(id) != null; }
         /** Whether submission {@code id} was ever held (it is, or it left after being held). */
         default boolean queuedKnown(String id) { return queuedText(id) != null; }
-        /** Sends Enter as a terminal key, with the toolbar's usual Enter behaviour. */
-        void enterKey();
-        /** Types this pane's held messages now, oldest first, each once; false when none is held here. */
-        default boolean flushHeld() { return false; }
+        /**
+         * The key that submits to {@code owner}'s program (the agent's submit key on a core
+         * pane, Enter in a shell or the companion), as the toolbar's Enter.
+         */
+        void enter(InputOwner owner);
+        /**
+         * Types this pane's held messages now for {@code owner}, oldest first, each once; false
+         * when none is held here.
+         */
+        boolean flushHeld(InputOwner owner);
+        /**
+         * A Send whose text may already be in the pane, or that was refused: {@code title} says
+         * which, with "Send again" ({@code again}) and "Discard" ({@code discard}).
+         */
+        void askAgain(String title, Runnable again, Runnable discard);
         /** Hides the on-screen keyboard, whichever view owns it. */
         void hideKeyboard();
         /** Typing into the draft began or ended: the tabletop key deck makes way for it ({@link BarLayout}). */
@@ -342,8 +360,8 @@ final class ComposerBar {
             ComposerBar.this.setDictationState(state);
         }
 
-        @Override public void enter() {
-            ComposerBar.this.enter();
+        @Override public void enter(InputOwner owner) {
+            ComposerBar.this.enter(owner);
         }
 
         @Override public void notice(String text) {
@@ -422,6 +440,8 @@ final class ComposerBar {
         preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         drafts.restoreOffered(preferences.getString(DRAFTS, ""));
         handoff = SendHandoff.Record.decode(preferences.getString(SendHandoff.KEY, ""));
+        doubts = SendDoubts.decode(preferences.getString(DOUBTS, ""));
+        recent = RecentlySent.decode(preferences.getString(RECENT, ""));
         // A clear made before a restart: its undo is still on offer within its window.
         clearing.resume(preferences.getString(CLEAR_RECORD, ""), wall());
         field = createField();
@@ -585,6 +605,12 @@ final class ComposerBar {
             showText(drafts.text());
         } else if (recovery == SendHandoff.Recovery.OFFER_AGAIN) {
             host.notice(SendHandoff.NOT_SENT);
+        } else if (recovery == SendHandoff.Recovery.UNCERTAIN) {
+            // Stopped while it was being written: it may be in the pane. Its draft stays, and a
+            // normal Send of it asks first.
+            doubts.add(record.owner, record.text, wall());
+            preferences.edit().putString(DOUBTS, doubts.encode()).commit();
+            host.notice(SendHandoff.MAY_HAVE_SENT);
         }
         preferences.edit().putString(DRAFTS, drafts.encode()).remove(SendHandoff.KEY).commit();
     }
@@ -725,7 +751,7 @@ final class ComposerBar {
         enter.setFocusable(false);
         enter.setSaveEnabled(false);
         enter.setContentDescription("Enter");
-        enter.setOnClickListener(v -> host.enterKey());
+        enter.setOnClickListener(v -> host.enter(host.ownerNow()));
         LinearLayout.LayoutParams enterParams = new LinearLayout.LayoutParams(-2, dp(48));
         enterParams.setMargins(dp(2), 0, dp(6), 0);
         bar.addView(enter, enterParams);
@@ -1870,17 +1896,17 @@ final class ComposerBar {
     }
 
     /**
-     * Enter: while recording, finish the utterance and send it; with a draft,
-     * queue it as one paste plus Enter; otherwise Enter goes to the program.
+     * Enter for {@code owner} (read at the tap): while recording, finish the utterance and send
+     * it; with a draft, queue it as one paste plus Enter; otherwise Enter goes to the program.
      */
-    private void enter() {
+    private void enter(InputOwner owner) {
         switch (routing.enterFor(dictationState)) {
             case STOP_THEN_SEND:
-                routing.sendWhenDone();
+                routing.sendWhenDone(owner);
                 dictation.stop();
                 return;
             case SEND_WHEN_DONE:
-                routing.sendWhenDone();
+                routing.sendWhenDone(owner);
                 return;
             default:
         }
@@ -1898,14 +1924,44 @@ final class ComposerBar {
             // its running turn; Claude Code and Antigravity queue them and their send-now key
             // sends them at once). Nothing held: the key that submits to the pane's program
             // (Antigravity's Ctrl+Enter, else Enter).
-            if (composing && host.flushHeld()) return;
-            host.enterKey();
+            if (composing && host.flushHeld(owner)) return;
+            host.enter(owner);
             return;
         }
+        if (writing != null) {
+            host.notice("Still sending the last message; the draft is kept");
+            return;
+        }
+        String key = drafts.owner().isEmpty() ? drafts.pane() : drafts.owner();
+        if (doubts.doubtful(key, outgoing)) {
+            // It may be in the pane already (I2): never typed again by a normal tap.
+            host.askAgain("It may have been sent already: check the pane", () -> again(key, outgoing),
+                    () -> discard(key, outgoing));
+            return;
+        }
+        handOff(owner, key, outgoing);
+    }
+
+    /** A Send or Enter tapped now: for whoever the pane on screen is now. */
+    private void enter() {
+        enter(host.ownerNow());
+    }
+
+    /** The live write of a Send in flight (its record is on disk as WRITING); null for none. */
+    private SendHandoff.Record writing;
+    /** Drafts that may already have been sent: a normal Send asks first (I2). */
+    private SendDoubts doubts;
+    /** What left in the last minutes, quietly kept: ⋮ › Recently sent. */
+    private RecentlySent recent;
+    private static final String DOUBTS = "composer_send_doubts";
+    private static final String RECENT = "composer_recently_sent";
+
+    /** Sends {@code outgoing}, the draft of {@code key}, for {@code owner}. */
+    private void handOff(InputOwner owner, String key, String outgoing) {
         // The durable handoff (§3.2): the exact text is on disk as a draft or as a held
         // message at every moment, never both and never neither.
-        SendHandoff.Record record = new SendHandoff.Record(java.util.UUID.randomUUID().toString(),
-                drafts.owner().isEmpty() ? drafts.pane() : drafts.owner(), outgoing);
+        SendHandoff.Record record = new SendHandoff.Record(java.util.UUID.randomUUID().toString(), key, outgoing);
+        String where = host.paneName(drafts.pane());
         SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
             @Override public boolean commitDraft(SendHandoff.Record r) {
                 field.removeCallbacks(saveDrafts);
@@ -1913,8 +1969,13 @@ final class ComposerBar {
                         .putString(SendHandoff.KEY, r.encode()).commit();
             }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
-                return host.send(r.text, r.id);
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                SendHandoff.Record live = r.writing();
+                return host.send(r.text, r.id, owner, () -> {
+                    // Before the write is queued: a kill from here on finds it in doubt.
+                    preferences.edit().putString(SendHandoff.KEY, live.encode()).commit();
+                    writing = live;
+                }, outcome -> written(live, where, outcome));
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
@@ -1923,6 +1984,7 @@ final class ComposerBar {
             }
 
             @Override public void forget(SendHandoff.Record r) {
+                writing = null;
                 preferences.edit().remove(SendHandoff.KEY).commit();
             }
 
@@ -1937,10 +1999,104 @@ final class ComposerBar {
             host.notice("Could not save the draft; nothing was sent");
             return;
         }
-        if (result == SendHandoff.Result.NOT_HELD) return;
+        if (result == SendHandoff.Result.NOT_HELD || result == SendHandoff.Result.WRITING) return;
         transcribedOnPhone = false;
         nothingHeard = null;
         showText("");
+    }
+
+    /**
+     * The outcome of {@code record}'s live write, to {@code where}; only its own attempt's
+     * (a late one for an earlier Send settles nothing). Sent: the draft goes, if it still holds
+     * exactly that text, and the text stays in the quiet trace. May have been sent: the draft
+     * stays, in doubt, so a normal Send asks first. Refused: the draft stays, and Send again is
+     * offered; a connection replaced first only says so.
+     */
+    private void written(SendHandoff.Record record, String where, InputOutcome outcome) {
+        SendHandoff.Record live = writing;
+        if (live == null || !live.id.equals(record.id)) return;
+        writing = null;
+        if (outcome.sent()) {
+            boolean cleared = drafts.removeSent(record.owner, record.text);
+            recent.add(record.text, where, wall());
+            doubts.remove(record.owner, record.text);
+            preferences.edit().putString(DRAFTS, drafts.encode()).putString(RECENT, recent.encode())
+                    .putString(DOUBTS, doubts.encode()).remove(SendHandoff.KEY).commit();
+            if (cleared) {
+                transcribedOnPhone = false;
+                nothingHeard = null;
+                showText(drafts.text());
+            }
+            return;
+        }
+        preferences.edit().remove(SendHandoff.KEY).commit();
+        if (outcome.kind == InputOutcome.Kind.UNSURE) {
+            doubts.add(record.owner, record.text, wall());
+            saveDoubts();
+            host.askAgain("It may have been sent, or may sit unsent in the input box: check the pane",
+                    () -> again(record.owner, record.text), () -> discard(record.owner, record.text));
+            return;
+        }
+        if ("retired".equals(outcome.why)) {
+            host.notice(outcome.notSentWords() + "; the draft is kept");
+            return;
+        }
+        host.askAgain(outcome.notSentWords() + "; the draft is kept", () -> again(record.owner, record.text),
+                () -> discard(record.owner, record.text));
+    }
+
+    /**
+     * "Send again" of {@code text}, the draft of {@code owner}: a new tap, for whoever the pane
+     * on screen is now (a new owner and attempt), if that draft is still the one on screen.
+     */
+    private void again(String owner, String text) {
+        doubts.remove(owner, text);
+        saveDoubts();
+        String key = drafts.owner().isEmpty() ? drafts.pane() : drafts.owner();
+        if (!key.equals(owner) || !text.equals(drafts.outgoing())) {
+            host.notice("Its draft is not on screen; nothing was sent");
+            return;
+        }
+        if (writing != null) {
+            host.notice("Still sending the last message; the draft is kept");
+            return;
+        }
+        handOff(host.ownerNow(), key, text);
+    }
+
+    /** "Discard": the draft that holds exactly {@code text} goes, and its doubt with it. */
+    private void discard(String key, String text) {
+        doubts.remove(key, text);
+        saveDoubts();
+        if (drafts.removeSent(key, text)) {
+            preferences.edit().putString(DRAFTS, drafts.encode()).commit();
+            showText(drafts.text());
+        }
+    }
+
+    private void saveDoubts() {
+        preferences.edit().putString(DOUBTS, doubts.encode()).apply();
+    }
+
+    /** What left in the last {@link RecentlySent#KEEP_MS}, newest first (⋮ › Recently sent). */
+    List<RecentlySent.Entry> recentlySent() {
+        long now = wall();
+        if (recent.purge(now)) preferences.edit().putString(RECENT, recent.encode()).apply();
+        return recent.recent(now);
+    }
+
+    /** {@code text} left for {@code where} (a held message typed at once): into the quiet trace. */
+    void rememberSent(String text, String where) {
+        recent.add(text, where, wall());
+        preferences.edit().putString(RECENT, recent.encode()).apply();
+    }
+
+    /** A recently sent {@code text} taken back: after the draft on screen, on a line of its own. */
+    void putBack(String text) {
+        if (text == null || text.isEmpty() || drafts.dictating()) return;
+        String joined = ComposerDrafts.joinedBack(drafts.text(), text);
+        drafts.edit(joined);
+        showText(joined);
     }
 
     /** The draft changed under us (dictation, a pane switch): the field and the ghost follow. */

@@ -324,6 +324,22 @@ different session works live only. Keys pressed with no live pane are refused,
 never replayed. Drafts found after a restart are offered ("draft from 14:02"),
 not loaded by themselves.
 
+Every key, Enter and Send is stamped when it is made with the pane it was made
+for: on a Herdr pane, the attach on screen and the link's input epoch at that
+moment. It is written there, in the order it was made, or not at all: a pane
+picked or re-attached since, or a link that fell in doubt and came back,
+refuses it with a note and never fails the link. A message sent at once whose
+bytes herdr-core read (a ping after them came back) is a success: its draft
+clears and its text stays for ten minutes under **More › Recently sent**,
+where it can be put back in the draft or copied. herdr-core acknowledges no
+input on its own, so a core that drops a retired viewer's input still reads as
+sent; that list is the way back. A pane nothing can be held for (a raw shell,
+the companion, a relayed or unproven pane) keeps its draft until its write's
+outcome: one that may have been typed (the link broke mid-write, or the app
+stopped) stays in the composer marked as possibly sent, and Send then asks
+before typing it again (**Send again** or **Discard**); one refused before
+anything was written offers the same choice.
+
 The conversation stays readable with no link. While a reconnect runs, the last
 frame stays on screen, dimmed, and still scrolls through its own history on
 the phone. Whenever a session closes, the pane's terminal grid (history,

@@ -1,7 +1,7 @@
 //! Which coding agent runs in a pane, and the keys that submit to it.
 //!
 //! The phone's own sends end in [`Input::submit`]: the composer
-//! (`remote::input`) and held messages (`remote::compose_on`), on the attach
+//! and held messages (`remote::input_owned`), on the attach
 //! on screen. `pane.send` is herdr-core's guarded `terminal.send` alone,
 //! which submits with Enter or the key the terminal's template names; where
 //! that may not be this key, its answer says the message may wait unsent.

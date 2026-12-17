@@ -1013,7 +1013,7 @@ impl Connection<'_> {
     /// session, so the phone never reads a lost reply as "nothing typed".
     fn compose(
         &mut self,
-        compose: crate::remote::Compose,
+        mut compose: crate::remote::Compose,
         reply: &mpsc::SyncSender<crate::remote::Typed>,
     ) -> Result<()> {
         use crate::remote::Typed;
@@ -1022,11 +1022,18 @@ impl Connection<'_> {
             let _ = reply.send(Typed::Unwritten);
             return Ok(());
         }
-        // Each part (the paste, then the submit key) only while it still holds.
         let owner = self.owner;
+        // A send-now whose intent no longer holds here is the plain submit key instead.
+        if let Some(fallback) = compose.fallback.take()
+            && !compose_holds(owner, &compose)
+        {
+            compose.parts = fallback;
+            compose.only_if = None;
+        }
+        // Each part (the paste, then the submit key) only while it still holds.
         let holds = || compose_holds(owner, &compose);
         let (typed, written) = write_parts(&mut self.socket, self.channel, &compose.parts, holds);
-        if typed != Typed::Written {
+        if typed != Typed::Written || !compose.receipt {
             let _ = reply.send(typed);
             return written;
         }
@@ -1727,6 +1734,16 @@ impl Connection<'_> {
         if let Some((cols, rows)) = initial_grid(&reply) {
             terminal_session.set_grid(cols, rows);
         }
+        // What is typed into the terminal (a wheel or a click it reports) is
+        // admitted when it is typed, in the epoch then, straight into the one
+        // queue the session thread writes from: never sampled later, when a
+        // queue drains it, and never behind or ahead of the phone's other input.
+        let (gate, typed) = (self.owner.input.clone(), self.owner.commands.clone());
+        terminal_session.set_typed(move |bytes| match gate.ticket() {
+            Some(ticket) => typed.try_send(Operation::Input(channel, ticket, bytes)).is_ok(),
+            // Typed with input closed: nothing goes, now or later.
+            None => false,
+        });
         *lock(&session_slot) = Arc::downgrade(&terminal_session);
         // The held frame stays until the terminal that adopts this session
         // polls it painted (remote::poll_terminal): a reconnect candidate
@@ -2536,7 +2553,9 @@ struct StreamWrite {
 }
 /// What a terminal's writes are.
 enum StreamTo {
-    /// What is typed into it: admitted by this gate, with its epoch.
+    /// What a `then` decision writes into it, admitted by this gate when the
+    /// input thread gets to it. Typed input never comes here: it is admitted
+    /// when typed (`set_typed` at the attach).
     Typed(Arc<crate::remote::InputGate>),
     /// Its own answers to the program's queries, as frames of this kind.
     Answers(u8),
@@ -3982,6 +4001,7 @@ mod connection_tests {
             visible: std::sync::atomic::AtomicBool::new(true),
 
             input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -4096,6 +4116,7 @@ mod connection_tests {
                 heard: crate::remote::Heard::default(),
                 visible: std::sync::atomic::AtomicBool::new(true),
                 input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
                 uses: Box::leak(Box::new(crate::remote::LastUse::new())),
             });
             let worker = owner.clone();
@@ -4250,25 +4271,137 @@ mod connection_tests {
         assert_eq!(fixture.next().1, b"\x1b[13;5u");
         fixture.finish();
     }
-    /// The composer's Enter button and its message, through the same input
-    /// path as a tap: the submit key of the agent on screen, encoded for its
-    /// keyboard mode (Antigravity's Ctrl+Enter), never a raw Enter there; a
-    /// raw Enter key stays Enter.
+    /// Owned input as the phone takes it from its queue: `pane` on `attach`
+    /// in input epoch `epoch`, with `attempt` ("" for none).
+    fn owned(pane: &str, attach: u64, epoch: u64, attempt: &str, inner: &str) -> String {
+        format!(r#"{{"type":"owned","pane":"{pane}","attach":{attach},"epoch":{epoch},"attempt":"{attempt}","command":{inner}}}"#)
+    }
+    /// The composer's Enter button and its message, as owned input: the submit
+    /// key of the agent on screen, encoded for its keyboard mode
+    /// (Antigravity's Ctrl+Enter), never a raw Enter there; a raw Enter key
+    /// stays Enter.
     #[test]
     fn the_composer_enter_button_presses_the_agents_submit_key() {
-        use crate::remote::input_on;
+        use crate::remote::input_owned_on;
         let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
         fixture.paint(AGY_NORMAL, "Idle.");
         let owner = fixture.owner.clone();
-        let queued = |raw: &str| input_on(&owner, "t1", raw).unwrap();
-        assert_eq!(queued(r#"{"type":"enter"}"#), r#"{"queued":true}"#);
+        let (attach, epoch) = (fixture.attach(), owner.input.ticket().unwrap().epoch());
+        let queued = |inner: &str| input_owned_on(&owner, &owned("t1", attach, epoch, "", inner)).unwrap();
+        assert_eq!(queued(r#"{"type":"enter"}"#), r#"{"outcome":"queued"}"#);
         assert_eq!(fixture.next().1, b"\x1b[27;5;13~");
-        assert_eq!(queued(r#"{"type":"keys","keys":["enter"]}"#), r#"{"queued":true}"#);
+        assert_eq!(queued(r#"{"type":"keys","keys":["enter"]}"#), r#"{"outcome":"queued"}"#);
         assert_eq!(fixture.next().1, b"\r");
         fixture.paint(AGY_INSERT_KITTY, "again");
-        assert_eq!(queued(r#"{"type":"enter"}"#), r#"{"queued":true}"#);
+        assert_eq!(queued(r#"{"type":"enter"}"#), r#"{"outcome":"queued"}"#);
         assert_eq!(fixture.next().1, b"\x1b[13;5u");
-        assert!(matches!(input_on(&owner, "t2", r#"{"type":"enter"}"#), Err(Error::StaleTarget)));
+        fixture.finish();
+    }
+    /// Owned input is written only where and when it was stamped: another
+    /// attach or pane on screen, or an epoch closed since (even with the same
+    /// attach open again, as after a reconnect race), is an ordinary refusal
+    /// that writes nothing and leaves the link up; its own target is written,
+    /// and its attempt is answered `written` once herdr-core read it.
+    #[test]
+    fn owned_input_is_written_only_on_the_attach_and_epoch_it_was_stamped_with() {
+        use crate::remote::{input_owned_on, outcomes_on};
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        let owner = fixture.owner.clone();
+        let (attach, epoch) = (fixture.attach(), owner.input.ticket().unwrap().epoch());
+        let enter = r#"{"type":"enter"}"#;
+        let stale = r#"{"outcome":"unwritten","why":"stale"}"#;
+        // Attached, not painted yet.
+        assert_eq!(input_owned_on(&owner, &owned("t1", attach, epoch, "a0", enter)).unwrap(), stale);
+        fixture.paint(AGY_NORMAL, "Idle.");
+        assert_eq!(input_owned_on(&owner, &owned("t1", attach + 1, epoch, "a1", enter)).unwrap(), stale);
+        assert_eq!(input_owned_on(&owner, &owned("t2", attach, epoch, "a2", enter)).unwrap(), stale);
+        // Input closed and opened again: the gesture's epoch is gone with it.
+        owner.set_input_for_test(false);
+        owner.set_input_for_test(true);
+        assert_eq!(
+            input_owned_on(&owner, &owned("t1", attach, epoch, "a3", enter)).unwrap(),
+            r#"{"outcome":"unwritten","why":"closed"}"#
+        );
+        let now = owner.input.ticket().unwrap().epoch();
+        assert_eq!(outcomes_on(&owner), json!([]), "a refusal is answered at once, never later");
+        let compose = r#"{"type":"compose","text":"hi"}"#;
+        assert_eq!(input_owned_on(&owner, &owned("t1", attach, now, "a4", compose)).unwrap(), r#"{"outcome":"queued"}"#);
+        assert_eq!(fixture.next().1, b"\x1b[200~hi\x1b[201~");
+        assert_eq!(fixture.next().1, b"\x1b[27;5;13~");
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let answered = outcomes_on(&owner);
+            if answered != json!([]) {
+                assert_eq!(answered, json!([{"attempt":"a4","outcome":"written"}]));
+                break;
+            }
+            assert!(Instant::now() < until, "never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fixture.finish();
+    }
+    /// Everything the phone types reaches herdr-core in the order it was
+    /// typed: a key Rio reports (admitted when typed), owned keys, and an
+    /// owned message, on the one queue the session thread writes from.
+    #[test]
+    fn typed_and_owned_input_reach_the_core_in_the_order_they_were_typed() {
+        use crate::remote::input_owned_on;
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let owner = fixture.owner.clone();
+        let (attach, epoch) = (fixture.attach(), owner.input.ticket().unwrap().epoch());
+        let terminal = lock(&owner.state).terminal.clone().unwrap();
+        assert!(terminal.type_text("1"));
+        input_owned_on(&owner, &owned("t1", attach, epoch, "", r#"{"type":"text","text":"2"}"#)).unwrap();
+        assert!(terminal.type_text("3"));
+        input_owned_on(&owner, &owned("t1", attach, epoch, "m", r#"{"type":"compose","text":"4"}"#)).unwrap();
+        assert!(terminal.type_text("5"));
+        let typed: Vec<Vec<u8>> = (0..6).map(|_| fixture.next().1).collect();
+        assert_eq!(
+            typed,
+            [&b"1"[..], b"2", b"3", b"\x1b[200~4\x1b[201~", b"\x1b[27;5;13~", b"5"].map(<[u8]>::to_vec)
+        );
+        fixture.finish();
+    }
+    /// A double Enter's send-now is the agent's send-now key only while its
+    /// turn still works where it is written; otherwise the plain submit key,
+    /// so a stale phone view never sends a key the agent no longer takes.
+    #[test]
+    fn a_send_now_whose_turn_ended_is_the_plain_submit_key() {
+        use crate::remote::input_owned_on;
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let owner = fixture.owner.clone();
+        let (attach, epoch) = (fixture.attach(), owner.input.ticket().unwrap().epoch());
+        let send_now = r#"{"type":"send_now","provider":"antigravity","within_ms":5000}"#;
+        input_owned_on(&owner, &owned("t1", attach, epoch, "", send_now)).unwrap();
+        assert_eq!(fixture.next().1, b"\x1b[27;5;13~", "idle: the submit key, not Alt+M");
+        fixture.finish();
+    }
+    /// A flush's tail (`alone`) whose turn ended presses nothing: its
+    /// messages are typed already, and a submit key there would be a key
+    /// nobody asked for. What was typed after it still goes, in its turn.
+    #[test]
+    fn a_flush_tail_whose_turn_ended_presses_nothing() {
+        use crate::remote::{input_owned_on, outcomes_on};
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let owner = fixture.owner.clone();
+        let (attach, epoch) = (fixture.attach(), owner.input.ticket().unwrap().epoch());
+        let tail = r#"{"type":"send_now","provider":"antigravity","within_ms":5000,"alone":true}"#;
+        input_owned_on(&owner, &owned("t1", attach, epoch, "tail", tail)).unwrap();
+        input_owned_on(&owner, &owned("t1", attach, epoch, "", r#"{"type":"text","text":"x"}"#)).unwrap();
+        assert_eq!(fixture.next().1, b"x", "the key after it is the first frame");
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let answered = outcomes_on(&owner);
+            if answered != json!([]) {
+                assert_eq!(answered, json!([{"attempt":"tail","outcome":"unwritten"}]));
+                break;
+            }
+            assert!(Instant::now() < until, "never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         fixture.finish();
     }
     /// The send-now key after a flush is written only while its intent
@@ -4312,19 +4445,19 @@ mod connection_tests {
             }
         };
         set("status", json!("idle"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "the turn ended");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon(), receipt: true, fallback: None }), Typed::Unwritten, "the turn ended");
         set("status", json!("working"));
         set("provider", json!("claude-code"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "another agent now");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon(), receipt: true, fallback: None }), Typed::Unwritten, "another agent now");
         set("provider", json!("antigravity"));
         set("pane_id", json!("t9"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "another pane focused");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon(), receipt: true, fallback: None }), Typed::Unwritten, "another pane focused");
         set("pane_id", json!("t1"));
-        assert_eq!(write(Compose { attach: attach + 1, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "attach switched");
+        assert_eq!(write(Compose { attach: attach + 1, parts: key(), only_if: Some(agy()), ticket, start_by: soon(), receipt: true, fallback: None }), Typed::Unwritten, "attach switched");
         let expired = SendNow { provider: Provider::Antigravity, until: Instant::now() };
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(expired), ticket, start_by: soon() }), Typed::Unwritten, "expired in the queue");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(expired), ticket, start_by: soon(), receipt: true, fallback: None }), Typed::Unwritten, "expired in the queue");
         let late = Instant::now();
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: late }), Typed::Unwritten, "its caller stopped waiting");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: late, receipt: true, fallback: None }), Typed::Unwritten, "its caller stopped waiting");
         // Under the kitty keyboard protocol: CSI 109;3u.
         fixture.paint(AGY_INSERT_KITTY, "again");
         assert_eq!(press_on(&owner, attach, Key::AltM, agy(), wait), Typed::Written);
@@ -4357,7 +4490,7 @@ mod connection_tests {
         // Admitted before the close, run after the reopen.
         let (tx, rx) = mpsc::sync_channel(1);
         let start_by = Instant::now() + wait;
-        let held = Compose { attach, parts: vec![b"hello".to_vec(), b"\r".to_vec()], only_if: None, ticket: before, start_by };
+        let held = Compose { attach, parts: vec![b"hello".to_vec(), b"\r".to_vec()], only_if: None, ticket: before, start_by, receipt: true, fallback: None };
         owner.commands.try_send(Operation::Compose(held, tx)).unwrap();
         assert_eq!(rx.recv_timeout(wait).unwrap(), Typed::Unwritten);
         owner.commands.try_send(Operation::Input(2, before, b"typed".to_vec())).unwrap();
@@ -4400,6 +4533,8 @@ mod connection_tests {
             only_if: None,
             ticket: owner.input.ticket().unwrap(),
             start_by: Instant::now() + Duration::from_secs(5),
+            receipt: true,
+            fallback: None,
         };
         let mut stream = Closing { owner: &owner, taken: Vec::new() };
         let (typed, written) = write_parts(&mut stream, 2, &compose.parts, || compose_holds(&owner, &compose));
@@ -4464,6 +4599,7 @@ mod connection_tests {
             visible: std::sync::atomic::AtomicBool::new(true),
 
             input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -4617,6 +4753,7 @@ mod connection_tests {
             visible: std::sync::atomic::AtomicBool::new(true),
 
             input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }
@@ -6185,6 +6322,7 @@ mod claim_tests {
                 visible: AtomicBool::new(visible),
 
                 input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
                 uses,
             });
             let worker = owner.clone();
@@ -7190,6 +7328,7 @@ mod focus_review_tests {
             visible: AtomicBool::new(true),
 
             input: Arc::new(crate::remote::InputGate::open()),
+                outcomes: Mutex::default(),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }

@@ -4,6 +4,7 @@ import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.DictationException;
 import dev.herdr.android.dictation.PendingClip;
 import dev.herdr.android.dictation.UnverifiedCuts;
+import dev.herdr.android.composer.InputOwner;
 
 /**
  * Where a dictation session's text goes, and the Enter that waits on it. Pure (no views), so
@@ -13,7 +14,9 @@ import dev.herdr.android.dictation.UnverifiedCuts;
  * else at the end of that pane's draft. An Enter pressed while a session finishes is kept with
  * the pane it was pressed in and settled exactly once, at the session's end (final, pending
  * clip, error or cancel): it sends that pane's draft if that pane is still on screen, else it is
- * dropped. It never outlives the session, so a later dictation never sends by itself.
+ * dropped. It sends for the owner read at the tap ({@link InputOwner}), never one read at the
+ * end: a pane re-attached meanwhile refuses it and the draft stays. It never outlives the
+ * session, so a later dictation never sends by itself.
  */
 final class DictationRouting {
     /** What the composer does for a session, on the main thread. */
@@ -22,8 +25,11 @@ final class DictationRouting {
 
         void setDictationState(DictationEngine.State state);
 
-        /** The composer's Enter: sends the draft on screen once no session is finishing. */
-        void enter();
+        /**
+         * The composer's Enter for {@code owner} (read at the tap): sends the draft on screen once
+         * no session is finishing.
+         */
+        void enter(InputOwner owner);
 
         void notice(String text);
 
@@ -104,6 +110,8 @@ final class DictationRouting {
     private final Bar bar;
     /** The pane an Enter was pressed in while a session was finishing; null for none. */
     private String enterOwner;
+    /** Who that Enter types for, read at its tap. */
+    private InputOwner enterInput;
     /** The session an Enter waits on, and whose draft owns it (host and pane): never another's. */
     private String sessionOwner = "";
     private int sessionGen = -1;
@@ -116,9 +124,13 @@ final class DictationRouting {
         this.bar = bar;
     }
 
-    /** Enter was pressed in the pane on screen while a session finishes: send once it ends. */
-    void sendWhenDone() {
+    /**
+     * Enter was pressed in the pane on screen while a session finishes, for {@code owner} (read
+     * at the tap): send once it ends, for that owner.
+     */
+    void sendWhenDone(InputOwner owner) {
         enterOwner = here();
+        enterInput = owner;
         enterGen = sessionGen;
     }
 
@@ -146,6 +158,7 @@ final class DictationRouting {
     /** The session was cancelled (or a new one starts): no Enter waits any more. */
     void forget() {
         enterOwner = null;
+        enterInput = null;
     }
 
     /**
@@ -156,6 +169,7 @@ final class DictationRouting {
     void abandon() {
         generation++;
         enterOwner = null;
+        enterInput = null;
     }
 
     /**
@@ -287,10 +301,12 @@ final class DictationRouting {
     /** The session ended in {@code next}: a waiting Enter sends in its own pane, or is dropped. */
     private void settle(DictationEngine.State next, int born) {
         String waiting = enterOwner;
+        InputOwner input = enterInput;
         int waitingGen = enterGen;
         enterOwner = null;
+        enterInput = null;
         if (waiting == null || waitingGen != born || !waiting.equals(here())) return;
         bar.setDictationState(next);
-        bar.enter();
+        bar.enter(input);
     }
 }

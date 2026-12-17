@@ -18,9 +18,14 @@ import org.json.JSONObject;
  * than pending (which would invite a second send) or missing (which would lose it).
  */
 final class OutboxCourier {
-    /** The one call that types; {@code RemoteNative::compose} in the app. */
+    /**
+     * The one call that types: {@code text} for {@code owner} (the tap's pane, attach and input
+     * epoch), answered {@code {"outcome": written|unwritten|unsure}} once the write's outcome is
+     * known. In the app it queues the message in the terminal's one input queue, so it is
+     * written in order with everything typed before it, in the epoch of the tap.
+     */
     interface Wire {
-        String compose(long handle, long attach, String text);
+        String compose(dev.herdr.android.composer.InputOwner owner, String text);
     }
 
     private static OutboxCourier shared;
@@ -37,21 +42,19 @@ final class OutboxCourier {
                 worker.setDaemon(true);
                 return worker;
             });
-            shared = new OutboxCourier(file, thread, RemoteNative::compose);
+            shared = new OutboxCourier(file, thread);
         }
         return shared;
     }
 
     private final Outbox outbox;
     private final Executor thread;
-    private final Wire wire;
     /** Told after anything the rows, the queue or the badge show changed; on any thread. */
     private final Set<Runnable> listeners = new java.util.concurrent.CopyOnWriteArraySet<>();
 
-    OutboxCourier(File file, Executor thread, Wire wire) {
+    OutboxCourier(File file, Executor thread) {
         this.outbox = new Outbox(file);
         this.thread = thread;
-        this.wire = wire;
         thread.execute(() -> {
             outbox.load();
             outbox.purgeSent(System.currentTimeMillis());
@@ -97,17 +100,20 @@ final class OutboxCourier {
     }
 
     /**
-     * A tap: writes message {@code id} into the pane {@code live}, on the attach {@code attach}
-     * of session {@code handle}, as {@code wireText}. The attempt is saved first; the outcome is
-     * saved, then told to {@code done} (on the courier's thread). {@code immediate}: typed at
-     * once from the composer in that live pane, so a written one leaves instead of staying as
-     * "sent · check it arrived". {@code mayType}: the link's rule for the session
-     * (LinkMachine.inputAllowed), asked again just before the write, so a send queued before the
-     * link fell in doubt is held instead. Null outcome: nothing was tried (it was not the lane's
-     * pending head, the attempt could not be saved, or the link refused it).
+     * A tap: writes message {@code id} into the pane {@code live} for {@code owner} (the tap's
+     * session, attach and input epoch, read at the tap and never again), as {@code wireText},
+     * through {@code wire}. The attempt is saved first; the outcome is saved, then told to
+     * {@code done} (on the courier's thread). {@code immediate}: typed at once from the composer
+     * in that live pane, so a written one leaves (into the composer's recently-sent trace)
+     * instead of staying as "sent · check it arrived". {@code mayType}: the link's rule for the
+     * session (LinkMachine.inputAllowed), an early out only: the write itself is admitted in the
+     * tap's epoch, so a send queued before the link fell in doubt is never written after it.
+     * Null outcome: nothing was tried (it was not the lane's pending head, the attempt could not
+     * be saved, or the link refused it).
      */
-    void send(String id, Outbox.Live live, long handle, long attach, String wireText, boolean immediate,
-            LongPredicate mayType, Consumer<Outbox.Outcome> done) {
+    void send(String id, Outbox.Live live, dev.herdr.android.composer.InputOwner owner, String wireText,
+            boolean immediate, LongPredicate mayType, Wire wire, Consumer<Outbox.Outcome> done) {
+        long handle = owner.handle;
         thread.execute(() -> {
             Outbox.Outcome outcome = null;
             try {
@@ -126,7 +132,7 @@ final class OutboxCourier {
                     changed();
                     return;
                 }
-                outcome = type(handle, attach, wireText);
+                outcome = type(wire, owner, wireText);
                 outbox.settle(id, outcome, System.currentTimeMillis(), !immediate);
                 outbox.save();
                 changed();
@@ -136,10 +142,10 @@ final class OutboxCourier {
         });
     }
 
-    private Outbox.Outcome type(long handle, long attach, String text) {
+    private static Outbox.Outcome type(Wire wire, dev.herdr.android.composer.InputOwner owner, String text) {
         String reply;
         try {
-            reply = wire.compose(handle, attach, text);
+            reply = wire.compose(owner, text);
         } catch (IllegalArgumentException | IllegalStateException refused) {
             // The native side refuses arguments before anything is written.
             return Outbox.Outcome.UNWRITTEN;
