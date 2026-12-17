@@ -52,6 +52,9 @@ A pin is retired in one of three ways:
 | `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`, the rail's pull | (a) `EdgeStrip.opensRail`: from the left half, no other owner, clearly sideways, 24 dp from the strip or 60 dp from further in. `EdgeStripTest` (+3). The call site, with what owns the gesture, stays in the same pin. |
 | `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, the pick's and the failure's decisions | (a) `HostPick.now` (a switch in flight holds every pick, then the machine on screen, then trust, and only then is the network asked) and `HostPick.failed` (dropped, refused, or shown from the cache); `HostPickTest` (+2). The calls and every end's waiting pick stay in the same pin. |
 | `FleetTreeTest.theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories` | (a) `FleetTree.sections`: named groups, repositories, then Outside git and Other agents when they hold anything, with their headings, counts ("!" for a blocked one) and folds; `FleetTreeTest` (+2). Call site still pinned: `FleetTreeTest.theRailDrawsTheSectionsAfterTheDeacon` (the sections after the Deacon). `FleetReposTest` and `FleetSidebarTest` keep their names and now pin both views' use of `sections`. |
+| `KbTalkRound2Test.attachIsStillReachableFromTheMenuWhenTheLineHasNoRoomForImg` | (a) `MoreMenu.items` offers Attach image whenever an image can go to an agent's composer, in a shell or a pane (`MoreMenuTest.attachAndReconfirmShowOnlyWhenTheyCanBeUsed`). Call site still pinned: `MoreMenuTest.theMenuIsBuiltFromItsItemsAndEachRunsItsAction` (Attach runs `showAttachSources`). |
+| `HiddenPanelTest.theMenuOffersItUnfoldedToo` | (a) `MoreMenu.items` offers the panel for every pane, its words by whether it shows (`MoreMenuTest.aPaneOffersPanesUsageAndThePanelAndANavigationOneHostsAndGestures`). Call site still pinned: `MoreMenuTest.theMenuIsBuiltFromItsItemsAndEachRunsItsAction` (whether it shows, by cover or split, and its toggle). |
+| `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes`, the menu part; `UsageModelTest.theMenuOffersUsageOnlyWithHerdrAndAsksTheSameMachine`, the menu part | (a) `MoreMenu.items` and the items' orders: Spaces & panes sorts first, and a raw shell has no Usage (`MoreMenuTest`). The rest of each stays a pin. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
@@ -119,7 +122,7 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`: the strip, the page's touch handling and the activity's offset | Wiring, needs a device test. What the page claims is `WorkPanelLayout.coverPageClaims`, tested beside it. |
 | `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`: no Work button, the strip's place, and the activity's call to `EdgeStrip.opensRail` with what owns the gesture, after the selection | Wiring, needs a device test. The pull itself is `EdgeStrip.opensRail`'s, tested beside it. |
-| `HiddenPanelTest` (2): the menu offers the panel unfolded too; the restoring strip's gravity | Wiring, needs a device test; the menu entry follows a `MoreMenu` model once the bar work lands. |
+| `HiddenPanelTest.theRestoringStripSitsInTheLowerHalfAboveTheCluster`: the restoring strip's gravity | Wiring, needs a device test. |
 | `PanelClearanceTest.theActivityHandsTheClusterItselfToThePanel`, `ScreenLayoutTest.everyChangeRecomputesTheOneLayout`, `WorkPanelLayoutTest` (3) | Wiring, needs a device test. The layouts are `ScreenLayoutTest`'s, `WorkPanelLayoutTest`'s and `SplitScreenTest`'s behaviour tests. |
 | `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's reads wait for typing and never redraw under a selection | (a) the panel's read gate (in flight, paused, typing) as a pure decision; the rest is wiring, needs a device test. |
 
@@ -149,7 +152,8 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | Wiring, needs a device test: the order of the touch handlers in `dispatchTerminalTouch` and the clipboard flags. The decisions inside it are tested where they live (`TerminalSelectionTest`, `RendererTouchTest`, `EdgeStrip.opensRail`). |
-| `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes` | (a) A menu model, from the planned `MoreMenuModel`. |
+| `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes`: the bar is one layout, with its own ⋮ only for a raw shell | Wiring, needs a device test. The menu's entries are `MoreMenu`'s. |
+| `MoreMenuTest.theMenuIsBuiltFromItsItemsAndEachRunsItsAction`: the activity adds `MoreMenu.items` with their ids, orders and words, and each entry runs its action | Wiring, needs a device test (the call site of `MoreMenu`). |
 | `PinchFloorTest.theHeadersAgeIsCentredWithThePinAndItsTabsNeverWrap` | Wiring, needs a device test: header padding and single-line tabs. |
 
 ### usage
@@ -157,13 +161,14 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`: the usage thread asks through `UsageFeed.asked` and logs only its timing and outcome | Wiring, needs a device test (the call site of `asked`). |
-| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | Wiring, needs a device test: the sheet's views, the pause watch and the feed's thread. A look's answers are `UsageFeedTest`'s. The menu entry follows a `MoreMenu` model, after #129. |
+| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch; the Usage entry asks the machine on screen | Wiring, needs a device test: the sheet's views, the pause watch and the feed's thread. A look's answers are `UsageFeedTest`'s; when the menu offers Usage is `MoreMenuTest`'s. |
 
 ### Not yet migrated
 
 These still use their own readers. They move to `SourceText` and get an entry above as their
 theme is worked on.
 
-- Owned by open work, not to be touched until it lands: `AgentNamesTest`, `AttachRound3Test`,
-  `AttachWiringTest`, `HeldFlushTest`, `KbTalk*Test`, `composer/NativeInputTest` (ComposerBar).
+- Free since #129 merged (the GTA send paths wait for the send-owner rework): `AgentNamesTest`,
+  `AttachRound3Test`, `AttachWiringTest`, `HeldFlushTest`, `KbTalk*Test`,
+  `composer/NativeInputTest` (ComposerBar).
 - With the bar's layout work: `ActionBarTest`, `ControlLineTest`, `PaletteRolesTest`.

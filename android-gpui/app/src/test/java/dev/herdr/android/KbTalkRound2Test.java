@@ -119,10 +119,4 @@ public final class KbTalkRound2Test {
         assertTrue(routing.contains("drafts.owner()"));
         assertTrue("an Enter on another pane never waits on this session", routing.contains("enterFor("));
     }
-
-    @Test public void attachIsStillReachableFromTheMenuWhenTheLineHasNoRoomForImg() throws Exception {
-        assertTrue(source("MoreMenu").contains("ATTACH"));
-        String more = section(source("GpuiTerminalActivity"), "private void showMoreActions(", "A 48 dp icon button");
-        assertTrue(more.contains("Attach image") && more.contains("showAttachSources()"));
-    }
 }

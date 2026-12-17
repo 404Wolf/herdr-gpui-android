@@ -210,6 +210,5 @@ public final class UsageModelTest {
         assertTrue(rail.contains("usageFeed.watch(UsageFeed.Watch.RAIL, next.open && !next.minimized);"));
         assertTrue(rail.contains("if (usageFeed != null) usageFeed.detach(this);"));
         assertTrue(rail.contains("usageFeed.typing(() -> imeShown || (composer != null && composer.busy() != null));"));
-        assertTrue(rail.contains("if (!shellMode()) menu.getMenu().add(0, 8, MoreMenu.USAGE, \"Usage\").setIcon(R.drawable.ic_bar_usage)"));
     }
 }
