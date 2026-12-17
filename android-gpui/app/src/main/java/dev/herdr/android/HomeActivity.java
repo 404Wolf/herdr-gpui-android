@@ -833,14 +833,14 @@ public final class HomeActivity extends Activity {
         key.append(shared == null ? "" : shared).append('\n');
         for (Machine machine : machines.values()) {
             key.append(machine.host.id).append(machine.state).append(machine.status).append(machine.ui).append(live(machine))
-                    .append(machine.git == null ? 0 : System.identityHashCode(machine.git)).append('\n');
+                    .append(machine.git == null ? 0 : System.identityHashCode(machine.git))
+                    .append(FleetTree.orderOf(machine.view) == null ? "" : FleetTree.orderOf(machine.view).toString()).append('\n');
             for (Map.Entry<String, List<Agent>> space : spaces(machine).entrySet()) {
                 key.append(space.getKey()).append('\n');
                 for (Agent agent : space.getValue()) {
                     key.append(agent.id).append('\t').append(agent.title).append('\t').append(agent.status)
-                            .append('\t').append(agent.depth).append('\t').append(agent.role)
-                            .append('\t').append(agent.kind).append('\t').append(agent.project)
-                            .append('\t').append(agent.parent).append('\t').append(agent.cwd)
+                            .append('\t').append(agent.depth).append('\t').append(agent.placement())
+                            .append('\t').append(agent.kind)
                             .append('\t').append(agent.waitKind).append('\t').append(age(agent.statusMs, now))
                             .append('\t').append("working".equals(agent.status) ? "" : agent.msg).append('\n');
                     if ("working".equals(agent.status)) messages.append(agent.id).append(agent.msg).append('\n');
@@ -1009,6 +1009,8 @@ public final class HomeActivity extends Activity {
             machine.gitAt = Math.max(machine.gitAt, FleetPanes.LOOKED_AT.getOrDefault(machine.host.id, 0L));
         }
         FleetTree.Fleet fleet = FleetTree.build(all, machine.git);
+        // Wolf's order of its groups, repos and PMs, as the rail draws them: from the view drawn.
+        fleet.order = FleetTree.orderOf(machine.view);
         FleetTree.PmTree tree = FleetTree.pmTree(fleet);
         // A cached view is drawn as it was, in full colour (the machine row says
         // offline); it is live only once this session lists terminals.

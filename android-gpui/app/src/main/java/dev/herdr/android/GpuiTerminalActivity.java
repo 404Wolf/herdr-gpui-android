@@ -6979,7 +6979,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     // A ready poll's list is this connection's own, not one inherited on resume; a
                     // reply without one leaves nothing that may stand for the machine's inventory.
                     if (selected) current.ownList = current.panes != null;
-                    current.projectsOrder = state.optJSONObject("projects_order");
+                    current.projectsOrder = FleetTree.orderOf(state);
                     current.title = state.optString("title", current.hostName);
                     if (current.hostId != null && current.panes != null && current.workspaces != null) {
                         seenLists.put(current.hostId, new JSONArray[] {current.workspaces, current.tabs, current.panes});

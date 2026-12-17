@@ -398,7 +398,8 @@ final class RailController {
         // PMs labelled herdr.group=<name>, in their named groups above the repositories (factory-r8f.6).
         for (FleetTree.Section section : FleetTree.sections(tree)) {
             String key = railFold(railKey(host, section.fold), section.foldKind());
-            boolean folded = railFolded(key);
+            // By its kind's policy, not its key's suffix: a group named "x:open" starts open.
+            boolean folded = railFolded(key, section.foldKind());
             String id;
             switch (section.kind) {
                 case GROUP: id = "named:" + section.repo.key; break;
@@ -591,6 +592,11 @@ final class RailController {
 
     private boolean railFolded(String foldKey) {
         return foldKey.endsWith(":open") != collapsedRepos().contains(foldKey);
+    }
+
+    /** As {@link #railFolded(String)}, by {@code fold}'s policy where the key is a section's (its name may end in ":open"). */
+    private boolean railFolded(String foldKey, FleetTree.Fold fold) {
+        return FleetTree.foldedByDefault(fold) != collapsedRepos().contains(foldKey);
     }
 
     /** Project folds (opened projects live in the rail's fold set as ":open" keys). */

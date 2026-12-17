@@ -810,16 +810,95 @@ public final class FleetTreeTest {
         assertEquals(Arrays.asList("GROUP herdr: factory"), drawn);
     }
 
+    /** Groups agents (teammate) and herdr (factory, the newest; newpm; aswap, the oldest). */
+    private static List<FleetTree.Member> grouped() {
+        FleetTree.Member factory = label(m("t2", "f", "factory", 1, 0, "/c/f", "idle"), "pm", "factory");
+        FleetTree.Member aswap = label(m("t6", "a", "aswap", 2, 0, "/c/a", "idle"), "pm", "aswap");
+        FleetTree.Member newpm = label(m("t5", "n", "newpm", 3, 0, "/c/n", "idle"), "pm", "newpm");
+        FleetTree.Member teammate = label(m("t7", "g", "teammate", 4, 0, "/c/g", "idle"), "pm", "teammate");
+        factory.group = aswap.group = newpm.group = "herdr";
+        teammate.group = "agents";
+        factory.createdMs = 30;
+        aswap.createdMs = 10;
+        newpm.createdMs = 20;
+        return Arrays.asList(factory, aswap, newpm, teammate);
+    }
+
+    private static List<String> drawn(FleetTree.PmTree tree) {
+        List<String> out = new ArrayList<>();
+        for (FleetTree.Section section : FleetTree.sections(tree)) {
+            List<FleetTree.PmRow> rows = section.repo != null ? section.repo.projects
+                    : section.kind == FleetTree.Section.Kind.OUTSIDE ? tree.outside : new ArrayList<>();
+            for (FleetTree.PmRow row : rows) out.add(section.title + ": " + row.name());
+        }
+        return out;
+    }
+
+    @Test public void aViewsSavedOrderPlacesTheGroupsAndTheirPmsAsTheRailDoes() throws Exception {
+        // Without the view's order (as Home drew before): groups by name, PMs by birth.
+        FleetTree.Fleet fleet = FleetTree.build(grouped(), null);
+        assertEquals(Arrays.asList("agents: teammate", "herdr: aswap", "herdr: newpm", "herdr: factory"),
+                drawn(FleetTree.pmTree(fleet)));
+        // With it, from the poll both views read: herdr first, its newest PM first.
+        org.json.JSONObject view = new org.json.JSONObject().put("projects_order", new org.json.JSONObject(
+                "{\"repos\":[],\"projects\":{},\"groups\":[\"herdr\"],\"grouped\":{\"herdr\":[\"factory\",\"newpm\",\"aswap\"]}}"));
+        fleet.order = FleetTree.orderOf(view);
+        assertEquals(Arrays.asList("herdr: factory", "herdr: newpm", "herdr: aswap", "agents: teammate"),
+                drawn(FleetTree.pmTree(fleet)));
+        assertNull(FleetTree.orderOf(new org.json.JSONObject()));
+        assertNull(FleetTree.orderOf(null));
+    }
+
+    @Test public void aLabelAloneChangesWhatPlacesAMemberAndAnEmptiedGroupGoes() {
+        List<FleetTree.Member> members = grouped();
+        FleetTree.Member teammate = members.get(3);
+        String before = teammate.placement();
+        teammate.group = "crew";
+        String renamed = teammate.placement();
+        assertFalse("renamed", before.equals(renamed));
+        teammate.group = "";
+        String cleared = teammate.placement();
+        assertFalse("cleared", renamed.equals(cleared));
+        FleetTree.Member plain = label(m("t8", "p", "plain", 5, 0, "/c/p", "idle"), "pm", "plain");
+        String unlabelled = plain.placement();
+        plain.group = "herdr";
+        assertFalse("added", unlabelled.equals(plain.placement()));
+        // The last member's label cleared: its group is no longer drawn, and it is drawn once, elsewhere.
+        List<String> rows = drawn(FleetTree.pmTree(FleetTree.build(members, null)));
+        for (String row : rows) assertFalse(row, row.startsWith("agents:"));
+        int teammates = 0;
+        for (String row : rows) if (row.endsWith(": teammate")) teammates++;
+        assertEquals(1, teammates);
+    }
+
     // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void homeDrawsAGroupsPmsAsTheRailDoes() {
-        String home = SourceText.section(SourceText.of("HomeActivity"), "private List<Row> bodyRows(", "return rows;");
-        assertTrue(home.contains("for (FleetTree.Section section : FleetTree.sections(tree)) {"));
+        String body = SourceText.section(SourceText.of("HomeActivity"), "private List<Row> bodyRows(", "return rows;");
+        String home = SourceText.code(body.substring(body.indexOf("for (FleetTree.Section section : FleetTree.sections(tree)) {")));
         assertTrue(home.contains("case GROUP:\n"
                 + "                    for (FleetTree.PmRow pm : section.repo.projects) group.kids.add(pmRow(machine, pm));"));
+        // Every section is drawn: nothing in the loop skips one.
+        assertFalse(home.contains("continue"));
+        assertFalse(home.contains("section.kind =="));
         String rail = SourceText.of("RailController");
-        assertTrue(rail.contains("for (FleetTree.Section section : FleetTree.sections(tree)) {"));
-        assertTrue(rail.contains("case GROUP:\n"
+        int at = rail.indexOf("for (FleetTree.Section section : FleetTree.sections(tree)) {");
+        String loop = SourceText.code(rail.substring(at, rail.indexOf("private static String railCheckoutKey(", at)));
+        assertTrue(loop.contains("case GROUP:\n"
                 + "                    for (FleetTree.PmRow pm : section.repo.projects) railPm("));
+        assertEquals("only a folded section skips its rows", 1, loop.split("continue", -1).length - 1);
+        assertTrue(loop.contains("if (folded) continue;"));
+        // Folded by the section's kind, not its key's suffix (a group may be named "x:open").
+        assertTrue(loop.contains("boolean folded = railFolded(key, section.foldKind());"));
+        assertTrue(rail.contains("return FleetTree.foldedByDefault(fold) != collapsedRepos().contains(foldKey);"));
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void homeDrawsInTheViewsOrderAndRedrawsWhenItOrAPlacementChanges() {
+        String home = SourceText.of("HomeActivity");
+        assertTrue(home.contains("fleet.order = FleetTree.orderOf(machine.view);\n        FleetTree.PmTree tree = FleetTree.pmTree(fleet);"));
+        assertTrue(home.contains(".append(FleetTree.orderOf(machine.view) == null ? \"\" : FleetTree.orderOf(machine.view).toString())"));
+        assertTrue(home.contains(".append('\\t').append(agent.placement())"));
+        assertTrue(SourceText.terminal().contains("current.projectsOrder = FleetTree.orderOf(state);"));
     }
 
     @Test public void emptyFootGroupsAreLeftOut() {

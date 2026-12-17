@@ -29,7 +29,7 @@ final class HomeCache {
 
     /** One computer's last seen view and git look. */
     static final class Entry {
-        /** {"workspaces", "tabs", "panes"} as the core's poll had them. */
+        /** {"workspaces", "tabs", "panes"} as the core's poll had them, and its "projects_order" if any. */
         final JSONObject view;
         /** FleetTree.parseGitLook's input, or "" when git was never asked. */
         final String git;
@@ -55,13 +55,15 @@ final class HomeCache {
         return view != null && view.optJSONArray("panes") != null && view.optJSONArray("workspaces") != null;
     }
 
-    /** The tree part of a poll, without anything else it carried. */
+    /** The tree part of a poll, and its projects.order (so a cold launch draws it in Wolf's order), without anything else it carried. */
     static JSONObject treeOf(JSONObject view) throws JSONException {
         JSONObject out = new JSONObject();
         for (String key : KEYS) {
             JSONArray value = view.optJSONArray(key);
             if (value != null) out.put(key, value);
         }
+        JSONObject order = FleetTree.orderOf(view);
+        if (order != null) out.put("projects_order", order);
         return out;
     }
 

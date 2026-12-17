@@ -50,6 +50,16 @@ public final class HomeCacheTest {
         assertTrue(look.allTruncated);
     }
 
+    @Test public void wolfsOrderIsKeptSoAColdLaunchDrawsInIt() throws Exception {
+        JSONObject order = new JSONObject().put("groups", new JSONArray().put("herdr"));
+        Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
+        entries.put("laptop", new HomeCache.Entry(poll().put("projects_order", order), "", false));
+        entries.put("plain", new HomeCache.Entry(poll(), "", false));
+        Map<String, HomeCache.Entry> back = HomeCache.decode(HomeCache.encode(entries));
+        assertEquals(order.toString(), FleetTree.orderOf(back.get("laptop").view).toString());
+        assertNull("a core without one has none", FleetTree.orderOf(back.get("plain").view));
+    }
+
     @Test public void noGitLookIsNullNotEmpty() throws Exception {
         assertNull(new HomeCache.Entry(poll(), "", false).look());
     }

@@ -39,6 +39,14 @@ final class FleetTree {
         String group = "";
         /** Its older group= label, which a drop never clears ("" none). */
         String oldGroup = "";
+
+        /**
+         * What places it in the tree: role, project, parent, folder and group. A view keyed on
+         * what it draws includes this, so a change to any of them (a label alone) redraws.
+         */
+        String placement() {
+            return role + '\t' + project + '\t' + parent + '\t' + cwd + '\t' + group;
+        }
         /** Tells it from another agent here with the same name: its folder, or "2" (AgentNames.disambiguate). */
         String nameNote = "";
         /** The foreground program's name, when the core says ("" when unknown). */
@@ -1267,6 +1275,14 @@ final class FleetTree {
         String branch = node.branch.equals(name) ? "" : node.branch;
         if (name.isEmpty()) return branch;
         return branch.isEmpty() ? name : name + " · " + branch;
+    }
+
+    /**
+     * A poll's projects.order (the core's doc of Wolf's order of groups, repos and PMs, as the
+     * desktop keeps it), or null when the core has none. Home and the rail read it here.
+     */
+    static org.json.JSONObject orderOf(org.json.JSONObject view) {
+        return view == null ? null : view.optJSONObject("projects_order");
     }
 
     /**
