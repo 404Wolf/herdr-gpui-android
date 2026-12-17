@@ -160,6 +160,9 @@ public final class LinkBadgeTest {
         LinkMachine.Status blip = new LinkMachine.Status(LinkMachine.Phase.RACING, false,
                 LinkMachine.Trigger.NETWORK, 0);
         assertFalse("a blip shows nothing", LinkBadge.look(blip, 300, null, false, null, 0).shown);
+        // Review of PR #135: a failure kept from before follows the current reason and time.
+        assertEquals("No network. Reconnecting for 12 s. Last failure: The host refused the key.",
+                LinkBadge.look(noNetwork, 13_500, "The host refused the key", false, null, 0).title);
     }
 
     /** Review of PR #135: the corner itself says why, and a failure kept from before never hides no network. */

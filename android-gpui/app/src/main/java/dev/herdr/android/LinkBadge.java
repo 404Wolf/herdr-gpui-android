@@ -109,10 +109,11 @@ final class LinkBadge {
                 : status.trigger == LinkMachine.Trigger.SILENCE || status.phase == LinkMachine.Phase.BACKOFF
                         ? UNREACHABLE : RECONNECTING;
         Look look = look(true, status.offline(), false, problem, cached, when, waiting, word);
-        if (problem != null && !problem.isEmpty()) return look;
         String why = why(status.trigger, status.offline());
         String since = status.outageAt < 0 ? "" : " Reconnecting for " + Math.max(0, (nowMs - status.outageAt) / 1000) + " s.";
-        return new Look(look.shown, look.text, why + " " + look.description + since, look.tone, why + since,
+        // A failure kept from earlier follows the current reason, never in its place.
+        String failure = problem == null || problem.trim().isEmpty() ? "" : " Last failure: " + sentence(problem.trim());
+        return new Look(look.shown, look.text, why + " " + look.description + since, look.tone, why + since + failure,
                 look.primary, look.queuedOnly);
     }
 
