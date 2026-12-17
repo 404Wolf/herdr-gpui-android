@@ -22,6 +22,9 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import dev.herdr.android.composer.BarLayout;
+import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
 import java.util.Collections;
@@ -78,6 +81,8 @@ final class ComposerBar {
         default boolean flushHeld() { return false; }
         /** Hides the on-screen keyboard, whichever view owns it. */
         void hideKeyboard();
+        /** Typing into the draft began or ended: the tabletop key deck makes way for it ({@link BarLayout}). */
+        default void typingChanged() { }
         /** Scrolls the pane back to its live bottom, if it is scrolled into history. */
         default void toLive() { }
         /** A short status for the user; the connection stays as it is. */
@@ -146,8 +151,6 @@ final class ComposerBar {
     private static final String DRAFTS = "composer_drafts";
     private static final long SAVE_DRAFTS_MS = 400;
     private static final int MAX_LINES = 6;
-    private static final java.util.Set<String> SHELLS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "shell", "sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "tcsh", "csh"));
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -291,12 +294,18 @@ final class ComposerBar {
 
     /** The pane's program kind: "claude", "codex", another agent's, or "" for a shell. */
     private String kind = "";
-    private boolean agent;
-    /** The keyboard was asked for: it types into {@link #field}. */
-    private boolean typing;
+    /**
+     * Which input shows ({@link BarLayout}): the pane's kind, whether the keyboard was asked
+     * for (it types into {@link #field}) and the keys' strip.
+     */
+    private final BarState state = new BarState();
+    /**
+     * The quick buttons show (set by {@link #apply}): an agent's pane, or typing into the draft.
+     * The draft, its sending and dictation work only then.
+     */
+    private boolean composing;
     /** The keyboard has shown since typing began, so its hiding ends typing. */
     private boolean imeShown;
-    private boolean keysOpen;
     /** Something (the file page) lies over the terminal: nothing floats over it. */
     private boolean covered;
     private List<Outbox.Message> queuedMessages = Collections.emptyList();
@@ -418,7 +427,7 @@ final class ComposerBar {
         actions = new ActionBar(context, chrome, new ActionBar.Act() {
             @Override public void tap(String id) { targetTapped(id); }
             @Override public boolean hold(String id) {
-                if ("send".equals(id)) { setKeysOpen(!keysOpen); return true; }
+                if ("send".equals(id)) { toggleKeys(); return true; }
                 if ("clear".equals(id)) { tapClear(true); return true; }
                 return false;
             }
@@ -434,7 +443,12 @@ final class ComposerBar {
         raw.setPadding(dp(10), dp(12), dp(10), dp(12));
         raw.setContentDescription("Type straight into the program");
         raw.setTooltipText("Type straight into the program");
-        raw.setOnClickListener(v -> host.rawKeyboard());
+        // The program's own keyboard takes over from the draft's: typing ends first, so text and
+        // Enter go to one editor.
+        raw.setOnClickListener(v -> {
+            stopTyping();
+            host.rawKeyboard();
+        });
         keysOverlay.addView(raw, new FrameLayout.LayoutParams(dp(44), dp(48), Gravity.START));
         style(chrome);
     }
@@ -456,7 +470,7 @@ final class ComposerBar {
 
     /** Whether {@code kind} (a pane's program, lowercase) gets the composer: any agent, not a shell. */
     static boolean isAgent(String kind) {
-        return kind != null && !kind.isEmpty() && !SHELLS.contains(kind);
+        return PaneKind.isAgentLabel(kind);
     }
 
     /** Recordings waiting for the desktop changed: their lengths label their chips and rows. */
@@ -719,9 +733,10 @@ final class ComposerBar {
 
     /**
      * The pane on screen changed, or what it runs did. {@code paneKind} is the
-     * program's kind ("claude", "codex", another agent's), or "" for a shell.
+     * program's kind ("claude", "codex", another agent's), or "" for a shell;
+     * {@code seen} is what the pane list proves it runs ({@link BarState#pane}).
      */
-    void setPane(String hostId, String revision, String paneId, String paneKind) {
+    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen) {
         String previous = drafts.pane();
         String previousOwner = drafts.owner();
         String onHost = hostId == null ? "" : hostId;
@@ -755,14 +770,14 @@ final class ComposerBar {
             selectedRow = null;
             transcribedOnPhone = false;
             nothingHeard = null;
-            keysOpen = false;
             showText(text);
         }
+        BarLayout before = state.layout(false);
+        // A pane proven a shell takes no draft: the keyboard goes too, not only focus.
+        if (state.pane(onHost, revision, paneId, seen)) putKeyboardAway();
         String next = paneKind == null ? "" : paneKind;
-        if (next.equals(kind) && !switched) return;
+        if (next.equals(kind) && !switched && state.layout(false).equals(before)) return;
         kind = next;
-        agent = isAgent(kind);
-        if (!agent && typing) stopTyping();
         apply();
     }
 
@@ -783,7 +798,7 @@ final class ComposerBar {
      */
     boolean terminalTapped(boolean clickedProgram, float x, float y) {
         switch (TerminalTap.after(
-                clickedProgram ? TerminalTap.Outcome.CLICKED : TerminalTap.Outcome.PLAIN, agent)) {
+                clickedProgram ? TerminalTap.Outcome.CLICKED : TerminalTap.Outcome.PLAIN, composing)) {
             case NOTHING:
                 return true;
             case TYPE_INTO_DRAFT:
@@ -798,6 +813,7 @@ final class ComposerBar {
     void setCovered(boolean coveredNow) {
         if (covered == coveredNow) return;
         covered = coveredNow;
+        state.covered(coveredNow);
         apply();
     }
 
@@ -806,8 +822,8 @@ final class ComposerBar {
         boolean changed = keyboardUp != visible;
         keyboardUp = visible;
         if (visible) {
-            if (typing) imeShown = true;
-        } else if (typing && imeShown) {
+            if (typing()) imeShown = true;
+        } else if (typing() && imeShown) {
             stopTyping();
             return;
         }
@@ -820,7 +836,7 @@ final class ComposerBar {
 
     /** Physical keys go to the draft, not the terminal, while typing. */
     boolean ownsKeys() {
-        return typing && field.hasFocus();
+        return typing() && field.hasFocus();
     }
 
     void destroy() {
@@ -884,22 +900,23 @@ final class ComposerBar {
 
     /** Opens the keyboard into the draft, its cursor at {@code cursor} (-1: the end). */
     private void startTyping(int cursor) {
-        if (!agent) return;
+        boolean started = !typing();
+        if (!state.startTyping()) return;
         // The draft is written where Claude's prompt is: at the live bottom, not in history.
         host.toLive();
         // Read when the keyboard connects, on the focus below.
         field.setPrivateImeOptions(privateImeOptions(drawsTalk()));
-        if (!typing) {
-            typing = true;
+        if (started) {
             imeShown = false;
             // The keyboard edits the draft from its end, where the ghost caret is.
             showText(drafts.text());
             apply();
+            host.typingChanged();
         }
         // After the field is laid out: a just-shown field cannot take focus or
         // the keyboard in the same frame, and SHOW_IMPLICIT may be ignored.
         field.post(() -> {
-            if (!typing) return;
+            if (!typing()) return;
             field.requestFocus();
             int length = field.getText().length();
             field.setSelection(cursor >= 0 && cursor <= length ? cursor : length);
@@ -916,16 +933,21 @@ final class ComposerBar {
      * False when it was not up (Back then does its usual thing).
      */
     boolean hideKeyboard() {
-        if (!typing) return false;
-        host.hideKeyboard();
-        InputMethodManager input = context.getSystemService(InputMethodManager.class);
-        if (input != null) input.hideSoftInputFromWindow(field.getWindowToken(), 0);
-        stopTyping();
+        if (!state.stopTyping()) return false;
+        putKeyboardAway();
         return true;
     }
 
+    /** Typing just ended ({@link BarState#stopTyping}): the keyboard goes, the draft stays as ghost text. */
+    private void putKeyboardAway() {
+        host.hideKeyboard();
+        InputMethodManager input = context.getSystemService(InputMethodManager.class);
+        if (input != null) input.hideSoftInputFromWindow(field.getWindowToken(), 0);
+        typingStopped();
+    }
+
     /** Whether the keyboard is up, typing into the draft. */
-    boolean typing() { return typing; }
+    boolean typing() { return state.typing(); }
 
     /** Our own Shift+Enter newline is being inserted: it is not a typed Enter. */
     private boolean insertingNewline;
@@ -938,7 +960,7 @@ final class ComposerBar {
      * line. True when it was Enter (press and release are both taken).
      */
     boolean enterKey(KeyEvent event) {
-        if (event == null || !typing || !EnterPaths.isEnter(event.getKeyCode())) return false;
+        if (event == null || !typing() || !EnterPaths.isEnter(event.getKeyCode())) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
         if (event.isShiftPressed()) {
             Editable text = field.getText();
@@ -958,46 +980,56 @@ final class ComposerBar {
 
     /** The "type" control: opens the keyboard, or closes it while it is up. */
     private void toggleTyping() {
-        if (typing) hideKeyboard();
+        if (typing()) hideKeyboard();
         else if (keyboardUp) host.hideKeyboard();
         else startTyping();
     }
 
     private void stopTyping() {
-        if (!typing) return;
+        if (state.stopTyping()) typingStopped();
+    }
+
+    private void typingStopped() {
         // Commit the keyboard's underlined word into the draft before closing.
         BaseInputConnection.removeComposingSpans(field.getText());
         drafts.edit(field.getText().toString());
-        typing = false;
         imeShown = false;
         if (field.hasFocus()) field.clearFocus();
         apply();
+        host.typingChanged();
     }
 
-    private void setKeysOpen(boolean open) {
-        keysOpen = open && agent;
+    /** A long press on send, or a swipe up on the controls: the keys' strip opens or closes. */
+    private void toggleKeys() {
+        state.toggleKeys();
         apply();
+    }
+
+    /** What shows now ({@link BarLayout}); {@code deckRoom}: a tabletop fold leaves room for the key deck. */
+    BarLayout layout(boolean deckRoom) {
+        return state.layout(deckRoom);
     }
 
     /** Puts every part where the pane and mode want it; only a shell's bar takes terminal rows. */
     private void apply() {
-        if (bar != null) bar.setVisibility(agent ? View.GONE : View.VISIBLE);
+        BarLayout shown = state.layout(false);
+        composing = shown.cluster == BarLayout.Cluster.QUICK;
+        boolean shellKeys = shown.cluster == BarLayout.Cluster.SHELL_KEYS;
+        if (bar != null) bar.setVisibility(shellKeys ? View.VISIBLE : View.GONE);
         if (keyStrip != null && slot != null) {
             detach(keyStrip);
-            if (agent) {
-                if (keysOpen) {
-                    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(48));
-                    params.setMarginStart(dp(44));
-                    keysOverlay.addView(keyStrip, params);
-                }
-            } else {
+            if (shellKeys) {
                 // A shell's keys are its main input: they stay in its bar.
                 slot.addView(keyStrip, new FrameLayout.LayoutParams(-1, dp(48)));
+            } else if (shown.keysStrip) {
+                FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(48));
+                params.setMarginStart(dp(44));
+                keysOverlay.addView(keyStrip, params);
             }
         }
-        keysOverlay.setVisibility(agent && keysOpen && !covered ? View.VISIBLE : View.GONE);
-        field.setVisibility(agent && typing ? View.VISIBLE : View.GONE);
-        if (!agent || covered) {
+        keysOverlay.setVisibility(shown.keysStrip ? View.VISIBLE : View.GONE);
+        field.setVisibility(typing() ? View.VISIBLE : View.GONE);
+        if (!composing || covered) {
             tapGuard.hidden();
             targets.setVisibility(View.GONE);
         }
@@ -1021,7 +1053,7 @@ final class ComposerBar {
         frame.getLocationInWindow(origin);
         float left = at[0] - origin[0], top = at[1] - origin[1];
         // While typing too: "talk", "✕" and "send" work ("type" is left out).
-        boolean showing = agent && !covered;
+        boolean showing = composing && !covered;
         boolean drawn = !layout.controls.isEmpty();
         placeTargets(showing && drawn, left, top, surface.getHeight() / density);
         if (keysOverlay.getVisibility() == View.VISIBLE) {
@@ -1089,7 +1121,7 @@ final class ComposerBar {
                 target.setOnClickListener(guarded);
             }
             if ("send".equals(rect.id)) {
-                target.setOnLongClickListener(v -> { setKeysOpen(!keysOpen); return true; });
+                target.setOnLongClickListener(v -> { toggleKeys(); return true; });
             } else if ("clear".equals(rect.id)) {
                 target.setOnLongClickListener(v -> { tapClear(true); return true; });
             }
@@ -1220,7 +1252,7 @@ final class ComposerBar {
         int cols = layout == null ? Integer.MAX_VALUE : layout.cols;
         long now = android.os.SystemClock.uptimeMillis();
         Line in = new Line();
-        in.typing = typing;
+        in.typing = typing();
         in.keyboardUp = keyboardUp;
         in.talks = dictates
                 ? talks()
@@ -1537,7 +1569,7 @@ final class ComposerBar {
     /** Hands the renderer the pane's draft, queued messages and controls, unless unchanged. */
     private void pushGhost() {
         String json = "";
-        if (agent) {
+        if (composing) {
             // While typing, the keyboard's underlined word reads as the
             // revisable tail, as an engine's partial words do.
             String draft = drafts.text();
@@ -1546,7 +1578,7 @@ final class ComposerBar {
             if (partialFrom >= 0 && partialFrom <= draft.length()) {
                 // An engine's revisable words, at the draft's end.
                 marks = new GhostText.Marks(-1, -1, -1, partialFrom, draft.length());
-            } else if (typing && field.getText().toString().equals(draft)) {
+            } else if (typing() && field.getText().toString().equals(draft)) {
                 // The keyboard's cursor, selection and underlined word, where
                 // they are in the draft (a field out of step marks nothing).
                 Editable typed = field.getText();
@@ -1571,7 +1603,7 @@ final class ComposerBar {
             // Its actions on the row itself: selecting one never changes the controls' line.
             if (selected != null) json = GhostText.withRowActions(json, selected.id, ControlLine.rowRungs(selected));
         }
-        actions.bind(agent ? ladder : Collections.<List<GhostText.Control>>emptyList());
+        actions.bind(composing ? ladder : Collections.<List<GhostText.Control>>emptyList());
         if (json.equals(lastGhost)) return;
         lastGhost = json;
         host.setGhost(json);
@@ -1622,7 +1654,7 @@ final class ComposerBar {
 
     /** Herdr draws "talk" on this pane: an agent's, with dictation set up. */
     boolean drawsTalk() {
-        return agent && dictation.isAvailable();
+        return composing && dictation.isAvailable();
     }
 
     private EditText createField() {
@@ -1632,7 +1664,7 @@ final class ComposerBar {
         EditText edit = new EditText(context) {
             @Override protected void onSelectionChanged(int start, int end) {
                 super.onSelectionChanged(start, end);
-                if (typing) pushGhost();
+                if (typing()) pushGhost();
             }
 
             @android.annotation.TargetApi(31)
@@ -1818,8 +1850,8 @@ final class ComposerBar {
     }
 
     private void startDictation() {
-        if (!agent || dictating() || Dictation.busyElsewhere(this)) return;
-        if (typing) drafts.edit(field.getText().toString());
+        if (!composing || dictating() || Dictation.busyElsewhere(this)) return;
+        if (typing()) drafts.edit(field.getText().toString());
         drafts.dictationStarted();
         transcribedOnPhone = false;
         nothingHeard = null;
@@ -1846,21 +1878,21 @@ final class ComposerBar {
                 return;
             default:
         }
-        if (typing) {
+        if (typing()) {
             // Commit the keyboard's underlined word into the draft before reading it.
             BaseInputConnection.removeComposingSpans(field.getText());
             InputMethodManager input = context.getSystemService(InputMethodManager.class);
             if (input != null && field.hasFocus()) input.restartInput(field);
             drafts.edit(field.getText().toString());
         }
-        String outgoing = agent ? drafts.outgoing() : null;
+        String outgoing = composing ? drafts.outgoing() : null;
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
             // oldest first, each once; the harness then takes them in its own way (Codex steers
             // its running turn; Claude Code queues them and its send-now key, Enter on an empty
             // prompt, sends them at once). Nothing held: Enter as before, which is that same
             // send-now key for Claude's own queue and does nothing on an empty Codex prompt.
-            if (agent && host.flushHeld()) return;
+            if (composing && host.flushHeld()) return;
             host.enterKey();
             return;
         }
@@ -1976,7 +2008,7 @@ final class ComposerBar {
             if (event.getActionMasked() != MotionEvent.ACTION_UP) return true;
             float dx = event.getX() - downX, dy = event.getY() - downY;
             if (Math.abs(dx) > dp(28) && Math.abs(dx) > Math.abs(dy)) host.switchPane(dx < 0 ? 1 : -1);
-            else if (-dy > dp(20) && -dy > Math.abs(dx)) setKeysOpen(!keysOpen);
+            else if (-dy > dp(20) && -dy > Math.abs(dx)) toggleKeys();
             return true;
         }
     }
@@ -2015,7 +2047,8 @@ final class ComposerBar {
 
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_UP && event.getY() - downY > dp(20)) {
-                setKeysOpen(false);
+                state.closeKeys();
+                apply();
             }
             return true;
         }
