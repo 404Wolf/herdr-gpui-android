@@ -37,6 +37,7 @@ import android.widget.TextView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
+import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.core.ClientException;
 import dev.herdr.android.core.CompanionClient;
 import dev.herdr.android.core.KeyChord;
@@ -1276,7 +1277,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         terminalContent.getLocationInWindow(origin);
         int above = posture.heightAbove(origin[1], origin[1] + terminalContent.getHeight(),
                 dp(200), dp(48 + 2 * 56 + 16));
-        boolean deck = above >= 0;
+        // Typing into the composer takes the lower half for the keyboard: no deck then.
+        boolean deck = composer == null ? above >= 0 : composer.layout(above >= 0).keyDeck;
         int height = deck ? above : 0;
         float weight = deck ? 0f : 1f;
         // The surface sits inside the file pager now; the pager is the column's child.
@@ -3181,9 +3183,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         terminalTap.show(current == null ? "" : current.generation + ":" + current.paneId);
         if (composer != null) {
             String kind = current == null || shellMode() ? "" : agentKind(current);
+            // A raw shell is a shell; with no session yet the pane runs nothing known.
+            BarLayout.Kind listed = current == null ? BarLayout.Kind.UNKNOWN
+                    : shellMode() ? BarLayout.Kind.SHELL : barKind(current);
             composer.setPane(current == null ? "" : current.hostId,
                     current == null ? null : current.connectionRevision,
-                    current == null ? "" : current.paneId, kind);
+                    current == null ? "" : current.paneId, kind, listed);
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -4187,6 +4192,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
             @Override public void toLive() {
                 takeViewportForTyping();
+            }
+
+            @Override public void typingChanged() {
+                // Later: the composer may be in the middle of laying itself out.
+                main.post(GpuiTerminalActivity.this::applyPosture);
             }
 
             @Override public void hideKeyboard() {
@@ -6676,6 +6686,21 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             return kind;
         }
         return "";
+    }
+
+    /**
+     * What the pane list says the pane on screen runs, for the bar: UNKNOWN while there is
+     * no list (a fresh reconnect, an offline stand-in) or it does not name the pane yet.
+     */
+    private static BarLayout.Kind barKind(Connection current) {
+        JSONArray panes = current.panes;
+        for (int i = 0; panes != null && i < panes.length(); i++) {
+            JSONObject pane = panes.optJSONObject(i);
+            if (pane != null && current.paneId.equals(pane.optString("id"))) {
+                return BarLayout.Kind.listed(agentKind(current));
+            }
+        }
+        return BarLayout.Kind.UNKNOWN;
     }
 
     private void pumpRemote(Connection current) {
