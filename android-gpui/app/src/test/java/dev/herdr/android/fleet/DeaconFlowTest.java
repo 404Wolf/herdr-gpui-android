@@ -85,7 +85,7 @@ public final class DeaconFlowTest {
         assertEquals(DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(typed));
         assertEquals(DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(maybe));
         assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(blocked));
-        assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(null));
+        assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of((org.json.JSONObject) null));
 
         DeaconFlow flow = new DeaconFlow();
         assertTrue(flow.ask("server"));
