@@ -188,7 +188,7 @@ public final class FleetReposTest {
         assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n"
                 + "            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));\n"
                 + "            group.fold = m + \"/\" + section.fold;\n"
-                + "            group.foldedByDefault = FleetTree.foldedByDefault(section.foldKind());\n"
+                + "            group.foldedByDefault = section.foldedAtRest();\n"
                 + "            switch (section.kind) {\n"));
         assertEquals(1, count(homeLoop, "group.fold ="));
         assertEquals(1, count(homeLoop, "group.foldedByDefault ="));
@@ -205,8 +205,8 @@ public final class FleetReposTest {
         String railLoop = SourceText.code(rail.substring(at, rail.indexOf("    private static String railCheckoutKey(", at)))
                 .replaceAll("\n[ \t]*\n", "\n");
         assertTrue(railLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n"
-                + "            String key = railFold(railKey(host, section.fold), section.foldKind());\n"
-                + "            boolean folded = railFolded(key, section.foldKind());\n"));
+                + "            String key = railKey(host, section.railFold());\n"
+                + "            boolean folded = railFolded(key);\n"));
         assertTrue(railLoop.contains("railHeader(host, live, current, id, section.title, section.meta(folded), key,\n"
                 + "                    folded, 0, \"\", order, keep);"));
         assertEquals(1, count(railLoop, " key ="));

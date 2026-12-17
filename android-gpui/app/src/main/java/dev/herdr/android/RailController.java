@@ -102,7 +102,7 @@ final class RailController {
         if (until != null && android.os.SystemClock.uptimeMillis() < until) return droppedOrders.get(hostId);
         droppedOrders.remove(hostId);
         droppedUntil.remove(hostId);
-        return railOrders.get(hostId);
+        return FleetPanes.ORDERS.of(hostId);
     }
 
     /**
@@ -153,8 +153,7 @@ final class RailController {
                 reply -> regroup(current, leads, i + 1, group, then), () -> refreshSidebar(true));
     }
 
-    /** Each machine's projects.order as last read, and its tree as last drawn (a drop plans on it). */
-    private final java.util.Map<String, org.json.JSONObject> railOrders = new java.util.HashMap<>();
+    /** Each machine's tree as last drawn (a drop plans on it). */
     final java.util.Map<String, FleetTree.PmTree> railTrees = new java.util.HashMap<>();
 
     /** Reused rail rows, so a sampler refresh never replaces the view under a finger. */
@@ -295,8 +294,8 @@ final class RailController {
         }
         if (live && current != null) maybeRailGitLook(host, current, members);
         FleetTree.Fleet fleet = FleetTree.build(members, FleetPanes.LOOKS.get(host.id));
-        // Wolf's order of this machine's groups, repos and PMs: its live doc, else the last one read.
-        if (live && current != null && current.projectsOrder != null) railOrders.put(host.id, current.projectsOrder);
+        // Wolf's order of this machine's groups, repos and PMs, as Home draws it: the last one read (FleetPanes.ORDERS).
+        if (live && current != null) FleetPanes.ORDERS.keep(host.id, current.projectsOrder);
         fleet.order = orderOf(host.id);
         FleetTree.PmTree tree = FleetTree.pmTree(fleet);
         railTrees.put(host.id, tree);
@@ -400,9 +399,8 @@ final class RailController {
         }
         // PMs labelled herdr.group=<name>, in their named groups above the repositories (factory-r8f.6).
         for (FleetTree.Section section : FleetTree.sections(tree)) {
-            String key = railFold(railKey(host, section.fold), section.foldKind());
-            // By its kind's policy, not its key's suffix: a group named "x:open" starts open.
-            boolean folded = railFolded(key, section.foldKind());
+            String key = railKey(host, section.railFold());
+            boolean folded = railFolded(key);
             String id;
             switch (section.kind) {
                 case GROUP: id = "named:" + section.repo.key; break;
@@ -594,12 +592,7 @@ final class RailController {
     }
 
     private boolean railFolded(String foldKey) {
-        return foldKey.endsWith(":open") != collapsedRepos().contains(foldKey);
-    }
-
-    /** As {@link #railFolded(String)}, by {@code fold}'s policy where the key is a section's (its name may end in ":open"). */
-    private boolean railFolded(String foldKey, FleetTree.Fold fold) {
-        return FleetTree.foldedByDefault(fold) != collapsedRepos().contains(foldKey);
+        return FleetTree.railFolded(foldKey, collapsedRepos());
     }
 
     /** Project folds (opened projects live in the rail's fold set as ":open" keys). */

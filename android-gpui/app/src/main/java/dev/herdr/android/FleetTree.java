@@ -832,6 +832,20 @@ final class FleetTree {
      * under the Deacon or a PM (helpers, workers, leftovers) waits behind its
      * chevron; once a PM is opened, its workers show their own sub-agents.
      */
+    /**
+     * The rail's stored-fold rule, as old as its fold set (rail_collapsed): a key ending in ":open"
+     * names a row that starts folded, which the key's presence opens; any other key's presence folds
+     * it. Kept as is so no stored bit changes meaning.
+     */
+    static boolean foldedAtRest(String railKey) {
+        return railKey.endsWith(":open");
+    }
+
+    /** Whether the rail's row under {@code railKey} is folded, with {@code stored} its fold set. */
+    static boolean railFolded(String railKey, java.util.Set<String> stored) {
+        return foldedAtRest(railKey) != stored.contains(railKey);
+    }
+
     static boolean foldedByDefault(Fold fold) {
         return fold != Fold.AGENT && fold != Fold.REPO && fold != Fold.GROUP;
     }
@@ -1318,6 +1332,20 @@ final class FleetTree {
                 case OUTSIDE: return Fold.OUTSIDE;
                 default: return Fold.OTHERS;
             }
+        }
+
+        /**
+         * Its key in the rail's fold set, under the machine's: {@link #fold}, marked ":open" when its
+         * kind starts folded. A group or repository whose own name ends in ":open" reads as marked
+         * too ({@link #railFolded}); fixing that needs its stored keys moved, so it stays.
+         */
+        String railFold() {
+            return foldedByDefault(foldKind()) ? fold + ":open" : fold;
+        }
+
+        /** Whether it starts folded, by the rail's rule for its key; Home follows it so both agree. */
+        boolean foldedAtRest() {
+            return FleetTree.foldedAtRest(railFold());
         }
 
         /** Beside the heading: a group's or repository's counts (their totals while folded); else a count. */

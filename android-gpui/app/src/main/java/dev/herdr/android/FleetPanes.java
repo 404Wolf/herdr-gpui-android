@@ -23,6 +23,27 @@ final class FleetPanes {
     static final Map<String, FleetTree.GitLook> LOOKS = new ConcurrentHashMap<>();
     static final Map<String, Long> LOOKED_AT = new ConcurrentHashMap<>();
 
+    /** Each machine's projects.order, the one Home and the rail both draw in. */
+    static final Orders ORDERS = new Orders();
+
+    /**
+     * Each machine's projects.order (Wolf's order of its groups, repos and PMs) as last read, by
+     * saved host id: from a live poll, a rail mirror's or Home's own, or Home's cache. A list read
+     * without one (the core's read of it failed, or it never had one) keeps the last.
+     */
+    static final class Orders {
+        private final Map<String, org.json.JSONObject> last = new ConcurrentHashMap<>();
+
+        void keep(String hostId, org.json.JSONObject order) {
+            if (hostId != null && order != null) last.put(hostId, order);
+        }
+
+        /** {@code hostId}'s last order, or null when none was ever read. */
+        org.json.JSONObject of(String hostId) {
+            return hostId == null ? null : last.get(hostId);
+        }
+    }
+
     /**
      * This core's own terminals (federated "machine/tN" entries belong to
      * other computers, each shown under its own connection), in view order.

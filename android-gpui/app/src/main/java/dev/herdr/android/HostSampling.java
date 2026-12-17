@@ -56,22 +56,25 @@ final class HostSampling {
         /** LISTED: the machine's lists and their revision. */
         final JSONArray panes, workspaces, tabs;
         final long revision;
+        /** LISTED: its projects.order, or null when the poll had none. */
+        final JSONObject order;
 
-        private Reply(Kind kind, JSONArray panes, JSONArray workspaces, JSONArray tabs, long revision) {
+        private Reply(Kind kind, JSONArray panes, JSONArray workspaces, JSONArray tabs, long revision, JSONObject order) {
             this.kind = kind;
             this.panes = panes;
             this.workspaces = workspaces;
             this.tabs = tabs;
             this.revision = revision;
+            this.order = order;
         }
 
         static Reply read(JSONObject state) {
-            if (state.optBoolean("unchanged", false)) return new Reply(Kind.UNCHANGED, null, null, null, 0);
-            if ("closed".equals(state.optString("state"))) return new Reply(Kind.CLOSED, null, null, null, 0);
+            if (state.optBoolean("unchanged", false)) return new Reply(Kind.UNCHANGED, null, null, null, 0, null);
+            if ("closed".equals(state.optString("state"))) return new Reply(Kind.CLOSED, null, null, null, 0, null);
             JSONArray panes = state.optJSONArray("panes");
-            if (panes == null || panes.length() == 0) return new Reply(Kind.EMPTY, null, null, null, 0);
+            if (panes == null || panes.length() == 0) return new Reply(Kind.EMPTY, null, null, null, 0, null);
             return new Reply(Kind.LISTED, panes, state.optJSONArray("workspaces"), state.optJSONArray("tabs"),
-                    state.optLong("token", state.optLong("revision", 0)));
+                    state.optLong("token", state.optLong("revision", 0)), FleetTree.orderOf(state));
         }
 
         /** Only a machine the rail shows rebuilds it; a hidden one's new list waits for its picker. */

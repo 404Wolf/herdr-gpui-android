@@ -770,8 +770,8 @@ public final class FleetTreeTest {
     private static List<String> sections(FleetTree.PmTree tree, boolean folded) {
         List<String> out = new ArrayList<>();
         for (FleetTree.Section s : FleetTree.sections(tree)) {
-            out.add(s.kind + " " + s.title + " [" + s.meta(folded) + "] " + s.fold + " " + s.foldKind()
-                    + " " + FleetTree.foldedByDefault(s.foldKind()));
+            out.add(s.kind + " " + s.title + " [" + s.meta(folded) + "] " + s.railFold() + " " + s.foldKind()
+                    + " " + s.foldedAtRest());
         }
         return out;
     }
@@ -790,8 +790,8 @@ public final class FleetTreeTest {
         assertEquals(Arrays.asList(
                 "GROUP herdr [1 project] group/herdr GROUP false",
                 "REPO hm [1 project] repo/" + tree.repos.get(0).key + " REPO false",
-                "OUTSIDE Outside git [1] outside OUTSIDE true",
-                "OTHERS Other agents [! 1] other-agents OTHERS true"), sections(tree, false));
+                "OUTSIDE Outside git [1] outside:open OUTSIDE true",
+                "OTHERS Other agents [! 1] other-agents:open OTHERS true"), sections(tree, false));
         // Folded, a repository shows its totals beside its count, as its label does.
         assertEquals(tree.repos.get(0).label(true), FleetTree.sections(tree).get(1).meta(true));
     }
@@ -834,19 +834,65 @@ public final class FleetTreeTest {
         return out;
     }
 
-    @Test public void aViewsSavedOrderPlacesTheGroupsAndTheirPmsAsTheRailDoes() throws Exception {
-        // Without the view's order (as Home drew before): groups by name, PMs by birth.
+    private static final String CUSTOM =
+            "{\"repos\":[],\"projects\":{},\"groups\":[\"herdr\"],\"grouped\":{\"herdr\":[\"factory\",\"newpm\",\"aswap\"]}}";
+    private static final List<String> IN_CUSTOM = Arrays.asList("herdr: factory", "herdr: newpm", "herdr: aswap", "agents: teammate");
+    private static final List<String> IN_NONE = Arrays.asList("agents: teammate", "herdr: aswap", "herdr: newpm", "herdr: factory");
+
+    private static List<String> drawnIn(org.json.JSONObject order) {
         FleetTree.Fleet fleet = FleetTree.build(grouped(), null);
-        assertEquals(Arrays.asList("agents: teammate", "herdr: aswap", "herdr: newpm", "herdr: factory"),
-                drawn(FleetTree.pmTree(fleet)));
-        // With it, from the poll both views read: herdr first, its newest PM first.
-        org.json.JSONObject view = new org.json.JSONObject().put("projects_order", new org.json.JSONObject(
-                "{\"repos\":[],\"projects\":{},\"groups\":[\"herdr\"],\"grouped\":{\"herdr\":[\"factory\",\"newpm\",\"aswap\"]}}"));
-        fleet.order = FleetTree.orderOf(view);
-        assertEquals(Arrays.asList("herdr: factory", "herdr: newpm", "herdr: aswap", "agents: teammate"),
-                drawn(FleetTree.pmTree(fleet)));
+        fleet.order = order;
+        return drawn(FleetTree.pmTree(fleet));
+    }
+
+    @Test public void theLastOrderReadPlacesTheGroupsAndTheirPmsAndAPollWithoutOneKeepsIt() throws Exception {
+        assertEquals("no order: groups by name, PMs by birth", IN_NONE, drawnIn(null));
+        FleetPanes.Orders orders = new FleetPanes.Orders();
+        // Home's cache has Wolf's order; then a listed poll comes without one (its read failed).
+        HomeCache.Entry cached = new HomeCache.Entry(new org.json.JSONObject(), "", false, new org.json.JSONObject(CUSTOM));
+        orders.keep("laptop", cached.order);
+        orders.keep("laptop", FleetTree.orderOf(new org.json.JSONObject().put("panes", new org.json.JSONArray())
+                .put("projects_order", org.json.JSONObject.NULL)));
+        assertEquals("the rail and Home read the one order", IN_CUSTOM, drawnIn(orders.of("laptop")));
+        // A machine the rail mirrors before any connection: its poll's order, the same for Home.
+        HostSampling.Reply mirrored = HostSampling.Reply.read(new org.json.JSONObject()
+                .put("panes", new org.json.JSONArray().put(new org.json.JSONObject().put("id", "t1")))
+                .put("projects_order", new org.json.JSONObject(CUSTOM)));
+        orders.keep("server", mirrored.order);
+        assertEquals(IN_CUSTOM, drawnIn(orders.of("server")));
+        assertNull("another machine's is its own", orders.of("desk"));
+        assertNull(orders.of(null));
+        orders.keep(null, new org.json.JSONObject(CUSTOM));
         assertNull(FleetTree.orderOf(new org.json.JSONObject()));
         assertNull(FleetTree.orderOf(null));
+    }
+
+    @Test public void aStoredFoldKeyEndingInOpenKeepsItsMeaningOnBothViews() {
+        // The rail's old rule: a key ending ":open" starts folded and its presence opens it.
+        java.util.Set<String> stored = new java.util.HashSet<>();
+        assertTrue(FleetTree.railFolded("h/fleet/repo/app:open", stored));
+        assertFalse(FleetTree.railFolded("h/fleet/repo/app", stored));
+        stored.add("h/fleet/repo/app:open");
+        stored.add("h/fleet/repo/app");
+        assertFalse("a stored repo/app:open still opens it", FleetTree.railFolded("h/fleet/repo/app:open", stored));
+        assertTrue(FleetTree.railFolded("h/fleet/repo/app", stored));
+        // A repository and a group named so: the same key, and Home starts them as the rail does.
+        FleetTree.Member app = label(m("t2", "a", "app", 1, 0, "/c/app:open", "idle"), "pm", "app");
+        FleetTree.Member queue = label(m("t3", "q", "queue", 2, 0, "/c/q", "idle"), "pm", "queue");
+        queue.group = "queue:open";
+        FleetTree.Member herdr = label(m("t4", "h", "herdr", 3, 0, "/c/h", "idle"), "pm", "herdr");
+        herdr.group = "herdr";
+        FleetTree.GitLook git = FleetTree.parseGitLook(look(new String[][] {
+                {"/c/app:open", "/c/app:open/.git", "/c/app:open", "main"}, {"/c/q"}, {"/c/h"}},
+                "/c/app:open/.git", "/c/app:open=main"), 200);
+        List<String> shown = new ArrayList<>();
+        for (FleetTree.Section section : FleetTree.sections(FleetTree.pmTree(FleetTree.build(Arrays.asList(app, queue, herdr), git)))) {
+            assertEquals(FleetTree.foldedAtRest(section.railFold()), section.foldedAtRest());
+            shown.add(section.railFold() + " " + section.foldedAtRest());
+        }
+        assertTrue(shown.toString(), shown.contains("repo/app:open true"));
+        assertTrue(shown.toString(), shown.contains("group/queue:open true"));
+        assertTrue(shown.toString(), shown.contains("group/herdr false"));
     }
 
     @Test public void aLabelAloneChangesWhatPlacesAMemberAndAnEmptiedGroupGoes() {
@@ -877,9 +923,12 @@ public final class FleetTreeTest {
         String home = SourceText.code(body.substring(body.indexOf("for (FleetTree.Section section : FleetTree.sections(tree)) {")));
         assertTrue(home.contains("case GROUP:\n"
                 + "                    for (FleetTree.PmRow pm : section.repo.projects) group.kids.add(pmRow(machine, pm));"));
-        // Every section is drawn: nothing in the loop skips one.
+        // No continue in the loop, no test of a section's kind, and each one's rows added whole.
         assertFalse(home.contains("continue"));
         assertFalse(home.contains("section.kind =="));
+        assertFalse(home.contains("Kind.GROUP"));
+        assertEquals(1, home.split("rows\\.add\\(", -1).length - 1);
+        assertTrue(home.contains("                    break;\n            }\n            rows.add(group);\n        }\n"));
         String rail = SourceText.of("RailController");
         int at = rail.indexOf("for (FleetTree.Section section : FleetTree.sections(tree)) {");
         String loop = SourceText.code(rail.substring(at, rail.indexOf("private static String railCheckoutKey(", at)));
@@ -887,18 +936,34 @@ public final class FleetTreeTest {
                 + "                    for (FleetTree.PmRow pm : section.repo.projects) railPm("));
         assertEquals("only a folded section skips its rows", 1, loop.split("continue", -1).length - 1);
         assertTrue(loop.contains("if (folded) continue;"));
-        // Folded by the section's kind, not its key's suffix (a group may be named "x:open").
-        assertTrue(loop.contains("boolean folded = railFolded(key, section.foldKind());"));
-        assertTrue(rail.contains("return FleetTree.foldedByDefault(fold) != collapsedRepos().contains(foldKey);"));
+        // Both read a section's fold by the rail's old rule (FleetTree.railFolded, foldedAtRest).
+        assertTrue(loop.contains("String key = railKey(host, section.railFold());\n            boolean folded = railFolded(key);"));
+        assertTrue(rail.contains("return FleetTree.railFolded(foldKey, collapsedRepos());"));
+        assertTrue(home.contains("group.foldedByDefault = section.foldedAtRest();"));
     }
 
     // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void homeDrawsInTheViewsOrderAndRedrawsWhenItOrAPlacementChanges() {
+        // Both views draw in FleetPanes.ORDERS' order, and every list read with one feeds it:
+        // Home's poll and cache, the rail's live poll and its mirrors.
         String home = SourceText.of("HomeActivity");
-        assertTrue(home.contains("fleet.order = FleetTree.orderOf(machine.view);\n        FleetTree.PmTree tree = FleetTree.pmTree(fleet);"));
-        assertTrue(home.contains(".append(FleetTree.orderOf(machine.view) == null ? \"\" : FleetTree.orderOf(machine.view).toString())"));
+        assertTrue(home.contains("fleet.order = FleetPanes.ORDERS.of(machine.host.id);\n        FleetTree.PmTree tree = FleetTree.pmTree(fleet);"));
+        assertTrue(home.contains(".append(FleetPanes.ORDERS.of(machine.host.id) == null ? \"\" : FleetPanes.ORDERS.of(machine.host.id).toString())"));
+        assertTrue(home.contains("                    machine.view = view;\n                    machine.liveHandle = handle;\n"
+                + "                    FleetPanes.ORDERS.keep(machine.host.id, FleetTree.orderOf(view));"));
+        assertTrue(home.contains("FleetPanes.ORDERS.keep(host.id, entry.order);"));
+        assertTrue(home.contains("new HomeCache.Entry(machine.view, machine.gitText, machine.gitTruncated,\n"
+                + "                        FleetPanes.ORDERS.of(machine.host.id))"));
         assertTrue(home.contains(".append('\\t').append(agent.placement())"));
-        assertTrue(SourceText.terminal().contains("current.projectsOrder = FleetTree.orderOf(state);"));
+        String rail = SourceText.of("RailController");
+        assertTrue(rail.contains("if (live && current != null) FleetPanes.ORDERS.keep(host.id, current.projectsOrder);\n"
+                + "        fleet.order = orderOf(host.id);"));
+        assertTrue(rail.contains("        return FleetPanes.ORDERS.of(hostId);\n    }"));
+        String gta = SourceText.of("GpuiTerminalActivity");
+        assertTrue(gta.contains("current.projectsOrder = FleetTree.orderOf(state);"));
+        assertTrue(gta.contains("                    sample.revision = reply.revision;\n"
+                + "                    // Its order, for the rail and Home alike, before the rail redraws with it.\n"
+                + "                    FleetPanes.ORDERS.keep(hostId, reply.order);"));
     }
 
     @Test public void emptyFootGroupsAreLeftOut() {

@@ -29,15 +29,18 @@ final class HomeCache {
 
     /** One computer's last seen view and git look. */
     static final class Entry {
-        /** {"workspaces", "tabs", "panes"} as the core's poll had them, and its "projects_order" if any. */
+        /** {"workspaces", "tabs", "panes"} as the core's poll had them. */
         final JSONObject view;
         /** FleetTree.parseGitLook's input, or "" when git was never asked. */
         final String git;
         final boolean gitTruncated;
-        Entry(JSONObject view, String git, boolean gitTruncated) {
+        /** Its projects.order as last read (FleetPanes.ORDERS), so a cold launch draws in it; null none. */
+        final JSONObject order;
+        Entry(JSONObject view, String git, boolean gitTruncated, JSONObject order) {
             this.view = view;
             this.git = git == null ? "" : git;
             this.gitTruncated = gitTruncated;
+            this.order = order;
         }
 
         FleetTree.GitLook look() {
@@ -55,15 +58,13 @@ final class HomeCache {
         return view != null && view.optJSONArray("panes") != null && view.optJSONArray("workspaces") != null;
     }
 
-    /** The tree part of a poll, and its projects.order (so a cold launch draws it in Wolf's order), without anything else it carried. */
+    /** The tree part of a poll, without anything else it carried. */
     static JSONObject treeOf(JSONObject view) throws JSONException {
         JSONObject out = new JSONObject();
         for (String key : KEYS) {
             JSONArray value = view.optJSONArray(key);
             if (value != null) out.put(key, value);
         }
-        JSONObject order = FleetTree.orderOf(view);
-        if (order != null) out.put("projects_order", order);
         return out;
     }
 
@@ -72,8 +73,10 @@ final class HomeCache {
         for (Map.Entry<String, Entry> e : entries.entrySet()) {
             Entry entry = e.getValue();
             if (!hasTree(entry.view)) continue;
-            hosts.put(e.getKey(), new JSONObject().put("view", treeOf(entry.view))
-                    .put("git", entry.git).put("git_truncated", entry.gitTruncated));
+            JSONObject host = new JSONObject().put("view", treeOf(entry.view))
+                    .put("git", entry.git).put("git_truncated", entry.gitTruncated);
+            if (entry.order != null) host.put("order", entry.order);
+            hosts.put(e.getKey(), host);
         }
         return new JSONObject().put("version", 1).put("hosts", hosts).toString();
     }
@@ -91,7 +94,8 @@ final class HomeCache {
                 JSONObject host = hosts.optJSONObject(id);
                 JSONObject view = host == null ? null : host.optJSONObject("view");
                 if (!hasTree(view)) continue;
-                out.put(id, new Entry(view, host.optString("git", ""), host.optBoolean("git_truncated", false)));
+                out.put(id, new Entry(view, host.optString("git", ""), host.optBoolean("git_truncated", false),
+                        host.optJSONObject("order")));
             }
         } catch (JSONException | RuntimeException unreadable) {
             out.clear();

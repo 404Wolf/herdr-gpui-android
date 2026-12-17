@@ -2614,6 +2614,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     sample.workspaces = reply.workspaces;
                     sample.tabs = reply.tabs;
                     sample.revision = reply.revision;
+                    // Its order, for the rail and Home alike, before the rail redraws with it.
+                    FleetPanes.ORDERS.keep(hostId, reply.order);
                     sample.connected = true;
                     if (reply.rebuildsRail(shown)) {
                         sidebarSignature = "";

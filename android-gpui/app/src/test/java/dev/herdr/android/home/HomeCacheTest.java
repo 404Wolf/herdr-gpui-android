@@ -36,8 +36,8 @@ public final class HomeCacheTest {
 
     @Test public void onlyTheTreeAndGitLookAreKeptAndReadBack() throws Exception {
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll(), "P\t/a\t/a/.git\t/a\tmain\nR\t/a/.git\nworktree /a\n\nE\n", true));
-        entries.put("early", new HomeCache.Entry(new JSONObject().put("state", "connecting"), "", false));
+        entries.put("laptop", new HomeCache.Entry(poll(), "P\t/a\t/a/.git\t/a\tmain\nR\t/a/.git\nworktree /a\n\nE\n", true, null));
+        entries.put("early", new HomeCache.Entry(new JSONObject().put("state", "connecting"), "", false, null));
         Map<String, HomeCache.Entry> back = HomeCache.decode(HomeCache.encode(entries));
 
         assertEquals(1, back.size());
@@ -53,15 +53,15 @@ public final class HomeCacheTest {
     @Test public void wolfsOrderIsKeptSoAColdLaunchDrawsInIt() throws Exception {
         JSONObject order = new JSONObject().put("groups", new JSONArray().put("herdr"));
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll().put("projects_order", order), "", false));
-        entries.put("plain", new HomeCache.Entry(poll(), "", false));
+        entries.put("laptop", new HomeCache.Entry(poll(), "", false, order));
+        entries.put("plain", new HomeCache.Entry(poll(), "", false, null));
         Map<String, HomeCache.Entry> back = HomeCache.decode(HomeCache.encode(entries));
-        assertEquals(order.toString(), FleetTree.orderOf(back.get("laptop").view).toString());
-        assertNull("a core without one has none", FleetTree.orderOf(back.get("plain").view));
+        assertEquals(order.toString(), back.get("laptop").order.toString());
+        assertNull("a core without one has none", back.get("plain").order);
     }
 
     @Test public void noGitLookIsNullNotEmpty() throws Exception {
-        assertNull(new HomeCache.Entry(poll(), "", false).look());
+        assertNull(new HomeCache.Entry(poll(), "", false, null).look());
     }
 
     @Test public void anUnreadableOrOtherVersionCacheIsEmpty() {
@@ -75,7 +75,7 @@ public final class HomeCacheTest {
         File dir = tmp.newFolder();
         File file = new File(dir, HomeCache.FILE_NAME);
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll(), "", false));
+        entries.put("laptop", new HomeCache.Entry(poll(), "", false, null));
         HomeCache.write(file, HomeCache.encode(entries));
         HomeCache.write(file, HomeCache.encode(entries));
         assertEquals(1, HomeCache.read(file).size());
