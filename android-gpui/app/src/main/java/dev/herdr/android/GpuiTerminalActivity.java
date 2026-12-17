@@ -2655,8 +2655,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     void switchHost(SavedRemoteHost host, String pane, boolean picked) {
         if (host == null) return;
-        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), !host.expectedFingerprint.isEmpty(),
-                () -> monitor != null && monitor.offline());
+        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), !host.expectedFingerprint.isEmpty());
         if (now == HostPick.Now.WAIT) {
             // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.
             hostPicks.keep(new HostPick(host.id, pane, picked, null));
@@ -2669,7 +2668,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             note("Trust " + host.name + " from Remote hosts first");
             return;
         }
-        if (now == HostPick.Now.OFFLINE) {
+        if (monitor != null && monitor.offline()) {
             // No network at all: no attempt to wait on, show it from the cache.
             switchHostOffline(host, pane, picked);
             return;
@@ -2738,19 +2737,23 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 runOnUiThread(() -> {
                     switchingHost = false;
                     switchingTo = null;
-                    switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {
-                        case DROPPED:
-                            break;
-                        case REFUSED:
-                            // It answered and said no: not offline, so no cached view; stay here.
-                            note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
-                            break;
-                        case OFFLINE:
-                            // Unreachable: show it from the cache; the monitor keeps trying it.
-                            switchHostOffline(host, forcedPane, picked);
-                            break;
+                    // However it ends, the pick that waited on this switch runs next.
+                    try {
+                        switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {
+                            case DROPPED:
+                                break;
+                            case REFUSED:
+                                // It answered and said no: not offline, so no cached view; stay here.
+                                note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
+                                break;
+                            case OFFLINE:
+                                // Unreachable: show it from the cache; the monitor keeps trying it.
+                                switchHostOffline(host, forcedPane, picked);
+                                break;
+                        }
+                    } finally {
+                        runWaitingPick();
                     }
-                    runWaitingPick();
                 });
             }
         });
