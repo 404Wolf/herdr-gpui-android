@@ -141,12 +141,6 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** The window's size in dp when last configured: a fold or turn changes it (item 71). */
     private final int[] screenDp = new int[2];
     private volatile boolean hostResumed;
-    /**
-     * The session a machine switch is landing, 0 for none: closed when the terminal leaves the
-     * screen, so a switch never attaches, focuses or sizes a pane off screen (the user picks
-     * again on return; the link reconnects the host shown meanwhile).
-     */
-    private final java.util.concurrent.atomic.AtomicLong switchSession = new java.util.concurrent.atomic.AtomicLong();
     boolean destroyed;
     private long imeSession;
     private boolean imeComposing;
@@ -2906,6 +2900,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
         connector.execute(() -> {
             long handle = 0;
+            // Whether hostEpoch holds the session (then only its take decides who closes it).
+            boolean fenced = false;
             try {
                 char[] key = new RemoteIdentityStore(this).read();
                 String credential;
@@ -2914,34 +2910,39 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 } finally {
                     java.util.Arrays.fill(key, '\0');
                 }
+                // Off screen it lands nowhere: a switch from before the screen was left (onPause
+                // advances hostEpoch) opens nothing, focuses nothing and is never adopted. Its
+                // session stays hidden (not visible) until adoption shows it.
+                if (hostEpoch.stale(epoch)) throw new java.util.concurrent.CancellationException("left the screen");
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
-                // Off screen it lands nowhere: leaving the screen closes it (onPause), and once
-                // it has left, it is not even started.
-                switchSession.set(handle);
-                if (!hostResumed) throw new IllegalStateException("left the screen");
+                fenced = hostEpoch.hold(epoch, handle);
+                if (!fenced) throw new java.util.concurrent.CancellationException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
-                String chosen = awaitHostPane(handle, host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
-                switchSession.compareAndSet(handle, 0);
+                String chosen = awaitHostPane(handle, host.id, forcedPane, true, MACHINE_SWITCH_READY_MS, epoch);
                 final long readyHandle = handle;
                 final String readyPane = chosen;
                 runOnUiThread(() -> {
-                    if (hostEpoch.stale(epoch) || !hostResumed) {
-                        // Picked something else meanwhile, or left the screen: never adopted
-                        // (attached, focused or sized) off screen.
-                        RemoteNative.close(readyHandle);
-                        switchingHost = false;
-                        switchingTo = null;
-                        runWaitingPick();
-                        return;
+                    switch (hostEpoch.take(epoch, readyHandle)) {
+                        case ADOPT:
+                            if (picked && readyPane.equals(forcedPane)) rail.requestRailReveal(host.id, readyPane);
+                            adoptHost(host, readyHandle, readyPane);
+                            return;
+                        case CLOSE:
+                            // Picked something else meanwhile.
+                            RemoteNative.close(readyHandle);
+                            break;
+                        case GONE:
+                            // Left the screen meanwhile: onPause closed it.
+                            break;
                     }
-                    if (picked && readyPane.equals(forcedPane)) rail.requestRailReveal(host.id, readyPane);
-                    adoptHost(host, readyHandle, readyPane);
+                    switchingHost = false;
+                    switchingTo = null;
+                    runWaitingPick();
                 });
                 handle = 0;
             } catch (Exception | LinkageError failure) {
-                if (handle != 0) {
-                    switchSession.compareAndSet(handle, 0);
+                if (handle > 0 && (!fenced || hostEpoch.take(epoch, handle) != HostEpoch.Claim.GONE)) {
                     RemoteNative.close(handle);
                 }
                 runOnUiThread(() -> {
@@ -3013,10 +3014,29 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return hostLanding(handle).await(hostId, forcedPane, machineSwitch, readyWithinMs);
     }
 
+    /** As above, for a switch begun at {@code epoch}: it focuses nothing once that is stale. */
+    private String awaitHostPane(long handle, String hostId, String forcedPane, boolean machineSwitch,
+            long readyWithinMs, int epoch) throws Exception {
+        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, focus))
+                .await(hostId, forcedPane, machineSwitch, readyWithinMs);
+    }
+
     private HostLanding hostLanding(long handle) {
+        return hostLanding(handle, focus -> {
+            focus.run();
+            return true;
+        });
+    }
+
+    /** {@code current} runs a focus only while the landing is still wanted (false: it did not). */
+    private HostLanding hostLanding(long handle, java.util.function.Predicate<Runnable> current) {
         HostLanding.Link link = new HostLanding.Link() {
             @Override public JSONObject poll() throws Exception { return new JSONObject(RemoteNative.poll(handle, 0, false)); }
-            @Override public void focus(String pane) { RemoteNative.focus(handle, pane); }
+            @Override public void focus(String pane) {
+                if (!current.test(() -> RemoteNative.focus(handle, pane))) {
+                    throw new java.util.concurrent.CancellationException("left the screen");
+                }
+            }
         };
         HostLanding.Memory memory = new HostLanding.Memory() {
             @Override public String remembered(String host) { return rememberedHostPane(host); }
@@ -3095,7 +3115,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (!hostPicks.waiting()) return;
         main.post(() -> {
             HostPick pick = hostPicks.take();
-            if (pick == null || destroyed) return;
+            if (pick == null || destroyed || !hostResumed) return;
             if (pick.pin != null) { rail.openPin(pick.pin); return; }
             SavedRemoteHost host = savedHost(pick.hostId);
             if (host == null) return;
@@ -6092,9 +6112,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // attach (and size) a pane. A live session is parked for a minute (LinkMachine.PARK_MS):
         // back within it, the terminal is live at once.
         linkStep(LinkMachine.Event.background());
-        // A machine switch still landing ends here too (see switchSession).
-        long switching = switchSession.getAndSet(0);
+        // A machine switch still landing ends here too, wherever its worker is (see HostEpoch),
+        // and so does a pick waiting on it: back on screen, the computer shown reconnects.
+        long switching = hostEpoch.leave();
         if (switching > 0) linkCloser.execute(() -> RemoteNative.close(switching));
+        hostPicks.take();
         // Mirrors are only useful on screen; three SSH sessions polling in the
         // background would spend battery for a rail nobody can see.
         stopHostSampling();
