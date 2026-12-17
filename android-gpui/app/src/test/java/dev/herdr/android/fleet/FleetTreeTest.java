@@ -847,27 +847,28 @@ public final class FleetTreeTest {
 
     @Test public void theLastOrderReadPlacesTheGroupsAndTheirPmsAndAPollWithoutOneKeepsIt() throws Exception {
         assertEquals("no order: groups by name, PMs by birth", IN_NONE, drawnIn(null));
-        FleetPanes.Orders orders = new FleetPanes.Orders();
-        // Home's cache has Wolf's order; then a listed poll comes without one (its read failed).
-        HomeCache.Entry cached = new HomeCache.Entry(new org.json.JSONObject(), "", false, new org.json.JSONObject(CUSTOM));
-        orders.keep("laptop", cached.order);
-        orders.keep("laptop", FleetTree.orderOf(new org.json.JSONObject().put("panes", new org.json.JSONArray())
+        // One view's orders: a poll with Wolf's order, then the same again, then one without (its read failed).
+        HostOrders orders = new HostOrders();
+        orders.read("laptop", "rev-1", new org.json.JSONObject(CUSTOM));
+        assertEquals(IN_CUSTOM, drawnIn(orders.of("laptop", "rev-1")));
+        orders.read("laptop", "rev-1", new org.json.JSONObject(CUSTOM));
+        assertEquals("steady", IN_CUSTOM, drawnIn(orders.of("laptop", "rev-1")));
+        orders.read("laptop", "rev-1", FleetTree.orderOf(new org.json.JSONObject().put("panes", new org.json.JSONArray())
                 .put("projects_order", org.json.JSONObject.NULL)));
-        assertEquals("the rail and Home read the one order", IN_CUSTOM, drawnIn(orders.of("laptop")));
-        // A machine the rail mirrors before any connection: its poll's order, the same for Home.
+        assertEquals("a poll without one keeps it", IN_CUSTOM, drawnIn(orders.of("laptop", "rev-1")));
+        // A machine the rail mirrors: its reply's order, read on the revision the mirror connected on.
         HostSampling.Reply mirrored = HostSampling.Reply.read(new org.json.JSONObject()
                 .put("panes", new org.json.JSONArray().put(new org.json.JSONObject().put("id", "t1")))
                 .put("projects_order", new org.json.JSONObject(CUSTOM)));
-        orders.keep("server", mirrored.order);
-        assertEquals(IN_CUSTOM, drawnIn(orders.of("server")));
-        assertNull("another machine's is its own", orders.of("desk"));
-        assertNull(orders.of(null));
-        orders.keep(null, new org.json.JSONObject(CUSTOM));
+        HostOrders.Seen seen = new HostOrders.Seen("rev-9", mirrored.order);
+        orders.read("server", seen.revision, seen.order);
+        assertEquals(IN_CUSTOM, drawnIn(orders.of("server", "rev-9")));
+        assertNull("another machine's is its own", orders.of("desk", "rev-1"));
         assertNull(FleetTree.orderOf(new org.json.JSONObject()));
         assertNull(FleetTree.orderOf(null));
     }
 
-    @Test public void aStoredFoldKeyEndingInOpenKeepsItsMeaningOnBothViews() {
+    @Test public void aStoredFoldKeyEndingInOpenKeepsItsMeaningOnEachView() {
         // The rail's old rule: a key ending ":open" starts folded and its presence opens it.
         java.util.Set<String> stored = new java.util.HashSet<>();
         assertTrue(FleetTree.railFolded("h/fleet/repo/app:open", stored));
@@ -888,11 +889,13 @@ public final class FleetTreeTest {
         List<String> shown = new ArrayList<>();
         for (FleetTree.Section section : FleetTree.sections(FleetTree.pmTree(FleetTree.build(Arrays.asList(app, queue, herdr), git)))) {
             assertEquals(FleetTree.foldedAtRest(section.railFold()), section.foldedAtRest());
-            shown.add(section.railFold() + " " + section.foldedAtRest());
+            shown.add(section.railFold() + " " + section.foldedAtRest() + " home " + section.foldedAtRestOnHome());
         }
-        assertTrue(shown.toString(), shown.contains("repo/app:open true"));
-        assertTrue(shown.toString(), shown.contains("group/queue:open true"));
-        assertTrue(shown.toString(), shown.contains("group/herdr false"));
+        // Home's repositories keep Home's own default (open), as they always had; its group headings,
+        // new there, start as the rail's do.
+        assertTrue(shown.toString(), shown.contains("repo/app:open true home false"));
+        assertTrue(shown.toString(), shown.contains("group/queue:open true home true"));
+        assertTrue(shown.toString(), shown.contains("group/herdr false home false"));
     }
 
     @Test public void aLabelAloneChangesWhatPlacesAMemberAndAnEmptiedGroupGoes() {
@@ -939,31 +942,38 @@ public final class FleetTreeTest {
         // Both read a section's fold by the rail's old rule (FleetTree.railFolded, foldedAtRest).
         assertTrue(loop.contains("String key = railKey(host, section.railFold());\n            boolean folded = railFolded(key);"));
         assertTrue(rail.contains("return FleetTree.railFolded(foldKey, collapsedRepos());"));
-        assertTrue(home.contains("group.foldedByDefault = section.foldedAtRest();"));
+        assertTrue(home.contains("group.foldedByDefault = section.foldedAtRestOnHome();"));
     }
 
     // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void homeDrawsInTheViewsOrderAndRedrawsWhenItOrAPlacementChanges() {
-        // Both views draw in FleetPanes.ORDERS' order, and every list read with one feeds it:
-        // Home's poll and cache, the rail's live poll and its mirrors.
+        // Each view keeps its own HostOrders, read on the connection's revision and drawn on the profile's.
         String home = SourceText.of("HomeActivity");
-        assertTrue(home.contains("fleet.order = FleetPanes.ORDERS.of(machine.host.id);\n        FleetTree.PmTree tree = FleetTree.pmTree(fleet);"));
-        assertTrue(home.contains(".append(FleetPanes.ORDERS.of(machine.host.id) == null ? \"\" : FleetPanes.ORDERS.of(machine.host.id).toString())"));
+        assertTrue(home.contains("    private final HostOrders orders = new HostOrders();"));
+        assertTrue(home.contains("fleet.order = orders.of(machine.host.id, machine.host.connectionRevision);\n        FleetTree.PmTree tree = FleetTree.pmTree(fleet);"));
+        assertTrue(home.contains(".append(String.valueOf(orders.of(machine.host.id, machine.host.connectionRevision)))"));
         assertTrue(home.contains("                    machine.view = view;\n                    machine.liveHandle = handle;\n"
-                + "                    FleetPanes.ORDERS.keep(machine.host.id, FleetTree.orderOf(view));"));
-        assertTrue(home.contains("FleetPanes.ORDERS.keep(host.id, entry.order);"));
+                + "                    orders.read(machine.host.id, machine.handleRevision, FleetTree.orderOf(view));"));
+        assertTrue(home.contains("                    machine.handle = ready;\n                    machine.handleRevision = host.connectionRevision;"));
+        assertTrue(home.contains("orders.seed(host.id, host.connectionRevision, entry.orderRevision, entry.order);"));
         assertTrue(home.contains("new HomeCache.Entry(machine.view, machine.gitText, machine.gitTruncated,\n"
-                + "                        FleetPanes.ORDERS.of(machine.host.id))"));
+                + "                        orders.of(machine.host.id, machine.host.connectionRevision), machine.host.connectionRevision)"));
+        assertTrue(home.contains("orders.keepOnly(machines.keySet());"));
         assertTrue(home.contains(".append('\\t').append(agent.placement())"));
         String rail = SourceText.of("RailController");
-        assertTrue(rail.contains("if (live && current != null) FleetPanes.ORDERS.keep(host.id, current.projectsOrder);\n"
+        assertTrue(rail.contains("    private final HostOrders railOrders = new HostOrders();"));
+        assertTrue(rail.contains("        if (live && current != null) railOrders.read(host.id, current.connectionRevision, current.projectsOrder);\n"
+                + "        HostOrders.Seen mirrored = live || sample == null ? null : sample.order;\n"
+                + "        if (mirrored != null) railOrders.read(host.id, mirrored.revision, mirrored.order);\n"
                 + "        fleet.order = orderOf(host.id);"));
-        assertTrue(rail.contains("        return FleetPanes.ORDERS.of(hostId);\n    }"));
+        assertTrue(rail.contains("        return railOrders.of(hostId, RemoteHostStore.connectionRevision(hostId));\n    }"));
+        assertTrue(rail.contains("railOrders.keepOnly(savedIds);"));
         String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue(gta.contains("current.projectsOrder = FleetTree.orderOf(state);"));
-        assertTrue(gta.contains("                    sample.revision = reply.revision;\n"
-                + "                    // Its order, for the rail and Home alike, before the rail redraws with it.\n"
-                + "                    FleetPanes.ORDERS.keep(hostId, reply.order);"));
+        assertTrue(gta.contains("                        sample.connectionRevision = host.connectionRevision;"));
+        assertTrue(gta.contains("                    sample.order = new HostOrders.Seen(sample.connectionRevision, reply.order);"));
+        // No order is shared between the views.
+        assertFalse(SourceText.of("FleetPanes").contains("projects_order") || SourceText.of("FleetPanes").contains("Orders"));
     }
 
     @Test public void emptyFootGroupsAreLeftOut() {

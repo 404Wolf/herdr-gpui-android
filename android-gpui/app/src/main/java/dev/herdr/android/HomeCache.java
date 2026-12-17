@@ -34,13 +34,18 @@ final class HomeCache {
         /** FleetTree.parseGitLook's input, or "" when git was never asked. */
         final String git;
         final boolean gitTruncated;
-        /** Its projects.order as last read (FleetPanes.ORDERS), so a cold launch draws in it; null none. */
+        /**
+         * Its projects.order as Home last read it, so a cold launch draws in it (null: none), and
+         * the profile revision it was read on: a retargeted profile never takes it (HostOrders.seed).
+         */
         final JSONObject order;
-        Entry(JSONObject view, String git, boolean gitTruncated, JSONObject order) {
+        final String orderRevision;
+        Entry(JSONObject view, String git, boolean gitTruncated, JSONObject order, String orderRevision) {
             this.view = view;
             this.git = git == null ? "" : git;
             this.gitTruncated = gitTruncated;
             this.order = order;
+            this.orderRevision = order == null ? null : orderRevision;
         }
 
         FleetTree.GitLook look() {
@@ -75,7 +80,9 @@ final class HomeCache {
             if (!hasTree(entry.view)) continue;
             JSONObject host = new JSONObject().put("view", treeOf(entry.view))
                     .put("git", entry.git).put("git_truncated", entry.gitTruncated);
-            if (entry.order != null) host.put("order", entry.order);
+            if (entry.order != null && entry.orderRevision != null) {
+                host.put("order", entry.order).put("order_revision", entry.orderRevision);
+            }
             hosts.put(e.getKey(), host);
         }
         return new JSONObject().put("version", 1).put("hosts", hosts).toString();
@@ -95,7 +102,7 @@ final class HomeCache {
                 JSONObject view = host == null ? null : host.optJSONObject("view");
                 if (!hasTree(view)) continue;
                 out.put(id, new Entry(view, host.optString("git", ""), host.optBoolean("git_truncated", false),
-                        host.optJSONObject("order")));
+                        host.optJSONObject("order"), host.optString("order_revision", null)));
             }
         } catch (JSONException | RuntimeException unreadable) {
             out.clear();

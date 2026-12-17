@@ -102,7 +102,7 @@ final class RailController {
         if (until != null && android.os.SystemClock.uptimeMillis() < until) return droppedOrders.get(hostId);
         droppedOrders.remove(hostId);
         droppedUntil.remove(hostId);
-        return FleetPanes.ORDERS.of(hostId);
+        return railOrders.of(hostId, RemoteHostStore.connectionRevision(hostId));
     }
 
     /**
@@ -153,7 +153,8 @@ final class RailController {
                 reply -> regroup(current, leads, i + 1, group, then), () -> refreshSidebar(true));
     }
 
-    /** Each machine's tree as last drawn (a drop plans on it). */
+    /** Each machine's projects.order as last read on its profile's revision, and its tree as last drawn (a drop plans on it). */
+    private final HostOrders railOrders = new HostOrders();
     final java.util.Map<String, FleetTree.PmTree> railTrees = new java.util.HashMap<>();
 
     /** Reused rail rows, so a sampler refresh never replaces the view under a finger. */
@@ -210,6 +211,7 @@ final class RailController {
         java.util.Set<String> keep = new java.util.HashSet<>();
         // The machine a terminal is on leads the rail; the others follow in
         // saved order, so the top of the rail always names where you are.
+        railOrders.keepOnly(savedIds);
         java.util.List<SavedRemoteHost> hosts = new java.util.ArrayList<>(a.savedHosts);
         for (int h = 0; h < hosts.size(); h++) {
             if (hosts.get(h).id.equals(a.currentHostId)) { hosts.add(0, hosts.remove(h)); break; }
@@ -294,8 +296,11 @@ final class RailController {
         }
         if (live && current != null) maybeRailGitLook(host, current, members);
         FleetTree.Fleet fleet = FleetTree.build(members, FleetPanes.LOOKS.get(host.id));
-        // Wolf's order of this machine's groups, repos and PMs, as Home draws it: the last one read (FleetPanes.ORDERS).
-        if (live && current != null) FleetPanes.ORDERS.keep(host.id, current.projectsOrder);
+        // Wolf's order of this machine's groups, repos and PMs: its live doc, else its mirror's, on that
+        // connection's revision; the last one read when this read has none.
+        if (live && current != null) railOrders.read(host.id, current.connectionRevision, current.projectsOrder);
+        HostOrders.Seen mirrored = live || sample == null ? null : sample.order;
+        if (mirrored != null) railOrders.read(host.id, mirrored.revision, mirrored.order);
         fleet.order = orderOf(host.id);
         FleetTree.PmTree tree = FleetTree.pmTree(fleet);
         railTrees.put(host.id, tree);

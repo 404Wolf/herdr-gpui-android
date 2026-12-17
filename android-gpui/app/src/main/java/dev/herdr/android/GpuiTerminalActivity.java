@@ -206,6 +206,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         volatile long nextAttemptAt;
         /** The next read (HostSampling: slower while the rail doesn't show this machine). */
         volatile long nextPollAt;
+        /** Its last listed reply's projects.order, with the profile revision its connection was opened on. */
+        volatile HostOrders.Seen order;
+        /** The profile revision this mirror's connection was opened on. */
+        volatile String connectionRevision;
     }
     final java.util.Map<String, HostSample> hostSamples = new java.util.concurrent.ConcurrentHashMap<>();
     private java.util.concurrent.ScheduledExecutorService sampler;
@@ -2587,6 +2591,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     if (retained) {
                         sample.handle = handle;
                         sample.connected = false;
+                        sample.connectionRevision = host.connectionRevision;
                     }
                 }
                 if (!retained) {
@@ -2614,8 +2619,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     sample.workspaces = reply.workspaces;
                     sample.tabs = reply.tabs;
                     sample.revision = reply.revision;
-                    // Its order, for the rail and Home alike, before the rail redraws with it.
-                    FleetPanes.ORDERS.keep(hostId, reply.order);
+                    // Its order, fenced to the revision this mirror connected on; the rail reads it with the lists.
+                    sample.order = new HostOrders.Seen(sample.connectionRevision, reply.order);
                     sample.connected = true;
                     if (reply.rebuildsRail(shown)) {
                         sidebarSignature = "";

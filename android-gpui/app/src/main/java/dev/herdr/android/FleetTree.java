@@ -1343,9 +1343,18 @@ final class FleetTree {
             return foldedByDefault(foldKind()) ? fold + ":open" : fold;
         }
 
-        /** Whether it starts folded, by the rail's rule for its key; Home follows it so both agree. */
+        /** Whether it starts folded on the rail, by the rail's rule for its key. */
         boolean foldedAtRest() {
             return FleetTree.foldedAtRest(railFold());
+        }
+
+        /**
+         * Whether it starts folded on Home. A group heading, new to Home, follows the rail's rule,
+         * so both agree; a repository and the foot sections keep Home's own default for their kind,
+         * as Home always had it (its stored folds mean what they meant).
+         */
+        boolean foldedAtRestOnHome() {
+            return kind == Kind.GROUP ? foldedAtRest() : foldedByDefault(foldKind());
         }
 
         /** Beside the heading: a group's or repository's counts (their totals while folded); else a count. */

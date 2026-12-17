@@ -188,7 +188,7 @@ public final class FleetReposTest {
         assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n"
                 + "            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));\n"
                 + "            group.fold = m + \"/\" + section.fold;\n"
-                + "            group.foldedByDefault = section.foldedAtRest();\n"
+                + "            group.foldedByDefault = section.foldedAtRestOnHome();\n"
                 + "            switch (section.kind) {\n"));
         assertEquals(1, count(homeLoop, "group.fold ="));
         assertEquals(1, count(homeLoop, "group.foldedByDefault ="));
