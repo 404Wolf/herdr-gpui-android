@@ -51,13 +51,17 @@ final class PanelDivider {
     private final FrameLayout divider, edge;
     private final Moves moves;
     /** Each strip's finger: moves once a frame, then the release, until a new layout ends it. */
-    private final GestureStream<Runnable> dividerStream = new GestureStream<>(), edgeStream = new GestureStream<>();
+    private final GestureStream<Runnable> dividerStream, edgeStream;
+    /** The edge's finger speed while it is down (the cover's fling); null otherwise. */
+    private android.view.VelocityTracker speed;
     private boolean revealing, cover;
     private final View line, grip;
     private final int gripColor, lineColor, dragColor;
     private int widthPx, originPx;
 
-    PanelDivider(Activity activity, GpuiChrome chrome, Moves moves) {
+    PanelDivider(Activity activity, GpuiChrome chrome, SplitGestures gestures, Moves moves) {
+        this.dividerStream = gestures.divider;
+        this.edgeStream = gestures.edge;
         this.activity = activity;
         this.moves = moves;
         divider = new FrameLayout(activity);
@@ -112,29 +116,38 @@ final class PanelDivider {
         });
     }
 
-    /** The finger is up: the move still waiting, then {@code end}; nothing if a new layout ended the stream. */
-    private static void release(GestureStream<Runnable> stream, Runnable end) {
-        for (Runnable r : stream.up(end)) r.run();
+    /** The finger let go: the move still waiting, then {@code release}; nothing if a new geometry ended the stream. */
+    private static void release(GestureStream<Runnable> stream, Runnable release) {
+        for (Runnable r : stream.up(release)) r.run();
+    }
+
+    /** A tap or a cancel: the waiting move dropped, {@code cancel} only to undo a move that was handed on. */
+    private static void cancel(GestureStream<Runnable> stream, Runnable cancel) {
+        for (Runnable r : stream.cancel(cancel)) r.run();
     }
 
     /**
-     * A new layout (a fold, a turn, a resize): a finger still down belonged
-     * to the old one, so its waiting move and its release are dropped.
+     * The streams were ended (SplitGestures: a new geometry): this view's own
+     * gesture state goes with them, the edge's speed tracker included.
      */
-    void endGesture() {
-        dividerStream.end();
-        edgeStream.end();
+    void gesturesEnded() {
         revealing = false;
         dragged(false);
+        freeSpeed();
+    }
+
+    private void freeSpeed() {
+        if (speed == null) return;
+        speed.recycle();
+        speed = null;
     }
 
     /** The finger's last horizontal speed, in dp/s (positive toward the right), and the tracker freed. */
-    private float velocityDp(android.view.VelocityTracker[] speed) {
-        if (speed[0] == null) return 0;
-        speed[0].computeCurrentVelocity(1000);
-        float vx = speed[0].getXVelocity() / density();
-        speed[0].recycle();
-        speed[0] = null;
+    private float velocityDp() {
+        if (speed == null) return 0;
+        speed.computeCurrentVelocity(1000);
+        float vx = speed.getXVelocity() / density();
+        freeSpeed();
         return vx;
     }
 
@@ -210,14 +223,14 @@ final class PanelDivider {
                     dragged(false);
                     // A tap is no drag: nothing changes.
                     if (Math.abs(e.getRawX() - down[0]) < dp(4)) {
-                        release(dividerStream, () -> moves.command(SplitScreen.Command.CANCEL));
+                        cancel(dividerStream, () -> moves.command(SplitScreen.Command.CANCEL));
                     } else {
                         release(dividerStream, () -> moves.touch(SplitScreen.Touch.dividerUp(xDp)));
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     dragged(false);
-                    release(dividerStream, () -> moves.command(SplitScreen.Command.CANCEL));
+                    cancel(dividerStream, () -> moves.command(SplitScreen.Command.CANCEL));
                     return true;
                 default:
                     return true;
@@ -228,20 +241,19 @@ final class PanelDivider {
     @SuppressLint("ClickableViewAccessibility")
     private void restoring() {
         float[] down = new float[2];
-        android.view.VelocityTracker[] speed = new android.view.VelocityTracker[1];
         edge.setOnTouchListener((v, e) -> {
             float xDp = (e.getRawX() - originPx) / density();
             int windowDp = Math.round(widthPx / density());
             float dx = (e.getRawX() - down[0]) / density(), dy = (e.getRawY() - down[1]) / density();
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                if (speed[0] != null) speed[0].recycle();
-                speed[0] = android.view.VelocityTracker.obtain();
+                freeSpeed();
+                speed = android.view.VelocityTracker.obtain();
             }
-            if (speed[0] != null) {
+            if (speed != null) {
                 // Raw coordinates: the strip itself does not move, but the page under the finger does.
                 MotionEvent raw = MotionEvent.obtain(e);
                 raw.setLocation(e.getRawX(), e.getRawY());
-                speed[0].addMovement(raw);
+                speed.addMovement(raw);
                 raw.recycle();
             }
             switch (e.getActionMasked()) {
@@ -264,7 +276,7 @@ final class PanelDivider {
                     }
                     return true;
                 case MotionEvent.ACTION_UP: {
-                    float vx = velocityDp(speed);
+                    float vx = velocityDp();
                     boolean was = revealing;
                     revealing = false;
                     // A tap on the invisible strip does nothing (no handle to tap).
@@ -277,9 +289,10 @@ final class PanelDivider {
                 case MotionEvent.ACTION_CANCEL: {
                     boolean was = revealing;
                     revealing = false;
+                    freeSpeed();
                     if (!was) { edgeStream.end(); return true; }
-                    if (cover) release(edgeStream, () -> moves.coverSettled(false));
-                    else release(edgeStream, () -> moves.command(SplitScreen.Command.CANCEL));
+                    if (cover) cancel(edgeStream, () -> moves.coverSettled(false));
+                    else cancel(edgeStream, () -> moves.command(SplitScreen.Command.CANCEL));
                     return true;
                 }
                 default:

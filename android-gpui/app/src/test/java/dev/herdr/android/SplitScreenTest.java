@@ -314,4 +314,48 @@ public final class SplitScreenTest {
         assertEquals(320, SplitScreen.railDrawerDp(UNFOLDED));
         assertEquals(Math.round(300 * 0.86f), SplitScreen.railDrawerDp(300));
     }
+
+    @Test public void aNewConfigurationKeepsAFingerThatItsGeometryDidNotEnd() {
+        // A theme mid-drag: the configuration is applied again, and the drag still lets go.
+        State dragging = run(at(UNFOLDED, SHOWN, RailPanel.DEFAULT), Touch.dividerMove(400));
+        State themed = State.configured(Window.of(UNFOLDED), false, SHOWN, RailPanel.DEFAULT, dragging.motion);
+        assertEquals(Gesture.DRAG, themed.motion.gesture);
+        State let = run(themed, Touch.dividerUp(400));
+        assertEquals(Gesture.NONE, let.motion.gesture);
+        assertEquals((UNFOLDED - 400f) / UNFOLDED, let.choice.share, 1e-6f);
+        // A new geometry already ended it: configured with no motion, the release is dropped.
+        State folded = State.configured(Window.of(UNFOLDED), false, SHOWN, RailPanel.DEFAULT, SplitScreen.Motion.NONE);
+        assertSame(folded, SplitScreen.reduce(folded, Touch.dividerUp(400)));
+    }
+
+    @Test public void newSidePaddingResizesTheDrawer() {
+        // The cover with a drawer open: 40 dp of side insets narrow it with the content.
+        Frame bare = SplitScreen.frame(State.now(new Window(360, 360), false, SHOWN, RailPanel.DEFAULT,
+                new RailPanel.Shown(true, true, false), SplitScreen.Motion.NONE));
+        Frame inset = SplitScreen.frame(State.now(new Window(360, 320), false, SHOWN, RailPanel.DEFAULT,
+                new RailPanel.Shown(true, true, false), SplitScreen.Motion.NONE));
+        assertEquals(RailPlace.DRAWER, bare.rail);
+        assertEquals(310, bare.railDp);
+        assertEquals(275, inset.railDp);
+        assertTrue(inset.modal);
+    }
+
+    @Test public void thePixelsNeverTakeFromTheTerminalsMinimum() {
+        // The review's case: 3,343 px at 2.625 is 1,274 dp; the widest panel beside a 240 dp rail.
+        float density = 2.625f;
+        Window w = new Window(1300, 1274);
+        State s = run(State.of(w, false, SHOWN, RailPanel.DEFAULT), Touch.dividerMove(0), Touch.dividerUp(0));
+        Frame f = SplitScreen.frame(s);
+        assertEquals(RailPlace.DOCKED, f.rail);
+        SplitScreen.Widths px = SplitScreen.widths(f, 3343, density);
+        assertEquals(630, px.railPx);
+        assertTrue(px.terminalPx + " px", px.terminalPx >= Math.ceil(WorkPanelLayout.TERMINAL_MIN_DP * density));
+        assertEquals(3343, px.railPx + px.panelPx + px.terminalPx);
+        // A drawer floats: it takes nothing from the split.
+        Frame cover = SplitScreen.frame(State.now(new Window(360, 360), false, SHOWN, RailPanel.DEFAULT,
+                new RailPanel.Shown(true, true, false), SplitScreen.Motion.NONE));
+        SplitScreen.Widths drawer = SplitScreen.widths(cover, 945, density);
+        assertEquals(Math.round(310 * density), drawer.railPx);
+        assertEquals(945, drawer.terminalPx);
+    }
 }

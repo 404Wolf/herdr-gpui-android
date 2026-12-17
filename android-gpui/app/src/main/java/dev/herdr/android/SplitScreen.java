@@ -125,10 +125,21 @@ final class SplitScreen {
             this.motion = motion;
         }
 
-        /** A start or a new configuration: the kept choices as this window shows them, no finger down. */
+        /** A start: the kept choices as this window shows them, no finger down. */
         static State of(Window window, boolean shell, WorkPanelLayout.Choice choice, RailPanel stored) {
+            return configured(window, shell, choice, stored, Motion.NONE);
+        }
+
+        /**
+         * A new configuration: the kept choices as this window shows them,
+         * the rail asked again. A finger's {@code motion} carries on: a new
+         * geometry has already ended it (SplitGestures), and anything else
+         * (a theme) leaves it alone.
+         */
+        static State configured(Window window, boolean shell, WorkPanelLayout.Choice choice, RailPanel stored,
+                Motion motion) {
             return settled(window, shell, choice == null ? WorkPanelLayout.Choice.DEFAULT : choice,
-                    stored == null ? RailPanel.DEFAULT : stored, Motion.NONE);
+                    stored == null ? RailPanel.DEFAULT : stored, motion == null ? Motion.NONE : motion);
         }
 
         /**
@@ -257,6 +268,31 @@ final class SplitScreen {
         int railRoomDp() {
             return rail == RailPlace.DRAWER ? 0 : railDp;
         }
+    }
+
+    /** A frame's widths in pixels, allocated once: what the views get. */
+    static final class Widths {
+        final int railPx, panelPx, terminalPx;
+
+        private Widths(int railPx, int panelPx, int terminalPx) {
+            this.railPx = railPx;
+            this.panelPx = panelPx;
+            this.terminalPx = terminalPx;
+        }
+    }
+
+    /**
+     * {@code f} in {@code contentPx} at {@code density}: the rail's and the
+     * docked panel's widths rounded once, the terminal what is left. The
+     * frame's dp are rounded, so where there is room for the terminal's
+     * minimum, rounding never takes a pixel of it: the panel gives it back.
+     */
+    static Widths widths(Frame f, int contentPx, float density) {
+        int rail = Math.round(f.railDp * density), room = f.rail == RailPlace.DRAWER ? 0 : rail;
+        int panel = f.panel.shown && !f.panel.overlay ? Math.round(contentPx * f.panel.share) : 0;
+        int spare = contentPx - room - (int) Math.ceil(WorkPanelLayout.TERMINAL_MIN_DP * density);
+        if (spare >= 0) panel = Math.min(panel, spare);
+        return new Widths(rail, panel, Math.max(0, contentPx - room - panel));
     }
 
     static Frame frame(State s) {

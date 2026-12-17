@@ -63,4 +63,35 @@ public final class GestureStreamTest {
         assertEquals(Collections.singletonList("tap"), s.up("tap"));
         assertFalse(s.current());
     }
+
+    @Test public void aCancelDropsTheWaitingMoveAndUndoesOnlyAMoveHandedOn() {
+        GestureStream<String> s = new GestureStream<>();
+        s.down();
+        s.move("move");
+        // Cancelled before the frame ran: nothing was shown, so nothing is undone either.
+        assertEquals(Collections.emptyList(), s.cancel("cancel"));
+        assertNull("the posted frame hands on nothing", s.frame());
+        assertFalse(s.current());
+
+        s.down();
+        s.move("shown");
+        assertEquals("shown", s.frame());
+        s.move("waiting");
+        // A move was shown: the cancel undoes it, and the waiting move never runs.
+        assertEquals(Collections.singletonList("cancel"), s.cancel("cancel"));
+        assertNull(s.frame());
+        assertEquals("ended streams hand on nothing", Collections.emptyList(), s.up("up"));
+    }
+
+    @Test public void aTapHandsOnNothing() {
+        GestureStream<String> s = new GestureStream<>();
+        s.down();
+        assertEquals(Collections.emptyList(), s.cancel("cancel"));
+        // A new finger starts clean: an earlier frame's move does not count as handed on.
+        s.down();
+        s.move("m");
+        s.frame();
+        s.down();
+        assertEquals(Collections.emptyList(), s.cancel("cancel"));
+    }
 }
