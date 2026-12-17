@@ -1540,7 +1540,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * A new width, orientation, content width or left padding ends every
      * finger on the divider and the edge, its streams and the reducer's
      * motion together (SplitGestures), so its waiting move and its release
-     * never change the new geometry's split; then the whole frame (the
+     * never change the new geometry's split, and the rail goes back as the
+     * finger's own cancel would put it; then the whole frame (the
      * panel, the rail's width, the scrim, Back) is laid out again in one
      * pass. Anything else (a theme, the keyboard's height) leaves a live
      * gesture alone. True when the geometry changed.
@@ -1552,8 +1553,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         SplitGestures.Geometry now = new SplitGestures.Geometry(config.screenWidthDp,
                 config.orientation == Configuration.ORIENTATION_LANDSCAPE,
                 root.getWidth() - root.getPaddingLeft() - root.getPaddingRight(), root.getPaddingLeft());
-        if (!splitGestures.geometry(now)) return false;
+        SplitScreen.State before = splitState();
+        SplitScreen.State after = splitGestures.geometry(now, before);
+        if (after == null) return false;
         fingerGesturesEnded();
+        // A live reveal had closed the rail to make room: the cancel puts it back as stored.
+        commitSplit(before, after);
         root.post(this::applySidebarWidth);
         return true;
     }

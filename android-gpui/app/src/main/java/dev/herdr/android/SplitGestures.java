@@ -42,15 +42,20 @@ final class SplitGestures {
     private SplitScreen.Motion motion = SplitScreen.Motion.NONE;
 
     /**
-     * The geometry now. A different one (the first included) ends every
-     * gesture here, the streams and the motion together; true when it did:
-     * the views drop their own gesture state and lay the frame out again.
+     * The geometry now, and {@code split} as it stands (with this motion).
+     * The same geometry returns null: nothing ends. A different one (the
+     * first included) ends every gesture here, the streams and the motion
+     * together, and returns the split a cancel leaves: a live reveal or drag
+     * puts the rail back as stored (docked, the strip), as the finger's own
+     * cancel would; with no finger down it is {@code split} itself, so a
+     * drawer opened by hand stays open. The views drop their own gesture
+     * state then, and lay the frame out again.
      */
-    boolean geometry(Geometry now) {
-        if (now.equals(geometry)) return false;
+    SplitScreen.State geometry(Geometry now, SplitScreen.State split) {
+        if (now.equals(geometry)) return null;
         geometry = now;
         end();
-        return true;
+        return SplitScreen.reduce(split, SplitScreen.Command.CANCEL);
     }
 
     /** A gesture ends without a new geometry (a fold under a settling page): streams and motion together. */
