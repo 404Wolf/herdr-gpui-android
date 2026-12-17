@@ -754,33 +754,51 @@ final class RailController {
     void openPin(Pins.Pin pin) {
         Connection now;
         synchronized (a.stateLock) { now = a.connection; }
-        if (now != null && pin.key.machine.equals(now.machine)) {
-            // Only the very terminal that was pinned: listed now with its creation time, never a reused address.
-            Pins.Verify verdict = pin.ended() ? Pins.Verify.ENDED
-                    : Pins.verify(pin.key, now.remoteBoot, now.fingerprint, now.panes);
-            if (verdict != Pins.Verify.GO) {
-                a.note(PinsRail.refusal(verdict, pin));
-                return;
+        PinsRail.Opening opening = PinsRail.opening(pin, new PinsRail.Screen() {
+            @Override public MachineKey machine() {
+                return now == null ? null : now.machine;
             }
-            a.focusRemotePane(now, pin.key.address);
-            Pins.shared(a).opened(pin.key);
-            return;
+
+            @Override public boolean switching() {
+                return a.switchingHost;
+            }
+
+            @Override public String profile() {
+                return a.currentHostId;
+            }
+
+            @Override public boolean open() {
+                return now != null && !now.isClosed();
+            }
+
+            @Override public Pins.Verify verify(Pins.Key key) {
+                return Pins.verify(key, now.remoteBoot, now.fingerprint, now.panes);
+            }
+        });
+        switch (opening.way) {
+            case HERE:
+                a.focusRemotePane(now, pin.key.address);
+                Pins.shared(a).opened(pin.key);
+                return;
+            case REFUSED:
+                a.note(PinsRail.refusal(opening.verdict, pin));
+                return;
+            case AFTER_SWITCH:
+                a.hostPicks.keep(new HostPick(pin.profile, pin.key.address, true, pin));
+                a.note(HostPick.note(a.hostName(a.switchingTo), pin.machineName));
+                return;
+            case AFTER_HELLO:
+                // The pin opens when the machine says who it is (bindMachine).
+                pinAwaitingHello = pin;
+                a.note("Waiting for " + pin.machineName + " to answer…");
+                return;
+            case ELSEWHERE:
+            default:
+                break;
         }
         // Another machine's pin (Wolf: macro's deacon pin "never loads"; it only said "open it there").
         // Its profile is a hint; the machine that profile is bound to decides, and the terminal is
         // checked again on arrival (pinArriving), never another one in its place.
-        if (a.switchingHost) {
-            // Kept, not dropped: it opens (and is verified) once the switch settles.
-            a.hostPicks.keep(new HostPick(pin.profile, pin.key.address, true, pin));
-            a.note(HostPick.note(a.hostName(a.switchingTo), pin.machineName));
-            return;
-        }
-        if (now != null && now.machine == null && pin.profile.equals(a.currentHostId) && !now.isClosed()) {
-            // This profile's machine hasn't said who it is yet: the pin opens when it does (bindMachine).
-            pinAwaitingHello = pin;
-            a.note("Waiting for " + pin.machineName + " to answer…");
-            return;
-        }
         SavedRemoteHost host = pinHost(pin);
         if (host == null) {
             a.note((pin.label.isEmpty() ? "That pin" : pin.label) + " is on " + pin.machineName
