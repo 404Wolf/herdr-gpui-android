@@ -443,33 +443,30 @@ final class WorkPanel {
         sync.select(host.machine(), machine);
         syncReads();
         sync.tick();
-        if (inFlight || paused || host.typing()) return;
-        if (PanelModel.tab(tab, agent) == PanelModel.Tab.TASKS && !deacon()) {
-            for (String id : open) {
-                if (mirrored(id)) continue;
-                String bead = beadKey(id);
-                BeadCache.Entry kept = cache.get(bead);
-                String fp = storeFp(id);
-                // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
-                boolean stale = BeadCache.Entry.stale(kept, refreshed.contains(bead), System.currentTimeMillis(),
-                        BEAD_FRESH_MS, fp);
-                if (stale) { refreshed.add(bead); readBead(id, false); return; }
-                BeadsModel.Detail d = BeadCache.detail(kept.text);
-                if (d.error == null && d.maybeStale && confirmed.add(bead)) { readBead(id, true); return; }
-            }
-            // Then the beads in view, one at a time, so a tap on one finds it read: each once per open,
-            // and only when its kept read is older than PREFETCH_MS.
-            for (String id : visible) {
-                if (mirrored(id)) continue;
-                String bead = beadKey(id);
-                BeadCache.Entry kept = cache.get(bead);
-                if (!BeadCache.Entry.readAhead(kept, refreshed.contains(bead), System.currentTimeMillis(), PREFETCH_MS)) continue;
-                refreshed.add(bead);
-                readBead(id, false);
-                return;
-            }
-        }
+        PanelModel.BeadRead next = PanelModel.nextBeadRead(inFlight, paused, host.typing(),
+                PanelModel.tab(tab, agent) == PanelModel.Tab.TASKS && !deacon(), open, visible, refreshed, confirmed,
+                beadsKept, System.currentTimeMillis());
+        if (next != null) readBead(next.id, next.confirm);
     }
+
+    /** The panel's beads, as {@link PanelModel#nextBeadRead} asks after them. */
+    private final PanelModel.BeadsKept beadsKept = new PanelModel.BeadsKept() {
+        @Override public boolean mirrored(String id) {
+            return WorkPanel.this.mirrored(id);
+        }
+
+        @Override public String key(String id) {
+            return beadKey(id);
+        }
+
+        @Override public BeadCache.Entry cached(String key) {
+            return cache.get(key);
+        }
+
+        @Override public String storeFp(String id) {
+            return WorkPanel.this.storeFp(id);
+        }
+    };
 
     /** What shows is asked of the engine as VISIBLE, the other tab as PREFETCH, so a switch lands warm. */
     private void syncReads() {
@@ -522,10 +519,7 @@ final class WorkPanel {
         return m != null ? m : cache.get(beadKey(id));
     }
 
-    /** A kept read this young is not read again on open. */
-    static final long BEAD_FRESH_MS = 20_000;
-    /** Beads in view are read ahead when their kept read is older than this; at most {@link #PREFETCH} of them. */
-    static final long PREFETCH_MS = 5 * 60_000;
+    /** Beads in view are read ahead ({@link PanelModel#PREFETCH_MS}); at most this many of them. */
     static final int PREFETCH = 8;
     /** The open beads' ids in view, top first, as last drawn: what is read ahead. */
     private final List<String> visible = new java.util.ArrayList<>();

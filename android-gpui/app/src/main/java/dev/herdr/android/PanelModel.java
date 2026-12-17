@@ -16,6 +16,72 @@ import java.util.Set;
 final class PanelModel {
     private PanelModel() { }
 
+    /** A kept read this young is not read again on open. */
+    static final long BEAD_FRESH_MS = 20_000;
+    /** Beads in view are read ahead when their kept read is older than this. */
+    static final long PREFETCH_MS = 5 * 60_000;
+
+    /** The panel's next read of one bead alone: which, and whether it confirms a maybe-stale read. */
+    static final class BeadRead {
+        final String id;
+        final boolean confirm;
+
+        BeadRead(String id, boolean confirm) {
+            this.id = id;
+            this.confirm = confirm;
+        }
+    }
+
+    /** What the panel knows of a bead it might read alone. */
+    interface BeadsKept {
+        /** The machine's mirror has it: it opens with no read of its own. */
+        boolean mirrored(String id);
+
+        /** Its {@link BeadCache} key (machine, store, id). */
+        String key(String id);
+
+        /** Its last read alone, by key; null when none is kept. */
+        BeadCache.Entry cached(String key);
+
+        /** The fingerprint of its store as the last stores read saw it ("" unknown). */
+        String storeFp(String id);
+    }
+
+    /**
+     * The bead the panel reads alone next, or null: one at a time (none while a read is
+     * {@code inFlight}), none while the panel is {@code paused} or Wolf is {@code typing}, and only
+     * on a project's Tasks ({@code tasks}). First an open bead the mirror lacks whose kept read is
+     * stale, or that says it may be stale (confirmed once per open); then a bead in view, read ahead
+     * once per open when its kept read is older than {@link #PREFETCH_MS}. A bead picked is marked
+     * in {@code refreshed} (or {@code confirmed}), as the panel's own sets since it opened.
+     */
+    static BeadRead nextBeadRead(boolean inFlight, boolean paused, boolean typing, boolean tasks,
+            Iterable<String> open, Iterable<String> visible, Set<String> refreshed, Set<String> confirmed,
+            BeadsKept beads, long nowMs) {
+        if (inFlight || paused || typing || !tasks) return null;
+        for (String id : open) {
+            if (beads.mirrored(id)) continue;
+            String key = beads.key(id);
+            BeadCache.Entry kept = beads.cached(key);
+            // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
+            if (BeadCache.Entry.stale(kept, refreshed.contains(key), nowMs, BEAD_FRESH_MS, beads.storeFp(id))) {
+                refreshed.add(key);
+                return new BeadRead(id, false);
+            }
+            BeadsModel.Detail d = BeadCache.detail(kept.text);
+            if (d.error == null && d.maybeStale && confirmed.add(key)) return new BeadRead(id, true);
+        }
+        // Then the beads in view, one at a time, so a tap on one finds it read.
+        for (String id : visible) {
+            if (beads.mirrored(id)) continue;
+            String key = beads.key(id);
+            if (!BeadCache.Entry.readAhead(beads.cached(key), refreshed.contains(key), nowMs, PREFETCH_MS)) continue;
+            refreshed.add(key);
+            return new BeadRead(id, false);
+        }
+        return null;
+    }
+
     /** The agent the panel is for: the one on screen. */
     static final class Agent {
         final String id, role, project, name, bead, label;

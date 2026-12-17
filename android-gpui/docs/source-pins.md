@@ -60,6 +60,7 @@ A pin is retired in one of three ways:
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
 | `KbTalkRound2Test.aPaneSwitchTakesThePartialOutOfTheOldDraftAndTheFinalLandsOnceNotWithIt`, the error's words (`DictationRouting` names `lastPartial`) | (a) `DictationRoutingTest.anErrorAfterAPaneSwitchLandsTheLastWordsHeardInTheirOwnPaneOnce`: after a switch, an error lands the last words heard in their own pane's draft, once, after what was there, and says where; nothing heard adds nothing. The switch's own part (the partial leaves the old draft) stays a pin, now exact for both of its branches: `KbTalkRound3Test.switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft`. |
 | `KbTalkRound2Test.aSessionAndItsEnterAreBoundToTheOwnerOfTheDraftNotJustThePaneId` (`DictationRouting` names `sessionOwner`, `drafts.owner()`, `enterFor(`) | (a) `KbTalkRound2NewApiTest.enterOnAnotherPaneNeverWaitsOnTheOldPanesSession` (an Enter waits only in the session's own pane) and `theSameIdOnAnotherHostIsAnotherPane` (the owner is host and pane); a late final's own host is `KbTalkRound3Test.aLateFinalNeverLandsInAnotherHostsDraftOfTheSamePaneId`. |
+| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`, the read gate (`syncReads();` before `if (inFlight \|\| paused \|\| host.typing()) return;`) | (a) `PanelModel.nextBeadRead` picks the bead the panel reads alone: none in flight, paused, typing or off a project's Tasks; open beads the mirror lacks when stale (once per open, again when their store moved) or maybe stale (confirmed once); then beads in view read ahead. `PanelModelTest` (+3). Call site still pinned, now verbatim: the same test (`step()` and `beadsKept`). |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneThroughItsSession` | (a) `HeldScrollEntryTest.aLivePaneScrollsThroughItsSession`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneInDoubtOnThePhoneOnly` | (a) `HeldScrollEntryTest.aLivePaneInDoubtScrollsOnThePhoneOnlyAndAHeldOneStaysHeld`. |
@@ -139,7 +140,7 @@ there is an emulator test that CI runs.
 | `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`: no Work button, the strip's place, and the activity's one call to `EdgeStrip.opensRail` with what owns the gesture, after the selection, as the condition of the `if` that claims the gesture and opens the rail | Wiring, needs a device test. The pull itself is `EdgeStrip.opensRail`'s, tested beside it. |
 | `HiddenPanelTest.theRestoringStripSitsInTheLowerHalfAboveTheCluster`: the restoring strip's gravity | Wiring, needs a device test. |
 | `PanelClearanceTest.theActivityHandsTheClusterItselfToThePanel`, `ScreenLayoutTest.everyChangeRecomputesTheOneLayout`, `WorkPanelLayoutTest` (3) | Wiring, needs a device test. The layouts are `ScreenLayoutTest`'s, `WorkPanelLayoutTest`'s and `SplitScreenTest`'s behaviour tests. |
-| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's reads wait for typing and never redraw under a selection | (a) the panel's read gate (in flight, paused, typing) as a pure decision; the rest is wiring, needs a device test. |
+| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's `step()` verbatim (the engine's reads, then `PanelModel.nextBeadRead` asked with the panel's in-flight, paused and typing flags, Tasks-not-deacon, its sets and `beadsKept`, whose four answers are named); no redraw under a selection; the panel's thread | Wiring, needs a device test. Which bead is read alone, and when none is, is `nextBeadRead`'s, tested beside it. |
 
 ### held (offline)
 
@@ -188,6 +189,11 @@ there is an emulator test that CI runs.
   Home's own defaults and keys, as before. Fixing it needs the stored keys moved to a form a
   name can't collide with, so no stored bit changes meaning
   (`aStoredFoldKeyEndingInOpenKeepsItsMeaningOnEachView`).
+- An open bead the mirror lacks, with nothing kept, is read again as soon as a read of it fails
+  (pre-existing, now in `PanelModel.nextBeadRead`): `BeadCache.Entry.stale` is true for no kept
+  read whatever `refreshed` says, and each read's end posts the next step at once, so while that
+  bead's read keeps failing (the machine unreachable, say) the panel asks for it back to back
+  rather than once a tick.
 - Home ignores the saved project order (`projects.order`): on `main` for repositories and their
   PMs, now also for the named groups, which Home draws in the model's default order (groups by
   name, PMs by birth) while the rail draws Wolf's. Whoever fixes it: key each view's order by the
