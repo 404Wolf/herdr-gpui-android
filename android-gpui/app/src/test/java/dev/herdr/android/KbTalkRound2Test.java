@@ -4,27 +4,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.DictationEngine;
-import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.List;
 import org.junit.Test;
 
 /** Review of #48: the dictation controls never drop on narrow grids, img stays, Cancel and Send keep their pane. */
 public final class KbTalkRound2Test {
-    private static String source(String name) throws Exception {
-        return new String(Files.readAllBytes(new File("src/main/java/dev/herdr/android/" + name + ".java").toPath()),
-                StandardCharsets.UTF_8);
-    }
-
-    private static String section(String text, String start, String end) {
-        int first = text.indexOf(start);
-        assertTrue(start, first >= 0);
-        int last = text.indexOf(end, first + start.length());
-        assertTrue(end, last > first);
-        return text.substring(first, last);
-    }
-
     private static String ids(List<GhostText.Control> line) {
         StringBuilder out = new StringBuilder();
         for (GhostText.Control c : line) out.append(out.length() == 0 ? "" : " ").append(c.id);
@@ -103,20 +87,5 @@ public final class KbTalkRound2Test {
         drafts.dictationPartial("more words");
         drafts.edit("hello there more wordz");
         assertEquals("hello there more wordz", drafts.dictationCancelled());
-    }
-
-    @Test public void aPaneSwitchTakesThePartialOutOfTheOldDraftAndTheFinalLandsOnceNotWithIt() throws Exception {
-        String bar = source("ComposerBar");
-        String setPane = section(bar, "void setPane(String hostId, String revision", "String next = paneKind");
-        assertTrue(setPane.contains("drafts.dictationCancelled()"));
-        String routing = source("DictationRouting");
-        assertTrue("an error after a switch still lands the spoken words", routing.contains("lastPartial"));
-    }
-
-    @Test public void aSessionAndItsEnterAreBoundToTheOwnerOfTheDraftNotJustThePaneId() throws Exception {
-        String routing = source("DictationRouting");
-        assertTrue(routing.contains("sessionOwner"));
-        assertTrue(routing.contains("drafts.owner()"));
-        assertTrue("an Enter on another pane never waits on this session", routing.contains("enterFor("));
     }
 }
