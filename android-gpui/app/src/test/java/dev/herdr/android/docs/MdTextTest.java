@@ -92,7 +92,13 @@ public final class MdTextTest {
     @Test public void thePanelsLinksCarryTheMachineTheTextCameFrom() {
         String panel = SourceText.of("WorkPanel");
         assertTrue(panel.contains("view.setText(spans(md, hostId), TextView.BufferType.SPANNABLE);"));
+        assertTrue(panel.contains("private CharSequence spans(MdText md, String source) {"));
+        assertTrue(panel.contains("s.setSpan(link(st, source), a, b, flags);"));
         assertTrue(panel.contains("MdText.tap(st, source, linkTaps);"));
+        String taps = SourceText.section(panel, "private final MdText.Taps linkTaps = new MdText.Taps() {", "};");
+        assertTrue(taps.contains("public void bead(String id) { openBead(id); }"));
+        assertTrue(taps.contains("public void file(String hostId, String path) { host.openFile(hostId, path); }"));
+        assertTrue(taps.contains("public void web(String url) { host.openLink(url); }"));
     }
 
     @Test public void codeFencesSketchesAndTablesAreVerbatimMonospace() {
