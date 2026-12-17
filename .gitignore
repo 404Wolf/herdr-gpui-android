@@ -1,5 +1,6 @@
 /target/
 /android-gpui/target/
+/android-remote/rust/target/
 /dist/
 /emu-out/
 .DS_Store

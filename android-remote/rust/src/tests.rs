@@ -287,9 +287,13 @@ impl server::Handler for TestServer {
 #[tokio::test]
 async fn inspection_never_authenticates() {
     let fixture = Fixture::new().await;
-    let fingerprint = inspect_host_key(&fixture.config, CancellationToken::new())
-        .await
-        .unwrap();
+    let fingerprint = inspect_host_key(
+        &fixture.config,
+        CancellationToken::new(),
+        &NetworkHints::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(Some(fingerprint), fixture.config.expected_fingerprint);
     assert_eq!(fixture.password_attempts.load(Ordering::SeqCst), 0);
     fixture.finish().await;
@@ -541,7 +545,10 @@ async fn a_shell_whose_connection_dropped_never_says_it_exited() {
     // The server goes away under the shell (no exit status, no channel close).
     fixture.stop.cancel();
     read_to_end(socket).await;
-    assert!(!exit.exited(), "a dropped connection is not the shell's exit");
+    assert!(
+        !exit.exited(),
+        "a dropped connection is not the shell's exit"
+    );
     guard.shutdown().await;
     fixture.finish().await;
 }
@@ -651,9 +658,13 @@ async fn bracketed_ipv6_supports_pinned_ssh_inspection_and_exec() {
         *host = "[::1]".into();
     }
     assert_eq!(
-        inspect_host_key(&fixture.config, CancellationToken::new())
-            .await
-            .unwrap(),
+        inspect_host_key(
+            &fixture.config,
+            CancellationToken::new(),
+            &NetworkHints::default(),
+        )
+        .await
+        .unwrap(),
         fixture.config.expected_fingerprint.clone().unwrap()
     );
     assert_eq!(fixture.password_attempts.load(Ordering::SeqCst), 0);
@@ -759,4 +770,576 @@ fn generated_identity_is_an_openssh_ed25519_key_matching_its_public_line() {
     assert!(public.starts_with("ssh-ed25519 AAAA") && public.ends_with(" phone"));
     let (other, _) = generate_ed25519("phone").expect("generate");
     assert_ne!(*private, *other, "every key gets a fresh seed");
+}
+
+fn v4(last: u8) -> SocketAddr {
+    SocketAddr::from(([192, 0, 2, last], 22))
+}
+fn v6(last: u16) -> SocketAddr {
+    SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, last], 22))
+}
+
+#[test]
+fn dials_alternate_families_from_the_resolvers_first_and_stay_within_their_budget() {
+    assert_eq!(
+        dial_order(&[v6(1), v6(2), v4(1), v4(2)], 4),
+        [v6(1), v4(1), v6(2), v4(2)]
+    );
+    assert_eq!(dial_order(&[v4(1), v4(2), v6(1)], 3), [v4(1), v6(1), v4(2)]);
+    assert_eq!(dial_order(&[v4(1), v6(1), v4(2), v6(2)], 2), [v4(1), v6(1)]);
+    // One address: dialed again, as a lost first SYN would want.
+    assert_eq!(dial_order(&[v4(1)], 3), [v4(1); 3]);
+    assert_eq!(dial_order(&[v6(1), v4(1)], 3), [v6(1), v4(1), v6(1)]);
+    assert!(dial_order(&[], 3).is_empty());
+}
+
+/// Marks its flag when dropped: a dial's future, to see that a loser was stopped.
+struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_blackholed_first_address_gives_way_to_a_reachable_second_and_is_closed() {
+    let started = tokio::time::Instant::now();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopped.clone();
+    let won = race(
+        dial_order(&[v6(1), v4(1)], 3),
+        Duration::from_millis(250),
+        move |address| {
+            // Only the blackholed dial marks the flag, when it is dropped.
+            let blackholed = (address == v6(1)).then(|| Dropped(flag.clone()));
+            async move {
+                if let Some(_held) = blackholed {
+                    // Its SYNs vanish: it never answers.
+                    std::future::pending::<()>().await;
+                }
+                Ok(address)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(won, v4(1));
+    assert_eq!(started.elapsed(), Duration::from_millis(250));
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the blackholed dial was left running"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_dial_still_wins_when_it_answers_first() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let won = race(
+        [v4(1), v4(2), v4(3)],
+        Duration::from_millis(250),
+        move |address| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                // The first answers at 400 ms; the second, begun at 250 ms, would take a second.
+                let takes = if address == v4(1) { 400 } else { 1_000 };
+                tokio::time::sleep(Duration::from_millis(takes)).await;
+                Ok(address)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(won, v4(1));
+    assert_eq!(started.elapsed(), Duration::from_millis(400));
+    assert_eq!(
+        tries.load(Ordering::SeqCst),
+        2,
+        "nothing more once one connected"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn dials_refused_at_once_go_out_back_to_back_and_the_last_error_is_kept() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let error = race(
+        [v4(1), v4(2), v4(3)],
+        Duration::from_millis(250),
+        move |address| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Err::<(), _>(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    format!("refused {address}"),
+                ))
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    assert_eq!(error.to_string(), format!("refused {}", v4(3)));
+    assert_eq!(tries.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "no wait between dials that fail outright"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_fails_while_another_waits_starts_the_next_at_once() {
+    let started = tokio::time::Instant::now();
+    let won = race(
+        [v4(1), v4(2), v4(3)],
+        Duration::from_millis(250),
+        |address| async move {
+            if address == v4(1) {
+                std::future::pending::<()>().await;
+            }
+            if address == v4(2) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            Ok(address)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(won, v4(3));
+    // The second began at 250 ms and was refused at 300 ms: the third went then, not at 500 ms.
+    assert_eq!(started.elapsed(), Duration::from_millis(300));
+}
+
+/// A host name: looked up, unlike an address.
+const HOST: &str = "host.test";
+
+/// A resolver answering `addresses`.
+fn resolver(
+    addresses: Vec<SocketAddr>,
+) -> impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static {
+    move |_, _| Ok(addresses)
+}
+
+/// The production limit, the test's own (tests run side by side).
+fn lookups() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(HOST_LOOKUPS))
+}
+
+/// Review of PR #145: the production dial, from the resolver's answer. A
+/// first address that never answers gives way to the second after RFC 8305's
+/// 250 ms, and is closed when the second wins.
+#[tokio::test(start_paused = true)]
+async fn the_dial_tries_the_resolvers_second_address_while_the_first_hangs() {
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopped.clone();
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let started = starts.clone();
+    let won = dial_tcp(
+        HOST,
+        22,
+        &lookups(),
+        resolver(vec![v6(1), v4(1)]),
+        move |address| {
+            started
+                .lock()
+                .unwrap()
+                .push((address, tokio::time::Instant::now()));
+            let blackholed = (address == v6(1)).then(|| Dropped(flag.clone()));
+            async move {
+                if let Some(_held) = blackholed {
+                    // Its SYNs vanish until the kernel gives up.
+                    tokio::time::sleep(CONNECT_TIMEOUT).await;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Ok(address)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(won, v4(1));
+    let starts = starts.lock().unwrap().clone();
+    assert_eq!(
+        starts
+            .iter()
+            .map(|(address, _)| *address)
+            .collect::<Vec<_>>(),
+        [v6(1), v4(1)]
+    );
+    assert_eq!(starts[1].1 - starts[0].1, Duration::from_millis(250));
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the hung dial was left running"
+    );
+}
+
+/// Review of PR #145: a connect cancelled while its dial holds a socket has
+/// closed that socket by the time the error returns, not when the runtime
+/// next gets round to it.
+#[tokio::test]
+async fn a_cancelled_dial_has_closed_its_socket_by_the_time_it_returns() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let lookups = lookups();
+    let dial = dial_tcp(HOST, 22, &lookups, resolver(vec![address]), |address| {
+        let cancel = cancel.clone();
+        async move {
+            let socket = tokio::net::TcpStream::connect(address).await?;
+            // Connected, but not through yet: the connect is cancelled meanwhile.
+            cancel.cancel();
+            std::future::pending::<()>().await;
+            Ok(socket)
+        }
+    });
+    let result = bounded(&token, CONNECT_TIMEOUT, dial).await;
+    assert!(matches!(result, Err(Error::Cancelled)));
+    let (mut accepted, _) = listener.accept().unwrap();
+    accepted.set_nonblocking(true).unwrap();
+    let mut byte = [0; 1];
+    assert_eq!(
+        accepted.read(&mut byte).unwrap(),
+        0,
+        "the dial's socket is still open"
+    );
+}
+
+/// A lookup that hangs until released, as `getaddrinfo` can on a network
+/// that went away.
+struct HungLookup {
+    release: std::sync::mpsc::Sender<()>,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+fn hung_lookup(
+    began: impl FnOnce() + Send + 'static,
+) -> (
+    impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    HungLookup,
+) {
+    let (release, released) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel();
+    let resolve = move |_: &str, _: u16| {
+        began();
+        let _ = released.recv();
+        let _ = end.send(());
+        Err(io::ErrorKind::TimedOut.into())
+    };
+    (resolve, HungLookup { release, ended })
+}
+
+/// Review of PR #145: a lookup that hangs ends the connect at its deadline.
+#[tokio::test(start_paused = true)]
+async fn a_hung_lookup_ends_the_connect_at_its_deadline() {
+    let (resolve, lookup) = hung_lookup(|| {});
+    let started = tokio::time::Instant::now();
+    let result = bounded(&CancellationToken::new(), CONNECT_TIMEOUT, async {
+        dial_tcp(
+            HOST,
+            22,
+            &lookups(),
+            resolve,
+            tokio::net::TcpStream::connect,
+        )
+        .await
+    })
+    .await;
+    assert!(matches!(result, Err(Error::Timeout)));
+    assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
+    lookup.release.send(()).unwrap();
+}
+
+/// Review of PR #145: the connect's own runtime, dropped once the connect
+/// ended, does not wait for a lookup still hung (a reconnect slot would be
+/// held for as long).
+#[test]
+fn a_runtime_dropped_while_a_lookup_hangs_does_not_wait_for_it() {
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    // Cancelled once the lookup is under way.
+    let (resolve, lookup) = hung_lookup(move || cancel.cancel());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let result = runtime.block_on(bounded(&token, CONNECT_TIMEOUT, async {
+        dial_tcp(
+            HOST,
+            22,
+            &lookups(),
+            resolve,
+            tokio::net::TcpStream::connect,
+        )
+        .await
+    }));
+    assert!(matches!(result, Err(Error::Cancelled)));
+    let (dropped, dropping) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        let _ = dropped.send(());
+    });
+    let waited = dropping.recv_timeout(Duration::from_secs(10));
+    let hung = lookup.ended.try_recv().is_err();
+    lookup.release.send(()).unwrap();
+    assert!(waited.is_ok(), "the runtime waited for the lookup");
+    assert!(hung);
+    lookup.ended.recv().unwrap();
+}
+
+/// Review of PR #145: an address is dialed as it is, with no lookup (here
+/// none is allowed, and the resolver would fail the dial).
+#[tokio::test]
+async fn an_address_is_dialed_without_a_lookup() {
+    let none = Arc::new(Semaphore::new(0));
+    for (host, address) in [("192.0.2.1", v4(1)), ("2001:db8::1", v6(1))] {
+        let won = dial_tcp(
+            host,
+            22,
+            &none,
+            |_, _| Err(io::ErrorKind::NotFound.into()),
+            |address| async move { Ok(address) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(won, address);
+    }
+}
+
+/// Holds whoever waits on it until it is opened.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+impl Gate {
+    fn wait(&self) {
+        let (open, opened) = &*self.0;
+        let mut is_open = open.lock().unwrap();
+        while !*is_open {
+            is_open = opened.wait(is_open).unwrap();
+        }
+    }
+    fn open(&self) {
+        let (open, opened) = &*self.0;
+        *open.lock().unwrap() = true;
+        opened.notify_all();
+    }
+}
+
+/// Waits, a few seconds at most, for `done`; while it waits, other threads go on.
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let waited = std::time::Instant::now();
+    while !done() {
+        assert!(waited.elapsed() < Duration::from_secs(5), "never: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A dial on `lookups` whose resolver waits for `gate`, counted in `running`.
+fn gated_dial(
+    lookups: &Arc<Semaphore>,
+    gate: &Gate,
+    running: &Arc<AtomicUsize>,
+) -> impl Future<Output = Result<SocketAddr>> + Send + 'static {
+    let (lookups, gate, running) = (lookups.clone(), gate.clone(), running.clone());
+    let resolve = move |_: &str, _: u16| {
+        running.fetch_add(1, Ordering::SeqCst);
+        gate.wait();
+        running.fetch_sub(1, Ordering::SeqCst);
+        Ok(vec![v4(1)])
+    };
+    async move {
+        dial_tcp(
+            HOST,
+            22,
+            &lookups,
+            resolve,
+            |address| async move { Ok(address) },
+        )
+        .await
+    }
+}
+
+/// Review of PR #145: dials given up on (at their deadline) while their
+/// lookups hang hold at most the process's lookup slots, for as long as
+/// `getaddrinfo` has not returned. Each dial beyond waits a while for a slot,
+/// then says so, typed, until a lookup returns.
+#[tokio::test(start_paused = true)]
+async fn hung_lookups_are_capped_and_a_dial_beyond_says_so_until_one_returns() {
+    let lookups = lookups();
+    let gate = Gate::default();
+    let running = Arc::new(AtomicUsize::new(0));
+    let mut outcomes = Vec::new();
+    for _ in 0..24 {
+        let dial = gated_dial(&lookups, &gate, &running);
+        outcomes.push(bounded(&CancellationToken::new(), CONNECT_TIMEOUT, dial).await);
+    }
+    let count = |error: fn(&Error) -> bool| {
+        outcomes
+            .iter()
+            .filter(|outcome| outcome.as_ref().is_err_and(error))
+            .count()
+    };
+    let timed_out = count(|error| matches!(error, Error::Timeout));
+    let busy = count(|error| matches!(error, Error::LookupsBusy));
+    assert_eq!((timed_out, busy), (HOST_LOOKUPS, 24 - HOST_LOOKUPS));
+    eventually("each slot's lookup running", || {
+        running.load(Ordering::SeqCst) == HOST_LOOKUPS
+    });
+    // Still hung: a new dial is turned away too.
+    assert!(matches!(
+        gated_dial(&lookups, &gate, &running).await,
+        Err(Error::LookupsBusy)
+    ));
+    assert_eq!(
+        running.load(Ordering::SeqCst),
+        HOST_LOOKUPS,
+        "beyond the cap"
+    );
+    gate.open();
+    eventually("the lookups returned", || {
+        lookups.available_permits() == HOST_LOOKUPS
+    });
+    assert_eq!(gated_dial(&lookups, &gate, &running).await.unwrap(), v4(1));
+}
+
+/// Dials beyond the cap while the lookups answer wait for a slot rather than
+/// fail: several machines dialed at once all get through.
+#[tokio::test]
+async fn dials_beyond_the_cap_wait_for_lookups_that_answer() {
+    let lookups = lookups();
+    let gate = Gate::default();
+    let running = Arc::new(AtomicUsize::new(0));
+    let dials: Vec<_> = (0..HOST_LOOKUPS + 3)
+        .map(|_| tokio::spawn(gated_dial(&lookups, &gate, &running)))
+        .collect();
+    // Once the first lookups hold every slot, they answer.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while running.load(Ordering::SeqCst) < HOST_LOOKUPS {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("no lookup began");
+    gate.open();
+    for dial in dials {
+        assert_eq!(dial.await.unwrap().unwrap(), v4(1));
+    }
+}
+
+/// The dial budget reaches a third dial: here the first address, dialed
+/// again, answers when neither first dial did (a lost SYN).
+#[tokio::test(start_paused = true)]
+async fn the_third_dial_goes_back_to_the_first_address() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let won = dial_tcp(
+        HOST,
+        22,
+        &lookups(),
+        resolver(vec![v6(1), v4(1)]),
+        move |address| {
+            let attempt = counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt < 2 {
+                    tokio::time::sleep(CONNECT_TIMEOUT).await;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Ok(address)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(won, v6(1));
+    assert_eq!(started.elapsed(), Duration::from_millis(500));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hint_before_following_began_is_told_at_once_and_each_later_one_once() {
+    let hints = NetworkHints::default();
+    let subscribed = hints.subscribe();
+    // A change during the dial, before its endpoint follows: not lost.
+    hints.changed();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(follow(subscribed, stop.clone(), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async {}
+    }));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        1,
+        "told again with no new hint"
+    );
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn hints_while_the_endpoint_is_being_told_are_kept_for_one_more() {
+    let hints = NetworkHints::default();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(follow(hints.subscribe(), stop.clone(), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        // The endpoint takes a while over each.
+        tokio::time::sleep(Duration::from_millis(100))
+    }));
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    // Two more while it takes the first: one more telling covers both.
+    hints.changed();
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Review of PR #145: stopping a follower ends a telling under way, so the
+/// endpoint it holds is let go at once.
+#[tokio::test(start_paused = true)]
+async fn stopping_a_follower_ends_a_telling_under_way() {
+    let hints = NetworkHints::default();
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = let_go.clone();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(follow(hints.subscribe(), stop.clone(), move || {
+        let _ = told.send(());
+        let held = Dropped(flag.clone());
+        async move {
+            let _held = held;
+            // The endpoint's actor never takes the notice.
+            std::future::pending::<()>().await;
+        }
+    }));
+    hints.changed();
+    heard.recv().await.unwrap();
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        let_go.load(Ordering::SeqCst),
+        "the telling was left running"
+    );
 }

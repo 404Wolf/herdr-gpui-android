@@ -130,6 +130,8 @@ public final class RemoteHostsActivity extends Activity {
         super.onResume();
         if (content == null) return;
         visible = true;
+        // An inspection or connect from here dials Iroh too: it follows the phone's network.
+        NetworkWatch.resume(this);
         // The theme is chosen in the terminal; coming back must not show the old one.
         int palette = currentPalette();
         if (palette != appliedPalette) shell(palette);

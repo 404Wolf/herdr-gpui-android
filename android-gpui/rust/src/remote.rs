@@ -253,6 +253,7 @@ pub fn inspect(raw: &str) -> Result<String> {
     let key = runtime.block_on(herdr_remote_transport::inspect_host_key(
         &config,
         CancellationToken::new(),
+        network_hints(),
     ))?;
     Ok(serde_json::to_string(&json!({"fingerprint": key}))?)
 }
@@ -1654,16 +1655,31 @@ fn run(
         .worker_threads(1)
         .enable_all()
         .build()?;
-    let ssh = runtime.block_on(herdr_remote_transport::connect(
+    let ssh = runtime.block_on(herdr_remote_transport::connect_following(
         &config,
         credentials,
         owner.cancel.clone(),
+        network_hints(),
     ))?;
     let bridge = runtime.block_on(ssh.into_bridge("herdr-core connect"))?;
     let (socket, guard) = bridge.into_parts();
     let result = crate::core_session::run(owner, socket, cols, rows, active, commands);
     runtime.block_on(guard.shutdown());
     result
+}
+
+/// The phone's network changes, as Java hears of them, for every Iroh
+/// connection the phone makes (sessions and raw shells) to look for a new path.
+pub(crate) fn network_hints() -> &'static herdr_remote_transport::NetworkHints {
+    static HINTS: OnceLock<herdr_remote_transport::NetworkHints> = OnceLock::new();
+    HINTS.get_or_init(Default::default)
+}
+
+/// The phone's network changed: every Iroh connection is told, a dial in
+/// progress included (`network_hints`). Over TCP a new path needs a new
+/// connection, which the phone's link machine dials.
+pub fn network_changed() {
+    network_hints().changed();
 }
 
 /// The phone wants proof number `probe` that session `id`'s link is alive: a

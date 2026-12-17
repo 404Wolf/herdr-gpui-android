@@ -239,6 +239,8 @@ public final class HomeActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // Before the list sessions dial: their Iroh endpoints follow the phone's network.
+        NetworkWatch.resume(this);
         stopped = false;
         resumed = true;
         opening = false;

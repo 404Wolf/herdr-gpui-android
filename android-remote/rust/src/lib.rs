@@ -12,20 +12,30 @@ use russh::{
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
 use std::{
+    collections::VecDeque,
     future::Future,
     io,
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::Semaphore;
 pub use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub type Result<T> = std::result::Result<T, Error>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How far apart the TCP dials of one connection start (RFC 8305's
+/// connection attempt delay): a SYN lost while a tunnel or a new network
+/// converges is retransmitted only after a second, and an address that drops
+/// SYNs silently would hold its dial until the connect times out.
+const TCP_DIAL_SPACING: Duration = Duration::from_millis(250);
+/// The most TCP dials one connection makes (see [`dial_order`]).
+const TCP_DIALS: usize = 3;
 // rustonbsd/iroh-ssh 0.2.12 forwards one bidirectional stream directly to SSH.
 // There is no application header or capability exchange before the SSH banner.
 const IROH_SSH_ALPN: &[u8] = b"/iroh/ssh";
@@ -36,6 +46,8 @@ pub enum Error {
     Cancelled,
     #[error("operation timed out")]
     Timeout,
+    #[error("too many host name lookups are still under way; try again shortly")]
+    LookupsBusy,
     #[error("this transport is not supported yet")]
     UnsupportedTransport,
     #[error("a SHA256 host-key fingerprint is required before authentication")]
@@ -316,22 +328,37 @@ async fn dial_target(config: &Config) -> Result<DialTarget> {
         }
     }
 }
-async fn handshake(
+async fn handshake<Tell>(
     target: impl Future<Output = Result<DialTarget>>,
     token: &CancellationToken,
     expected: Option<String>,
     observed: Arc<Mutex<Option<String>>>,
-) -> Result<(client::Handle<HostKeyHandler>, ConnectionGuard)> {
+    following: Following<impl FnMut(Endpoint) -> Tell + Send + 'static>,
+) -> Result<(client::Handle<HostKeyHandler>, ConnectionGuard)>
+where
+    Tell: Future<Output = ()> + Send + 'static,
+{
     let owned = token.child_token();
     let mut guard = ConnectionGuard(owned.clone(), None);
     let result = bounded(token, CONNECT_TIMEOUT, async {
         let handle = match target.await? {
             DialTarget::Tcp { host, port } => {
-                let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+                let stream = dial_tcp(
+                    &host,
+                    port,
+                    host_lookups(),
+                    resolve_host,
+                    tokio::net::TcpStream::connect,
+                )
+                .await?;
                 stream.set_nodelay(true)?;
                 ssh_handshake(stream, owned, expected, observed).await?
             }
             DialTarget::Iroh { endpoint, address } => {
+                // From before the QUIC handshake, so a change during it can unstick it.
+                let Following { hints, mut tell } = following;
+                let told = endpoint.clone();
+                tokio::spawn(follow(hints, owned.clone(), move || tell(told.clone())));
                 // Fully complete the QUIC handshake; never use replayable 0-RTT.
                 let connection = endpoint.connect(address, IROH_SSH_ALPN).await?;
                 let lifetime = owned.clone();
@@ -386,16 +413,22 @@ async fn ssh_handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
 /// Observes and rejects the server key, without attempting any authentication.
 /// The caller must obtain independent approval before persisting the returned key.
-pub async fn inspect_host_key(config: &Config, token: CancellationToken) -> Result<String> {
-    inspect_with_target(dial_target(config), token).await
+/// An Iroh endpoint is told of every hint in `hints` from now until it closes.
+pub async fn inspect_host_key(
+    config: &Config,
+    token: CancellationToken,
+    hints: &NetworkHints,
+) -> Result<String> {
+    inspect_with_target(dial_target(config), token, hints.following()).await
 }
 
-async fn inspect_with_target(
+async fn inspect_with_target<Tell: Future<Output = ()> + Send + 'static>(
     target: impl Future<Output = Result<DialTarget>>,
     token: CancellationToken,
+    following: Following<impl FnMut(Endpoint) -> Tell + Send + 'static>,
 ) -> Result<String> {
     let observed = Arc::new(Mutex::new(None));
-    let result = handshake(target, &token, None, observed.clone()).await;
+    let result = handshake(target, &token, None, observed.clone(), following).await;
     if token.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -419,14 +452,27 @@ pub async fn connect(
     credentials: Credentials,
     token: CancellationToken,
 ) -> Result<Session> {
-    connect_with_target(config, credentials, token, dial_target(config)).await
+    connect_following(config, credentials, token, &NetworkHints::default()).await
 }
 
-async fn connect_with_target(
+/// As [`connect`], with an Iroh endpoint told of every hint in `hints` from
+/// now until the session ends, its own dial included.
+pub async fn connect_following(
+    config: &Config,
+    credentials: Credentials,
+    token: CancellationToken,
+    hints: &NetworkHints,
+) -> Result<Session> {
+    let following = hints.following();
+    connect_with_target(config, credentials, token, dial_target(config), following).await
+}
+
+async fn connect_with_target<Tell: Future<Output = ()> + Send + 'static>(
     config: &Config,
     credentials: Credentials,
     token: CancellationToken,
     target: impl Future<Output = Result<DialTarget>>,
+    following: Following<impl FnMut(Endpoint) -> Tell + Send + 'static>,
 ) -> Result<Session> {
     let expected = config
         .expected_fingerprint
@@ -437,7 +483,14 @@ async fn connect_with_target(
         return Err(Error::InvalidConfig("username is required"));
     }
     let observed = Arc::new(Mutex::new(None));
-    let result = handshake(target, &token, Some(expected.to_owned()), observed.clone()).await;
+    let result = handshake(
+        target,
+        &token,
+        Some(expected.to_owned()),
+        observed.clone(),
+        following,
+    )
+    .await;
     let (mut handle, mut guard) = match result {
         Ok(connection) => connection,
         Err(error) => {
@@ -787,6 +840,242 @@ impl Drop for BridgeGuard {
         self.token.cancel();
         self.task.abort();
     }
+}
+
+/// Hints that the device's network changed, from whoever hears of it (on
+/// Android only Java does: netwatch's monitor sees nothing there), for every
+/// Iroh endpoint to look for a new path. Clones share one source. Hints sent
+/// while an endpoint is still taking the last collapse into one more.
+#[derive(Clone)]
+pub struct NetworkHints(Arc<tokio::sync::watch::Sender<u64>>);
+impl Default for NetworkHints {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::channel(0).0))
+    }
+}
+impl NetworkHints {
+    /// The network changed: every endpoint following these hints is told.
+    pub fn changed(&self) {
+        self.0.send_modify(|count| *count = count.wrapping_add(1));
+    }
+    /// Hints from now on.
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+    /// Hints from now on, each one told to the endpoint.
+    fn following(&self) -> Following<fn(Endpoint) -> NetworkChange> {
+        Following {
+            hints: self.subscribe(),
+            tell: network_change,
+        }
+    }
+}
+
+/// A connection's network hints, and what its Iroh endpoint is told on each.
+struct Following<F> {
+    hints: tokio::sync::watch::Receiver<u64>,
+    tell: F,
+}
+
+type NetworkChange = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// The endpoint checks its network again: a path that went away is left, a new one taken.
+fn network_change(endpoint: Endpoint) -> NetworkChange {
+    Box::pin(async move { endpoint.network_change().await })
+}
+
+/// Runs `tell` once for each hint since `hints` was subscribed, one at a
+/// time, until `stop`, which also ends a `tell` under way: a hint that came
+/// before this began is told at once, and hints during a `tell` are told once
+/// after it.
+async fn follow<F, Fut>(
+    mut hints: tokio::sync::watch::Receiver<u64>,
+    stop: CancellationToken,
+    mut tell: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            changed = hints.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            () = tell() => {}
+        }
+    }
+}
+
+/// Host name lookups under way at most, across the process. A lookup keeps
+/// its thread until `getaddrinfo` returns, whatever became of its dial, so
+/// dials given up on and retried must not pile threads up behind a resolver
+/// that hangs.
+const HOST_LOOKUPS: usize = 2;
+/// How long a dial waits for a lookup slot: lookups that answer free theirs
+/// in moments; slots still taken by then are held by lookups that hang.
+const LOOKUP_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+fn host_lookups() -> &'static Arc<Semaphore> {
+    static LOOKUPS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    LOOKUPS.get_or_init(|| Arc::new(Semaphore::new(HOST_LOOKUPS)))
+}
+
+/// The system resolver. Blocks.
+fn resolve_host(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    (host, port).to_socket_addrs().map(Iterator::collect)
+}
+
+/// One TCP dial: `host` resolved once by `resolve`, on a thread of its own and
+/// within `lookups` (an address is not looked up at all), then `connect` raced
+/// across its addresses (see [`dial_order`] and [`race`]). With every lookup
+/// slot still taken after [`LOOKUP_SLOT_WAIT`], [`Error::LookupsBusy`]: the
+/// caller retries later.
+async fn dial_tcp<R, T, F, Fut>(
+    host: &str,
+    port: u16,
+    lookups: &Arc<Semaphore>,
+    resolve: R,
+    connect: F,
+) -> Result<T>
+where
+    R: FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let addresses = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => {
+            let slot = tokio::time::timeout(LOOKUP_SLOT_WAIT, Arc::clone(lookups).acquire_owned())
+                .await
+                .map_err(|_| Error::LookupsBusy)?
+                .map_err(|_| Error::LookupsBusy)?;
+            let host = host.to_owned();
+            detached(move || {
+                let addresses = resolve(&host, port);
+                // Held until the lookup returned, not until the dial ended.
+                drop(slot);
+                addresses
+            })
+            .await?
+        }
+    };
+    Ok(race(dial_order(&addresses, TCP_DIALS), TCP_DIAL_SPACING, connect).await?)
+}
+
+/// Runs blocking `work` on a thread of its own, which nothing waits for once
+/// this is dropped. For a lookup: `getaddrinfo` cannot be cancelled, and the
+/// runtime's blocking pool is joined when the runtime is dropped, so a lookup
+/// there would hold a connect past its deadline, and its caller with it.
+async fn detached<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (done, result) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("herdr-resolve".into())
+        .spawn(move || {
+            // The dial may have ended meanwhile: then nobody wants the answer.
+            let _ = done.send(work());
+        })?;
+    result
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::Interrupted.into()))
+}
+
+/// The addresses `count` dials go to, in order: the resolver's first, then
+/// the first of the other family, alternating while both last (RFC 8305), then
+/// the rest; round again from the start while dials remain, so a single
+/// address is dialed again (its first SYN may have been lost).
+fn dial_order(addresses: &[SocketAddr], count: usize) -> Vec<SocketAddr> {
+    let Some(first) = addresses.first() else {
+        return Vec::new();
+    };
+    let (mut same, mut other): (VecDeque<SocketAddr>, VecDeque<SocketAddr>) = addresses
+        .iter()
+        .copied()
+        .partition(|address| address.is_ipv6() == first.is_ipv6());
+    let mut interleaved = Vec::with_capacity(addresses.len());
+    while let Some(address) = same.pop_front() {
+        interleaved.push(address);
+        if let Some(address) = other.pop_front() {
+            interleaved.push(address);
+        }
+    }
+    interleaved.extend(other);
+    interleaved.iter().copied().cycle().take(count).collect()
+}
+
+/// Starts `connect` on each of `targets` in turn, `spacing` apart, and returns
+/// the first to succeed. A failure starts the next at once; when all have
+/// failed, the last error. The dials are polled here rather than spawned, so
+/// the others are dropped (their sockets closed) before this returns, and all
+/// of them when this is dropped (a cancelled or timed-out connect).
+async fn race<A, T, F, Fut>(
+    targets: impl IntoIterator<Item = A>,
+    spacing: Duration,
+    mut connect: F,
+) -> io::Result<T>
+where
+    F: FnMut(A) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let mut targets = targets.into_iter().peekable();
+    let mut running: Vec<Pin<Box<Fut>>> = Vec::new();
+    let mut last = None;
+    let mut next_at = tokio::time::Instant::now();
+    loop {
+        let more = targets.peek().is_some();
+        if running.is_empty() && !more {
+            return Err(last.unwrap_or_else(|| io::ErrorKind::AddrNotAvailable.into()));
+        }
+        let due = more && (running.is_empty() || tokio::time::Instant::now() >= next_at);
+        if due {
+            if let Some(target) = targets.next() {
+                running.push(Box::pin(connect(target)));
+                next_at = tokio::time::Instant::now() + spacing;
+            }
+            continue;
+        }
+        tokio::select! {
+            biased;
+            settled = first_settled(&mut running) => match settled {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    last = Some(error);
+                    next_at = tokio::time::Instant::now();
+                }
+            },
+            () = tokio::time::sleep_until(next_at), if more => {}
+        }
+    }
+}
+
+/// The first of `running` to finish, taken out of it.
+fn first_settled<Fut: Future>(
+    running: &mut Vec<Pin<Box<Fut>>>,
+) -> impl Future<Output = Fut::Output> + '_ {
+    std::future::poll_fn(move |context| {
+        let settled = running.iter_mut().enumerate().find_map(|(index, dial)| {
+            match dial.as_mut().poll(context) {
+                Poll::Ready(output) => Some((index, output)),
+                Poll::Pending => None,
+            }
+        });
+        match settled {
+            Some((index, output)) => {
+                running.swap_remove(index);
+                Poll::Ready(output)
+            }
+            None => Poll::Pending,
+        }
+    })
 }
 
 #[cfg(test)]
