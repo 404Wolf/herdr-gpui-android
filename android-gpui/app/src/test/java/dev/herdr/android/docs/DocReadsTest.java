@@ -5,6 +5,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.FakeClock;
+import dev.herdr.android.testing.SourceText;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
@@ -93,5 +94,21 @@ public final class DocReadsTest {
     @Test public void withNothingKeptThereIsNothingToOpenOffline() {
         assertNull(DocReads.kept(B, files(), "/w/never-read.md", clock));
         assertNull(DocReads.kept(B, null, "/w/never-read.md", clock));
+    }
+
+    // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
+    @Test public void theActivityReadsAndKeepsByTheDocsOwnMachine() {
+        // The tests above are handed the right reader and machine; this is where the activity
+        // picks them: the doc's machine's mirror session, never the one on screen, and its
+        // binding by that profile's revision.
+        String open = SourceText.section(SourceText.terminal(), "HostSample mirror = hostSamples.get(hostId);",
+                "@Override public void openLink(");
+        assertTrue(open.contains("String terminal = mirror == null ? \"\" : DocReads.terminal(mirror.panes);"));
+        assertTrue(open.contains("SavedRemoteHost source = savedHost(hostId);"));
+        assertTrue(open.contains("bindings.machine(source.id, source.connectionRevision);"));
+        assertTrue(open.contains("DocReads.kept(docMachine, refFiles, path, System::currentTimeMillis);"));
+        assertTrue(open.contains("final long handle = mirror.handle;"));
+        assertTrue(open.contains("DocReads.live((t, p) -> readThrough(handle, t, p), docMachine,"));
+        assertEquals("one read, through the mirror's handle", 1, open.split("readThrough\\(", -1).length - 1);
     }
 }

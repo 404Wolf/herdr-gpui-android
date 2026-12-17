@@ -152,7 +152,10 @@ behaviour test that should replace each. The migrated ones read source through
 `testing/SourceText` and carry a comment pointing to their entry, so
 `grep -rn 'SourceText\.' app/src/test` finds them. Pins not yet migrated still use
 `TerminalSource` or their own readers; the ledger's last section lists those files.
-Remove a pin together with its ledger entry once its replacement lands.
+When a pin's replacement lands, delete the pin and move its ledger entry to *Retired*, one
+line per old test name, saying what replaced it. The replacement must fail on the same mutation
+the pin caught; where the behaviour test starts below the call site, keep a narrow pin on just
+that call site, marked *wiring, needs a device test*, and name it in the retirement line.
 
 Rules that hold for every line of the app, such as the minimum API level or "no toasts", are
 lint, not tests of a feature. They live in `SourceRulesTest`.

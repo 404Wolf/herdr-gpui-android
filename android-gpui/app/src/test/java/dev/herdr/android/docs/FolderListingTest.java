@@ -47,4 +47,22 @@ public final class FolderListingTest {
         assertTrue(gta.contains("if (filePager != null && filePager.back()) return;"));
         assertTrue(gta.contains("if (filePager == null || !filePager.back()) leaveByBack();"));
     }
+
+    // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
+    @Test public void thePagerKeepsTheFolderAnEntryOpensFromAndAFreshOpenForgetsTheWalk() {
+        // FileTrailTest has the walk; this is the pager's use of it.
+        String pager = SourceText.of("FilePager");
+        String tap = SourceText.section(pager, "list.setOnItemClickListener(", "});");
+        assertTrue(tap.contains("trail.enter(new Step(openTerminal, openThrough, doc, list.getFirstVisiblePosition()));\n"
+                + "            read(openTerminal, child, 0, openThrough);"));
+        assertTrue("a fresh open forgets the walk before it reads",
+                SourceText.section(pager, "void open(String terminal, String path, int line, BiFunction", "private static final class Step")
+                        .contains("trail.clear();\n        read(terminal, path, line, through);"));
+        String back = SourceText.code(SourceText.body(pager, "back"));
+        assertTrue(back.contains("Step step = trail.back();\n        if (step == null) return hide();"));
+        for (String restored : new String[] {"openTerminal = step.terminal;", "openThrough = step.through;",
+                "setDocument(step.document);", "list.setSelection(step.scroll);"}) {
+            assertTrue(restored, back.contains(restored));
+        }
+    }
 }

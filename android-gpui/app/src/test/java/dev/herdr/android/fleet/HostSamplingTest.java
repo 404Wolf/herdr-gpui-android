@@ -55,4 +55,18 @@ public final class HostSamplingTest {
     @Test public void theRailsSignatureSkipsMachinesItDoesNotShow() {
         assertTrue(SourceText.of("RailController").contains("if (!a.railShows(host.id)) continue;"));
     }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void thePollUsesTheCadenceAndOnlyAShownListRebuildsTheRail() {
+        // The tests above have the cadence and the reply; this is the poll's use of them.
+        String poll = SourceText.section(SourceText.terminal(), "boolean shown = railShows(hostId);",
+                "} catch (Exception | LinkageError failure) {\n            closeSample(sample);");
+        assertTrue(poll.contains("if (now < sample.nextPollAt) return;\n        sample.nextPollAt = HostSampling.nextPoll(now, shown);"));
+        String listed = SourceText.section(poll, "case LISTED:", "return;");
+        assertTrue(listed.contains("if (reply.rebuildsRail(shown)) {\n"
+                + "                        sidebarSignature = \"\";\n"
+                + "                        if (!destroyed) runOnUiThread(() -> rail.refreshSidebar(false));\n"
+                + "                    }"));
+        assertEquals("the rail is invalidated in that guard only", 1, listed.split("sidebarSignature = ", -1).length - 1);
+    }
 }
