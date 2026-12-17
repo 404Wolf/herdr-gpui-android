@@ -173,12 +173,15 @@ final class TranscriptKeeper {
         });
     }
 
-    /** {kind, session} of {@code address} in a poll's list (the terminal's own labels), or null. */
+    /**
+     * {kind, session} of {@code address} in a poll's list, or null: the kind of session file its
+     * agent writes, as the native view detects the agent ({@code history}), and its session label.
+     */
     static String[] agentOf(JSONArray list, String address) {
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject p = list.optJSONObject(i);
             if (p == null || !address.equals(p.optString("id", ""))) continue;
-            String kind = p.optString("kind", ""), session = p.optString("session", "");
+            String kind = p.optString("history", ""), session = p.optString("session", "");
             if (!("claude".equals(kind) || "codex".equals(kind)) || !plainSession(session)) return null;
             return new String[] {kind, session};
         }

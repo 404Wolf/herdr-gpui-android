@@ -27,6 +27,12 @@ final class DeaconFlow {
         /** A New project message is out, and why the last one failed. */
         boolean asking;
         String askError = "";
+        /**
+         * The last one was typed into the Deacon's prompt, or may have been, and may not be
+         * submitted: its row and New project open that prompt, where the person submits it;
+         * nothing sends it again until they have looked.
+         */
+        boolean askTyped;
 
         /** Busy: a start is out or not yet confirmed (no second launch). */
         boolean busy() {
@@ -142,6 +148,7 @@ final class DeaconFlow {
             if (s.asking) return false;
             s.asking = true;
             s.askError = "";
+            s.askTyped = false;
             return true;
         }
     }
@@ -151,6 +158,80 @@ final class DeaconFlow {
         synchronized (s) {
             s.asking = false;
             s.askError = failure == null ? "" : failure;
+        }
+    }
+
+    /** What a {@code pane.send} answer says happened to the message. */
+    enum Sent {
+        /** Typed and submitted (or queued in the Deacon's inbox). */
+        SENT,
+        /**
+         * Typed into its prompt, or may have been (no answer in time), and may not be submitted:
+         * sending it again could type it twice.
+         */
+        TYPED,
+        /** Refused by the core, nothing typed: trying again is safe. */
+        FAILED;
+
+        static Sent of(org.json.JSONObject reply) {
+            if (reply == null) return FAILED;
+            if (reply.optBoolean("queued", false)) return SENT;
+            return "unknown".equals(reply.optString("submitted", "")) ? TYPED : FAILED;
+        }
+
+        /**
+         * A send that threw. Only a failure that kept it from the core (refused, invalid, the queue
+         * full, this phone) is safe to try again. Anything after it may have reached the core (no
+         * answer in time, the session busy or gone, an unreadable answer) may still be typed there:
+         * the core waits out a person's draft for minutes.
+         */
+        static Sent of(Throwable failure) {
+            if (failure instanceof LinkageError) return FAILED;
+            switch (RemoteError.kindOf(failure)) {
+                case RemoteError.REFUSED:
+                case RemoteError.INVALID:
+                case RemoteError.CAPACITY:
+                case RemoteError.LOCAL:
+                    return FAILED;
+                default:
+                    return TYPED;
+            }
+        }
+    }
+
+    /** What asking the Deacon (New project, a manager) does now. */
+    enum Ask {
+        /** Send the message. */
+        SEND,
+        /** One is out: the tap does nothing. */
+        WAIT,
+        /** The last one may wait unsubmitted in its prompt: open it there instead of sending again. */
+        OPEN_PROMPT
+    }
+
+    Ask next(String hostId) {
+        State s = of(hostId);
+        synchronized (s) {
+            if (s.asking) return Ask.WAIT;
+            return s.askTyped ? Ask.OPEN_PROMPT : Ask.SEND;
+        }
+    }
+
+    /** The person opened the Deacon on that prompt: submitting it is theirs now; the warning ends. */
+    void opened(String hostId) {
+        State s = of(hostId);
+        synchronized (s) {
+            s.askTyped = false;
+        }
+    }
+
+    /** The message went into the Deacon's prompt, or may have, and may wait there unsent. */
+    void typed(String hostId) {
+        State s = of(hostId);
+        synchronized (s) {
+            s.asking = false;
+            s.askError = "";
+            s.askTyped = true;
         }
     }
 
@@ -170,6 +251,11 @@ final class DeaconFlow {
 
     static String couldNotStart(String why) {
         return "Could not start the Deacon: " + why + ". Tap to try again.";
+    }
+
+    /** Whether it was typed, and whether submitted, are both unknown here: the words say so. */
+    static String maybeUnsubmitted() {
+        return "The message may be waiting unsubmitted in the Deacon's prompt. Tap to open it.";
     }
 
     static String couldNotAsk(String why) {
