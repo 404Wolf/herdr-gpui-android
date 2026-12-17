@@ -5134,7 +5134,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             };
 
     /** A poll's live terminals: address to {@code created_ms} (null when the list has none). */
+    /** A list's terminals and their creation times; null for no list, never an empty inventory. */
     private static java.util.Map<String, Long> terminals(JSONArray panes) {
+        if (panes == null) return null;
         java.util.Map<String, Long> out = new java.util.HashMap<>();
         for (int i = 0; panes != null && i < panes.length(); i++) {
             JSONObject pane = panes.optJSONObject(i);
@@ -6902,8 +6904,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     current.workspaces = state.optJSONArray("workspaces");
                     current.tabs = state.optJSONArray("tabs");
                     current.panes = state.optJSONArray("panes");
-                    // A ready poll's list is this connection's own, not one inherited on resume.
-                    if (selected) current.ownList = true;
+                    // A ready poll's list is this connection's own, not one inherited on resume; a
+                    // reply without one leaves nothing that may stand for the machine's inventory.
+                    if (selected) current.ownList = current.panes != null;
                     current.projectsOrder = state.optJSONObject("projects_order");
                     current.title = state.optString("title", current.hostName);
                     if (current.hostId != null && current.panes != null && current.workspaces != null) {
@@ -6948,7 +6951,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     current.featuresKnown = true;
                     current.transcripts = features.optBoolean("read_bounded") && features.optBoolean("incarnation");
                 }
-                if (selected && chromeChanged && current.machine != null) {
+                if (selected && chromeChanged && current.machine != null && current.ownList) {
                     // A direct link's own list: held messages for a terminal not on it are gone.
                     outbox.observe(current.machine, current.session, terminals(current.panes));
                 }

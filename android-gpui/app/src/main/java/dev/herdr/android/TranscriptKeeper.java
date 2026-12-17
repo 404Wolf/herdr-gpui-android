@@ -100,7 +100,8 @@ final class TranscriptKeeper {
      * transcript offline, so it is saved as the machine's last list.
      */
     void listed(MachineKey machine, long token, JSONArray list) {
-        if (machine == null) return;
+        // No list is no inventory: it must never read as "no terminals" and delete every copy.
+        if (machine == null || list == null) return;
         Map<String, Transcripts.Seen> seen = new HashMap<>();
         synchronized (this) {
             listed.clear();
