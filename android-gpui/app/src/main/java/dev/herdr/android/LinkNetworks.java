@@ -115,8 +115,10 @@ final class LinkNetworks {
      */
     Set<Long> physicalNow() {
         Set<Long> now = new HashSet<>();
+        Network[] all = allNetworks();
+        if (all == null) return now;
         try {
-            for (Network network : allNetworks()) {
+            for (Network network : all) {
                 if (physical(connectivity.getNetworkCapabilities(network))) now.add(network.getNetworkHandle());
             }
         } catch (RuntimeException unavailable) {
@@ -127,36 +129,48 @@ final class LinkNetworks {
 
     /**
      * The phone's networks now, as both callbacks would report them: the physical ones, the
-     * default (0 for none) and the shape of each of them. Main thread.
+     * default (0 for none) and the shape of each of them. What Android could not say is left
+     * unknown rather than read as gone. Main thread.
      */
     NetworkHints.Snapshot now() {
-        Set<Long> physicalNets = new HashSet<>();
+        Long defaultNet = null;
+        Set<Long> physicalNets = null;
         Map<Long, LinkMachine.NetShape> shapes = new HashMap<>();
-        long defaultNet = 0;
+        if (connectivity == null) return new NetworkHints.Snapshot(null, null, shapes);
         try {
-            Network active = connectivity == null ? null : connectivity.getActiveNetwork();
-            if (active != null) defaultNet = active.getNetworkHandle();
-            for (Network network : allNetworks()) {
+            Network active = connectivity.getActiveNetwork();
+            defaultNet = active == null ? 0L : active.getNetworkHandle();
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("herdr-link", "default network unreadable: " + unavailable);
+        }
+        Network[] all = allNetworks();
+        if (all == null) return new NetworkHints.Snapshot(null, defaultNet, shapes);
+        try {
+            Set<Long> found = new HashSet<>();
+            for (Network network : all) {
                 long net = network.getNetworkHandle();
                 NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-                if (physical(caps)) physicalNets.add(net);
-                if (net != defaultNet && !physicalNets.contains(net)) continue;
+                if (physical(caps)) found.add(net);
+                boolean isDefault = defaultNet != null && net == defaultNet;
+                if (!isDefault && !found.contains(net)) continue;
                 LinkProperties properties = connectivity.getLinkProperties(network);
                 if (caps != null && properties != null) shapes.put(net, shape(caps, where(properties)));
             }
+            physicalNets = found;
         } catch (RuntimeException unavailable) {
             android.util.Log.w("herdr-link", "networks unreadable: " + unavailable);
         }
         return new NetworkHints.Snapshot(physicalNets, defaultNet, shapes);
     }
 
+    /** Every network Android has, or null when it could not say. */
     private Network[] allNetworks() {
-        if (connectivity == null) return new Network[0];
+        if (connectivity == null) return null;
         try {
             return connectivity.getAllNetworks();
         } catch (RuntimeException unavailable) {
             android.util.Log.w("herdr-link", "networks unreadable: " + unavailable);
-            return new Network[0];
+            return null;
         }
     }
 

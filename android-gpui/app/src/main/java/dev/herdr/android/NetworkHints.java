@@ -30,16 +30,20 @@ import java.util.function.Supplier;
  * ({@link NetworkWatch}), as the native hints it feeds are. Main thread.
  */
 final class NetworkHints {
-    /** The phone's networks at one moment. */
+    /**
+     * The phone's networks at one moment, as far as Android could say: what it could not read is
+     * unknown (null, or a shape left out), not gone.
+     */
     static final class Snapshot {
+        /** Null: unknown. */
         final Set<Long> physical;
-        /** 0 for none. */
-        final long defaultNet;
-        /** The shapes known, of the physical networks and the default. */
+        /** 0 for none; null: unknown. */
+        final Long defaultNet;
+        /** The shapes read, of the physical networks and the default. */
         final Map<Long, LinkMachine.NetShape> shapes;
 
-        Snapshot(Set<Long> physical, long defaultNet, Map<Long, LinkMachine.NetShape> shapes) {
-            this.physical = Collections.unmodifiableSet(new HashSet<>(physical));
+        Snapshot(Set<Long> physical, Long defaultNet, Map<Long, LinkMachine.NetShape> shapes) {
+            this.physical = physical == null ? null : Collections.unmodifiableSet(new HashSet<>(physical));
             this.defaultNet = defaultNet;
             this.shapes = Collections.unmodifiableMap(new HashMap<>(shapes));
         }
@@ -98,19 +102,28 @@ final class NetworkHints {
     }
 
     private boolean reconcile(Snapshot snapshot) {
-        boolean changed = !physical.equals(snapshot.physical) || defaultNet != snapshot.defaultNet;
+        // What could not be read stays as it was known: never a loss, never a new shape.
+        Set<Long> nowPhysical = new HashSet<>(snapshot.physical != null ? snapshot.physical : physical);
+        long nowDefault = snapshot.defaultNet != null ? snapshot.defaultNet : defaultNet;
+        boolean changed = !physical.equals(nowPhysical) || defaultNet != nowDefault;
         for (Map.Entry<Long, LinkMachine.NetShape> entry : snapshot.shapes.entrySet()) {
             LinkMachine.NetShape was = shapes.get(entry.getKey());
             if (was != null && !was.equals(entry.getValue())) changed = true;
         }
+        Map<Long, LinkMachine.NetShape> was = new HashMap<>(shapes);
         physical.clear();
-        physical.addAll(snapshot.physical);
-        defaultNet = snapshot.defaultNet;
+        physical.addAll(nowPhysical);
+        defaultNet = nowDefault;
         shapes.clear();
-        for (Map.Entry<Long, LinkMachine.NetShape> entry : snapshot.shapes.entrySet()) {
-            if (known(entry.getKey())) shapes.put(entry.getKey(), entry.getValue());
-        }
+        for (long net : physical) keepShape(net, snapshot, was);
+        if (defaultNet != 0) keepShape(defaultNet, snapshot, was);
         return changed;
+    }
+
+    /** {@code net}'s shape as read, or as it was known if it could not be. */
+    private void keepShape(long net, Snapshot snapshot, Map<Long, LinkMachine.NetShape> was) {
+        LinkMachine.NetShape shape = snapshot.shapes.containsKey(net) ? snapshot.shapes.get(net) : was.get(net);
+        if (shape != null) shapes.put(net, shape);
     }
 
     /** The default is no longer: its shape goes too, unless it is physical as well. */

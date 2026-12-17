@@ -32,8 +32,10 @@ public class NetworkHintsTest {
 
     /** The phone's networks as Android reads them now, and the hints told to Iroh. */
     private static final class Phone {
+        /** Null: Android could not say. */
         Set<Long> physical = LinkRig.none();
-        long defaultNet;
+        /** Null: Android could not say. */
+        Long defaultNet = 0L;
         final Map<Long, NetShape> shapes = new HashMap<>();
         int tells;
         final NetworkHints hints = new NetworkHints(
@@ -136,7 +138,7 @@ public class NetworkHintsTest {
     @Test
     public void aDefaultGoneWhileCallbacksWereHeldBackIsToldOnResumeAndSoIsItsReturn() {
         Phone phone = throughVpn();
-        phone.defaultNet = 0;
+        phone.defaultNet = 0L;
         phone.shapes.remove(VPN);
         assertTrue(phone.resumed());
         assertEquals(Arrays.asList(true, false),
@@ -161,7 +163,7 @@ public class NetworkHintsTest {
     @Test
     public void aCallbackRegisteredAtLastToldWhatItMissed() {
         Phone phone = throughVpn();
-        phone.defaultNet = 0;
+        phone.defaultNet = 0L;
         // The event carries only the physical networks; the phone's default is read as well.
         assertEquals(Arrays.asList(true, false),
                 phone.told(Event.networks(LinkRig.nets(WIFI)), Event.networks(LinkRig.nets(WIFI))));
@@ -209,6 +211,36 @@ public class NetworkHintsTest {
         assertEquals(Arrays.asList(false, false, true, false),
                 phone.told(Event.shape(DEFAULT, VPN, VPN_HOME), Event.shape(DEFAULT, VPN, VPN_NEW_ADDRESS),
                         Event.available(DEFAULT, VPN), Event.shape(DEFAULT, VPN, VPN_HOME)));
+    }
+
+    /**
+     * Review of PR #145: a shape Android could not read on resume (the VPN's link properties, say)
+     * is not forgotten, so the VPN's next new address is told.
+     */
+    @Test
+    public void aShapeUnreadableOnResumeKeepsTheOneKnown() {
+        Phone phone = throughVpn();
+        phone.shapes.remove(VPN);
+        assertFalse(phone.resumed());
+        assertEquals(Arrays.asList(true), phone.told(Event.shape(DEFAULT, VPN, VPN_NEW_ADDRESS)));
+    }
+
+    /**
+     * Review of PR #145: networks Android could not list on resume are unknown, not lost, and so
+     * is a default it could not read. A network still there keeps its shape.
+     */
+    @Test
+    public void networksUnreadableOnResumeAreNoLoss() {
+        Phone phone = onWifiAndCell();
+        phone.physical = null;
+        phone.defaultNet = null;
+        phone.shapes.clear();
+        assertFalse(phone.resumed());
+        assertEquals(Arrays.asList(true), phone.told(Event.shape(PHYSICAL, WIFI, WIFI_NEW_ADDRESS)));
+        // Read again: the default gone is told.
+        phone.physical = LinkRig.nets(WIFI, CELL);
+        phone.defaultNet = 0L;
+        assertTrue(phone.resumed());
     }
 
     @Test
