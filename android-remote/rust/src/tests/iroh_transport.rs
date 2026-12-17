@@ -297,6 +297,86 @@ async fn an_iroh_handshake_under_way_is_told_of_a_network_change() {
     }
 }
 
+/// Counts the endpoint's network monitor (netwatch) taking a network change
+/// from outside, on one thread: all that `Endpoint::network_change` does on a
+/// loopback endpoint, where nothing changes to rebind or migrate to.
+///
+/// Installed for the whole process: a thread's own default misses events
+/// whose callsites other tests' threads cached as uninteresting.
+struct MonitorNotices {
+    thread: std::thread::ThreadId,
+    notices: Arc<AtomicUsize>,
+}
+impl tracing::Subscriber for MonitorNotices {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("netwatch::netmon")
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Notice(bool);
+        impl tracing::field::Visit for Notice {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 |= field.name() == "message"
+                    && format!("{value:?}") == "external network activity detected";
+            }
+        }
+        if std::thread::current().id() != self.thread {
+            return;
+        }
+        let mut notice = Notice(false);
+        event.record(&mut notice);
+        if notice.0 {
+            self.notices.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Review of PR #145: a hint reaches the endpoint's own network monitor
+/// through the production telling (`NetworkHints::following`), not a test's.
+/// Only the monitor's notice is observable here; what the endpoint then does
+/// on a real network change (rebinding, a new path) is left to the phone.
+#[tokio::test]
+async fn a_hint_reaches_the_endpoints_own_network_monitor() {
+    let notices = Arc::new(AtomicUsize::new(0));
+    // The runtime is this thread: the endpoints' monitors run on it.
+    tracing::subscriber::set_global_default(MonitorNotices {
+        thread: std::thread::current().id(),
+        notices: notices.clone(),
+    })
+    .unwrap();
+    let fixture = IrohFixture::new().await;
+    let hints = NetworkHints::default();
+    let session = fixture
+        .connect_following(
+            &fixture.ssh.config,
+            Credentials::password("public-test-password".into()),
+            CancellationToken::new(),
+            &hints,
+        )
+        .await
+        .unwrap();
+    assert_eq!(notices.load(Ordering::SeqCst), 0, "a notice with no hint");
+    hints.changed();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while notices.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the endpoint's monitor never heard of the change");
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
+        .await
+        .unwrap();
+    fixture.finish().await;
+}
+
 /// Review of PR #145: one change is told to every connection following the
 /// hints, each once, and a connection that ended is told nothing more.
 #[tokio::test]

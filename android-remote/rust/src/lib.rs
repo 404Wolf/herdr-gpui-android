@@ -15,13 +15,14 @@ use std::{
     collections::VecDeque,
     future::Future,
     io,
-    net::{SocketAddr, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::Semaphore;
 pub use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -45,6 +46,8 @@ pub enum Error {
     Cancelled,
     #[error("operation timed out")]
     Timeout,
+    #[error("too many host name lookups are still under way; try again shortly")]
+    LookupsBusy,
     #[error("this transport is not supported yet")]
     UnsupportedTransport,
     #[error("a SHA256 host-key fingerprint is required before authentication")]
@@ -340,12 +343,14 @@ where
     let result = bounded(token, CONNECT_TIMEOUT, async {
         let handle = match target.await? {
             DialTarget::Tcp { host, port } => {
-                let resolve = move || {
-                    (host.as_str(), port)
-                        .to_socket_addrs()
-                        .map(Iterator::collect)
-                };
-                let stream = dial_tcp(resolve, tokio::net::TcpStream::connect).await?;
+                let stream = dial_tcp(
+                    &host,
+                    port,
+                    host_lookups(),
+                    resolve_host,
+                    tokio::net::TcpStream::connect,
+                )
+                .await?;
                 stream.set_nodelay(true)?;
                 ssh_handshake(stream, owned, expected, observed).await?
             }
@@ -909,16 +914,60 @@ async fn follow<F, Fut>(
     }
 }
 
-/// One TCP dial: the host resolved once by `resolve`, on its own thread, then
-/// `connect` raced across its addresses (see [`dial_order`] and [`race`]).
-async fn dial_tcp<R, T, F, Fut>(resolve: R, connect: F) -> io::Result<T>
+/// Host name lookups under way at most, across the process. A lookup keeps
+/// its thread until `getaddrinfo` returns, whatever became of its dial, so
+/// dials given up on and retried must not pile threads up behind a resolver
+/// that hangs.
+const HOST_LOOKUPS: usize = 2;
+/// How long a dial waits for a lookup slot: lookups that answer free theirs
+/// in moments; slots still taken by then are held by lookups that hang.
+const LOOKUP_SLOT_WAIT: Duration = Duration::from_secs(5);
+
+fn host_lookups() -> &'static Arc<Semaphore> {
+    static LOOKUPS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    LOOKUPS.get_or_init(|| Arc::new(Semaphore::new(HOST_LOOKUPS)))
+}
+
+/// The system resolver. Blocks.
+fn resolve_host(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    (host, port).to_socket_addrs().map(Iterator::collect)
+}
+
+/// One TCP dial: `host` resolved once by `resolve`, on a thread of its own and
+/// within `lookups` (an address is not looked up at all), then `connect` raced
+/// across its addresses (see [`dial_order`] and [`race`]). With every lookup
+/// slot still taken after [`LOOKUP_SLOT_WAIT`], [`Error::LookupsBusy`]: the
+/// caller retries later.
+async fn dial_tcp<R, T, F, Fut>(
+    host: &str,
+    port: u16,
+    lookups: &Arc<Semaphore>,
+    resolve: R,
+    connect: F,
+) -> Result<T>
 where
-    R: FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    R: FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
     F: FnMut(SocketAddr) -> Fut,
     Fut: Future<Output = io::Result<T>>,
 {
-    let addresses = detached(resolve).await?;
-    race(dial_order(&addresses, TCP_DIALS), TCP_DIAL_SPACING, connect).await
+    let addresses = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => {
+            let slot = tokio::time::timeout(LOOKUP_SLOT_WAIT, Arc::clone(lookups).acquire_owned())
+                .await
+                .map_err(|_| Error::LookupsBusy)?
+                .map_err(|_| Error::LookupsBusy)?;
+            let host = host.to_owned();
+            detached(move || {
+                let addresses = resolve(&host, port);
+                // Held until the lookup returned, not until the dial ended.
+                drop(slot);
+                addresses
+            })
+            .await?
+        }
+    };
+    Ok(race(dial_order(&addresses, TCP_DIALS), TCP_DIAL_SPACING, connect).await?)
 }
 
 /// Runs blocking `work` on a thread of its own, which nothing waits for once
