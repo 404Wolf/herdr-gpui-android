@@ -97,6 +97,7 @@ there is an emulator test that CI runs.
 | `BeadsLinkTest.theRailShowsNoBeads` | Wiring, needs a device test, or (b) if it should hold for the whole app. |
 | `MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`: the panel renders with the text's machine and taps through `MdText.tap`. Wiring, needs a device test | What is left after the tap's dispatch moved to `MdText`. |
 | `TasksLookTest` (4): task row markers and sizes, kept beads drawn first and an empty read ending the skeleton, other machines' reads never awaited, one skeleton for loading | Wiring, needs a device test, apart from the skeleton's read order, which can move to `BeadsModel`. |
+| `ReadBackoffTest.thePanelsBeadReadsWaitOnTheBackoff`: both of `step()`'s loops skip a bead whose read is waiting; `readBead` reports a failure to the backoff and a success forgets it; every open goes through `opened()`, which forgets it too; another machine clears every wait | Wiring, needs a device test (the call sites of `ReadBackoff`). The waits themselves (2 s doubling to 60 s, a success or an open starting over) are `ReadBackoff`'s, tested beside it with a fake clock. |
 
 ### elicitation
 

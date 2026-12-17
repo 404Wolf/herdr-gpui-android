@@ -145,6 +145,8 @@ final class WorkPanel {
     private final Map<String, Set<String>> deaconOpen = new HashMap<>(), deaconFolded = new HashMap<>();
     /** Beads read this open, beads confirmed with bd, and the one being read. */
     private final Set<String> refreshed = new HashSet<>(), confirmed = new HashSet<>();
+    /** Beads whose read alone failed, waiting before they are read again (never back to back). */
+    private final ReadBackoff backoff = new ReadBackoff();
     private String reading = "";
     /** When a bead was opened (elapsed), and which of its firsts were logged. */
     private final Map<String, Long> openedAt = new HashMap<>();
@@ -412,6 +414,7 @@ final class WorkPanel {
             visible.clear();
             refreshed.clear();
             confirmed.clear();
+            backoff.clear();
         }
         this.hostId = hostId == null ? "" : hostId;
         agent = next;
@@ -448,6 +451,7 @@ final class WorkPanel {
             for (String id : open) {
                 if (mirrored(id)) continue;
                 String bead = beadKey(id);
+                if (backoff.waiting(bead, SystemClock.elapsedRealtime())) continue;
                 BeadCache.Entry kept = cache.get(bead);
                 String fp = storeFp(id);
                 // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
@@ -462,6 +466,7 @@ final class WorkPanel {
             for (String id : visible) {
                 if (mirrored(id)) continue;
                 String bead = beadKey(id);
+                if (backoff.waiting(bead, SystemClock.elapsedRealtime())) continue;
                 BeadCache.Entry kept = cache.get(bead);
                 if (!BeadCache.Entry.readAhead(kept, refreshed.contains(bead), System.currentTimeMillis(), PREFETCH_MS)) continue;
                 refreshed.add(bead);
@@ -545,6 +550,12 @@ final class WorkPanel {
         return store == null || store.fp == null ? "" : store.fp;
     }
 
+    /** A bead was opened: timed from now, and read at once even if its last read failed. */
+    private void opened(String id) {
+        openedAt.put(id, SystemClock.elapsedRealtime());
+        backoff.forget(beadKey(id));
+    }
+
     /** One bead's plan and comments together, in one exec; kept, then drawn. */
     private void readBead(String id, boolean confirm) {
         JSONObject op = json("beads.read");
@@ -557,10 +568,13 @@ final class WorkPanel {
             reading = "";
             String text = textOf(reply);
             if (text == null) {
-                // A failed read keeps what was kept; with nothing kept, it says why.
+                // A failed read keeps what was kept; with nothing kept, it says why. Either way it
+                // waits before it is read again: with nothing kept it is still stale.
                 if (cache.get(key) == null) beadErrors.put(key, errorOf(reply));
+                backoff.failed(key, SystemClock.elapsedRealtime());
                 return;
             }
+            backoff.forget(key);
             beadErrors.remove(key);
             cache.put(key, new BeadCache.Entry(text, System.currentTimeMillis(), fp), thread);
         });
@@ -752,7 +766,7 @@ final class WorkPanel {
         if (own != null && !own.equals(ownOpened)) {
             ownOpened = own;
             for (String p : PanelModel.parentsOf(roots, own)) folded.remove(p);
-            if (open.add(own)) openedAt.put(own, SystemClock.elapsedRealtime());
+            if (open.add(own)) opened(own);
             main.post(tick);
         }
         View ownRow = null;
@@ -846,7 +860,7 @@ final class WorkPanel {
         row.setOnClickListener(v -> {
             if (PanelModel.toggle(id, kids, at.open, at.folded)) {
                 // Timed from this tap (its first draw after the tap is logged).
-                openedAt.put(id, SystemClock.elapsedRealtime());
+                opened(id);
                 loggedPlan.remove(id);
                 loggedComments.remove(id);
                 if (on.size() == 1) host.focus(on.get(0).id);
@@ -1101,7 +1115,7 @@ final class WorkPanel {
         Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores);
         BeadsModel.ProjectBeads mine = byProject.get(agent.project);
         if (mine != null && mine.beads != null) for (String p : PanelModel.parentsOf(BeadsModel.beadTree(mine.beads), id)) folded.remove(p);
-        if (open.add(id)) openedAt.put(id, SystemClock.elapsedRealtime());
+        if (open.add(id)) opened(id);
         redraw(true);
         main.post(tick);
     }
