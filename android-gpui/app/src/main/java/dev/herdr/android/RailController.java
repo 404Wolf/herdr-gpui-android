@@ -396,7 +396,7 @@ final class RailController {
                     order, keep);
         }
         // PMs labelled herdr.group=<name>, in their named groups above the repositories (factory-r8f.6).
-        for (FleetTree.Section section : FleetTree.sections(tree, true)) {
+        for (FleetTree.Section section : FleetTree.sections(tree)) {
             String key = railFold(railKey(host, section.fold), section.foldKind());
             boolean folded = railFolded(key);
             String id;

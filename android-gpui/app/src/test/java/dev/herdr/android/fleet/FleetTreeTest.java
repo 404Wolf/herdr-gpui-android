@@ -716,7 +716,7 @@ public final class FleetTreeTest {
         // The order of the sections is FleetTree.sections' (tested above); the rail draws them after the Deacon.
         String rail = SourceText.terminal();
         int deacon = rail.indexOf("FleetTree.Member deacon = fleet.deacon;");
-        int sections = rail.indexOf("for (FleetTree.Section section : FleetTree.sections(tree, true)) {");
+        int sections = rail.indexOf("for (FleetTree.Section section : FleetTree.sections(tree)) {");
         assertTrue(deacon > 0 && sections > deacon);
         // The focused agent's group opens, as its repository would.
         assertTrue(rail.contains("if (pm.project == focusedProject) revealRepos.add(railKey(host, \"group/\" + group.key));"));
@@ -767,9 +767,9 @@ public final class FleetTreeTest {
         assertFalse(tree.othersBlocked());
     }
 
-    private static List<String> sections(FleetTree.PmTree tree, boolean groups, boolean folded) {
+    private static List<String> sections(FleetTree.PmTree tree, boolean folded) {
         List<String> out = new ArrayList<>();
-        for (FleetTree.Section s : FleetTree.sections(tree, groups)) {
+        for (FleetTree.Section s : FleetTree.sections(tree)) {
             out.add(s.kind + " " + s.title + " [" + s.meta(folded) + "] " + s.fold + " " + s.foldKind()
                     + " " + FleetTree.foldedByDefault(s.foldKind()));
         }
@@ -791,18 +791,42 @@ public final class FleetTreeTest {
                 "GROUP herdr [1 project] group/herdr GROUP false",
                 "REPO hm [1 project] repo/" + tree.repos.get(0).key + " REPO false",
                 "OUTSIDE Outside git [1] outside OUTSIDE true",
-                "OTHERS Other agents [! 1] other-agents OTHERS true"), sections(tree, true, false));
-        // Home leaves the named groups out (today); everything else is the rail's list.
-        assertEquals(sections(tree, true, false).subList(1, 4), sections(tree, false, false));
+                "OTHERS Other agents [! 1] other-agents OTHERS true"), sections(tree, false));
         // Folded, a repository shows its totals beside its count, as its label does.
-        assertEquals(tree.repos.get(0).label(true), FleetTree.sections(tree, false).get(0).meta(true));
+        assertEquals(tree.repos.get(0).label(true), FleetTree.sections(tree).get(1).meta(true));
+    }
+
+    @Test public void aGroupedPmIsInTheSectionsHomeAndTheRailBothDraw() {
+        // A PM labelled herdr.group leaves its repository for its group: the group is the only
+        // place it is drawn, on Home as on the rail (Home once skipped the groups and lost it).
+        FleetTree.Member pm = label(m("t2", "f", "factory", 1, 0, "/c/f", "idle"), "pm", "factory");
+        pm.group = FleetTree.groupName("herdr");
+        FleetTree.PmTree tree = FleetTree.pmTree(FleetTree.build(Arrays.asList(pm), null));
+        List<String> drawn = new ArrayList<>();
+        for (FleetTree.Section section : FleetTree.sections(tree)) {
+            if (section.repo == null) continue;
+            for (FleetTree.PmRow row : section.repo.projects) drawn.add(section.kind + " " + section.title + ": " + row.name());
+        }
+        assertEquals(Arrays.asList("GROUP herdr: factory"), drawn);
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void homeDrawsAGroupsPmsAsTheRailDoes() {
+        String home = SourceText.section(SourceText.of("HomeActivity"), "private List<Row> bodyRows(", "return rows;");
+        assertTrue(home.contains("for (FleetTree.Section section : FleetTree.sections(tree)) {"));
+        assertTrue(home.contains("case GROUP:\n"
+                + "                    for (FleetTree.PmRow pm : section.repo.projects) group.kids.add(pmRow(machine, pm));"));
+        String rail = SourceText.of("RailController");
+        assertTrue(rail.contains("for (FleetTree.Section section : FleetTree.sections(tree)) {"));
+        assertTrue(rail.contains("case GROUP:\n"
+                + "                    for (FleetTree.PmRow pm : section.repo.projects) railPm("));
     }
 
     @Test public void emptyFootGroupsAreLeftOut() {
         FleetTree.Member pm = label(m("t1", "a", "app", 0, 0, "/w/app", "idle"), "pm", "app");
         FleetTree.GitLook git = FleetTree.parseGitLook(look(new String[][] {{"/w/app", "/w/app/.git", "/w/app", "main"}},
                 "/w/app/.git", "/w/app=main"), 200);
-        List<FleetTree.Section> only = FleetTree.sections(FleetTree.pmTree(FleetTree.build(Arrays.asList(pm), git)), true);
+        List<FleetTree.Section> only = FleetTree.sections(FleetTree.pmTree(FleetTree.build(Arrays.asList(pm), git)));
         assertEquals(1, only.size());
         assertEquals(FleetTree.Section.Kind.REPO, only.get(0).kind);
     }

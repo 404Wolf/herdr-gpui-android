@@ -182,7 +182,7 @@ public final class FleetReposTest {
         for (String activity : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
             String source = activity.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(activity);
             // Both draw FleetTree.sections (FleetTreeTest): its headings, counts and folds.
-            assertTrue(activity, source.contains("FleetTree.Section section : FleetTree.sections(tree, "));
+            assertTrue(activity, source.contains("FleetTree.Section section : FleetTree.sections(tree)) {"));
             assertTrue(activity, source.contains("section.title, section.meta(folded"));
             assertTrue(activity, source.contains("section.foldKind()"));
             assertTrue(activity, source.contains("FleetTree.PmRow pm : repo.projects"));

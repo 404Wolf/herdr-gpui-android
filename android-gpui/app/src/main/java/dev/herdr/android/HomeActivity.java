@@ -997,8 +997,9 @@ public final class HomeActivity extends Activity {
 
     /**
      * One computer, as the terminal's rail draws it (FleetTree.pmTree): the
-     * computer picker, its Deacon, repository groups and their project/checkout
-     * rows, then the nonempty Outside git and Other agents foot groups.
+     * computer picker, its Deacon, the named groups of PMs, repository groups and
+     * their project/checkout rows, then the nonempty Outside git and Other agents
+     * foot groups.
      */
     private void renderMachine(Machine machine) {
         List<Agent> all = members(machine);
@@ -1175,15 +1176,18 @@ public final class HomeActivity extends Activity {
         for (int i = 0; i < row.kids.size(); i++) emit(into, row.kids.get(i), next, i == row.kids.size() - 1, depth + 1);
     }
 
-    /** Shared placement: repositories, then nonempty Outside git / Other agents foot groups. */
+    /** Shared placement (FleetTree.sections): named groups, repositories, then nonempty Outside git / Other agents. */
     private List<Row> bodyRows(Machine machine, FleetTree.PmTree tree, boolean ready) {
         String m = machine.host.id;
         List<Row> rows = new ArrayList<>();
-        for (FleetTree.Section section : FleetTree.sections(tree, false)) {
+        for (FleetTree.Section section : FleetTree.sections(tree)) {
             Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));
             group.fold = m + "/" + section.fold;
             group.foldedByDefault = FleetTree.foldedByDefault(section.foldKind());
             switch (section.kind) {
+                case GROUP:
+                    for (FleetTree.PmRow pm : section.repo.projects) group.kids.add(pmRow(machine, pm));
+                    break;
                 case REPO: {
                     FleetTree.RepoRow repo = section.repo;
                     for (FleetTree.PmRow pm : repo.projects) group.kids.add(pmRow(machine, pm));
@@ -1207,8 +1211,6 @@ public final class HomeActivity extends Activity {
                         String tag = "deacon".equals(node.member.role) ? "another deacon" : null;
                         group.kids.add(agentTree(m, node, tag));
                     }
-                    break;
-                default:
                     break;
             }
             rows.add(group);

@@ -1311,15 +1311,14 @@ final class FleetTree {
     }
 
     /**
-     * {@code tree}'s sections in the order they are drawn: the named groups (when
-     * {@code groups}), the repositories, then Outside git and Other agents when they hold
-     * anything; Other agents' count says "!" when one of them is blocked.
+     * {@code tree}'s sections in the order Home and the rail draw them: the named groups, the
+     * repositories, then Outside git and Other agents when they hold anything; Other agents'
+     * count says "!" when one of them is blocked. A grouped PM is in its group only, so a view
+     * that skips the groups loses it.
      */
-    static List<Section> sections(PmTree tree, boolean groups) {
+    static List<Section> sections(PmTree tree) {
         List<Section> out = new ArrayList<>();
-        if (groups) {
-            for (RepoRow group : tree.groups) out.add(new Section(Section.Kind.GROUP, group.name, "group/" + group.key, group, ""));
-        }
+        for (RepoRow group : tree.groups) out.add(new Section(Section.Kind.GROUP, group.name, "group/" + group.key, group, ""));
         for (RepoRow repo : tree.repos) out.add(new Section(Section.Kind.REPO, repo.name, "repo/" + repo.key, repo, ""));
         if (tree.outsideCount() > 0) {
             out.add(new Section(Section.Kind.OUTSIDE, "Outside git", "outside", null, "" + tree.outsideCount()));
