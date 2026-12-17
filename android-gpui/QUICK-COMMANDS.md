@@ -76,4 +76,4 @@ server update is required if you already use the bridge supplied with Compact.
 
 The earlier `dev.herdr.android.gpui` preview remains a separate app. The source
 still includes the companion and its [trusted HTTPS setup](../android/README.md#host-prerequisites).
-Runtime/build results are in `QUICK-COMMANDS-VALIDATION.md`.
+Runtime/build results are in [`docs/history/QUICK-COMMANDS-VALIDATION.md`](docs/history/QUICK-COMMANDS-VALIDATION.md).

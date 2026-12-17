@@ -5,11 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.FakeClock;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -22,14 +22,14 @@ import org.junit.rules.TemporaryFolder;
 public final class NoLostAudioTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private final AtomicLong now = new AtomicLong(1_000_000);
+    private final FakeClock clock = new FakeClock(1_000_000);
 
     private File pending() {
         return new File(dir.getRoot(), "pending");
     }
 
     private ClipStore store() {
-        return new ClipStore(pending(), now::get);
+        return new ClipStore(pending(), clock);
     }
 
     private static ClipStore.Recording recording(ClipStore store, int seconds) {
@@ -77,7 +77,7 @@ public final class NoLostAudioTest {
         PendingClip kept = recording(store, 1).keepTranscribedOnPhone();
         File empty = new File(pending(), "empty.part");
         assertTrue(empty.createNewFile());
-        now.addAndGet(ClipStore.KEEP_MS + 1);
+        clock.advance(ClipStore.KEEP_MS + 1);
         ClipStore again = store();
         assertFalse(again.audio(done.id).exists());
         assertFalse("its 48 h are up", again.audio(kept.id).exists());

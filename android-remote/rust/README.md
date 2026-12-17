@@ -23,7 +23,7 @@ option. Host and Android VM loopback tests exercise the stream contract with a
 synthetic local receiver. Interoperability with a deployed `iroh-ssh` receiver,
 public discovery/relays and physical Android network transitions remains
 unverified; see [`REMOTE.md`](../../android-gpui/REMOTE.md) and the separate
-[`validation report`](../../android-gpui/REMOTE-VALIDATION.md).
+[`validation report`](../../android-gpui/docs/history/REMOTE-VALIDATION.md).
 
 ## Security and lifetime
 

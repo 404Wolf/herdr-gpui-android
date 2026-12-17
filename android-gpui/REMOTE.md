@@ -9,7 +9,7 @@ Compact; this separately installed app does not migrate them automatically.
 The app, Remote for Herdr, has application ID `ch.robitzs.herdr`. It installs
 alongside earlier previews (`dev.herdr.android.gpui.remote` and Compact 0.4.0)
 and does not overwrite them or their saved profiles.
-See REMOTE-VALIDATION.md for the exact build and runtime evidence. Accompanying dependency notices are in android-remote/THIRD-PARTY-NOTICES.txt.
+See [docs/history/REMOTE-VALIDATION.md](docs/history/REMOTE-VALIDATION.md) for the exact build and runtime evidence. Accompanying dependency notices are in android-remote/THIRD-PARTY-NOTICES.txt.
 
 ## Host prerequisites
 
@@ -468,6 +468,6 @@ The app never retries with a different method automatically. Keyboard-interactiv
 interactive MFA and multi-step authentication remain unsupported; no authentication
 or host-key restrictions are relaxed by these diagnostics.
 
-See [compatibility validation](TRANSPORT-COMPAT-VALIDATION.md) for tested cases,
+See [compatibility validation](docs/history/TRANSPORT-COMPAT-VALIDATION.md) for tested cases,
 upstream source references, and the distinction between local synthetic Iroh
 coverage and deployed receiver interoperability.

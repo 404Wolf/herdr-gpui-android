@@ -9,20 +9,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** The provisioned model: used only when it is there and its SHA-256 is the pinned one. */
 public class LocalModelTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     private static String sha256(byte[] bytes) throws Exception {
         StringBuilder hex = new StringBuilder();
         for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes)) hex.append(String.format("%02x", b));
         return hex.toString();
-    }
-
-    private static File dir() throws Exception {
-        File d = Files.createTempDirectory("model").toFile();
-        d.deleteOnExit();
-        return d;
     }
 
     @Test
@@ -44,8 +42,8 @@ public class LocalModelTest {
 
     @Test
     public void onlyAPresentFileWithThePinnedChecksumIsUsed() throws Exception {
-        File files = dir();
-        File state = dir();
+        File files = tmp.newFolder();
+        File state = tmp.newFolder();
         byte[] model = "a model".getBytes(StandardCharsets.UTF_8);
         LocalModel.Spec spec = new LocalModel.Spec("m.bin", sha256(model));
 
