@@ -61,14 +61,14 @@ Version 0.4.0 adds a per-host Oh My Pi command palette with editable previews,
 pinning, Insert, and separately confirmed Send + Enter. Tap **Commands** (the
 lightning-bolt icon; **Cmds** in earlier builds) in a GPUI terminal. See
 [usage and verified presets](QUICK-COMMANDS.md) and
-[0.4.0 validation](QUICK-COMMANDS-VALIDATION.md). That Compact release updated
+[0.4.0 validation](docs/history/QUICK-COMMANDS-VALIDATION.md). That Compact release updated
 0.3.0 in place. Its command palette is also available per host in Remote 0.5.0.
 
 ## Compact phone update
 
 Version 0.3.0 adds a selectable compact, keyboard-first profile for the Titan 2
 Elite. See [device setup and differences](TITAN-2-ELITE.md) and
-[0.3.0 validation](COMPACT-VALIDATION.md). The earlier Compact package is
+[0.3.0 validation](docs/history/COMPACT-VALIDATION.md). The earlier Compact package is
 `dev.herdr.android.gpui.compact` (Herdr GPUI Compact), installed alongside the
 earlier preview because its old development signing key did not survive the
 cloud workspace reset. Saved hosts in the earlier app remain untouched.
@@ -253,7 +253,7 @@ SSH and Iroh are embedded libraries. No system SSH executable or VPN is required
 Version 0.2.1 fixes a font-resolution crash discovered on the first real Android
 VM run. Bundled Noto Sans and Noto Mono make baseline rendering independent of
 OEM font aliases. Android 15 x86_64 VM tests exercise actual GPUI frames and
-input/lifecycle paths; see [VM-TESTS.md](VM-TESTS.md). Transport in those tests is
+input/lifecycle paths; see [VM-TESTS.md](docs/history/VM-TESTS.md). Transport in those tests is
 synthetic, and ARM64 phone execution still needs verification. Emoji coverage
 remains incomplete on the tested VM.
 
@@ -389,5 +389,5 @@ saved yet. A relayed pane's files are another machine's and are not kept.
 
 See [../android/VALIDATION.md](../android/VALIDATION.md) for the previous native
 preview's checks. GPUI-specific build and runtime evidence belongs in
-`VALIDATION.md` in this directory; the earlier Java APK's validation is not proof
+[`docs/history/VALIDATION.md`](docs/history/VALIDATION.md); the earlier Java APK's validation is not proof
 that the native GPUI activity runs correctly.

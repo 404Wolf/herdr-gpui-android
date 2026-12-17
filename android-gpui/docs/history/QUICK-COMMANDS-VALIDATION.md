@@ -1,6 +1,6 @@
 # Oh My Pi quick commands validation — 0.4.0
 
-Date: 2026-10-07 UTC. See [usage and preset sources](QUICK-COMMANDS.md).
+Date: 2026-10-07 UTC. See [usage and preset sources](../../QUICK-COMMANDS.md).
 
 ## Artifact and upgrade
 

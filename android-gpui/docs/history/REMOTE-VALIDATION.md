@@ -1,7 +1,7 @@
 # Remote SSH preview validation — 0.5.0
 
 Validation: 2026-10-07 UTC. Delivery finalized: 2026-10-08 UTC.
-See [connection instructions and limitations](REMOTE.md). Historical Compact
+See [connection instructions and limitations](../../REMOTE.md). Historical Compact
 validation reports describe earlier APKs; their hashes and pass counts must not
 be used as evidence for this remote build.
 

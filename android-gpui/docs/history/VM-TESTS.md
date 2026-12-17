@@ -105,8 +105,8 @@ the existing Herdr GPUI Preview without requiring a separate installation.
 - Full Gradle/Android Lint: the environment's JVM networking prevented Gradle
   distribution download; official SDK command-line builds were used
 
-Reproduce with the opt-in x86 build described in [VM-BUILD.md](VM-BUILD.md) and
-[the instrumentation harness](vm-tests/README.md). Tests require an explicitly
+Reproduce with the opt-in x86 build described in [VM-BUILD.md](../../VM-BUILD.md) and
+[the instrumentation harness](../../vm-tests/README.md). Tests require an explicitly
 named disposable emulator. They never implicitly select a physical device.
 
 ## Cleanup

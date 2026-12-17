@@ -1,7 +1,7 @@
 # Compact preview validation — 0.3.0
 
 Date: 2026-10-07 UTC. Target: Unihertz Titan 2 Elite.
-See [device facts, installation and limitations](TITAN-2-ELITE.md).
+See [device facts, installation and limitations](../../TITAN-2-ELITE.md).
 
 ## Artifact identity
 

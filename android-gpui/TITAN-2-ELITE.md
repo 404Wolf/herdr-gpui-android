@@ -82,7 +82,7 @@ permissions, network tunnels or user-machine connections were added.
 
 ## Test scope
 
-Current validation is recorded in `COMPACT-VALIDATION.md`. An Android 16 x86_64
+Current validation is recorded in [`docs/history/COMPACT-VALIDATION.md`](docs/history/COMPACT-VALIDATION.md). An Android 16 x86_64
 VM at 1080 × 1200 with representative logical density 400 exercises the compact
 geometry. This is not the physical Titan keyboard/firmware, ARM64 GPU or actual
 host network. The VM's synthetic fixture does not establish real TLS or Herdr
