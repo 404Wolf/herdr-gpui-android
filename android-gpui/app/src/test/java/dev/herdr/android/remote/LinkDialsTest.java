@@ -19,6 +19,7 @@ public class LinkDialsTest {
         AtomicInteger open = new AtomicInteger();
         AtomicInteger most = new AtomicInteger();
         List<Integer> opened = java.util.Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch started = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(2);
         List<LinkAttempt> attempts = new ArrayList<>();
@@ -30,6 +31,7 @@ public class LinkDialsTest {
             dials.run(attempt, () -> {
                 most.accumulateAndGet(open.incrementAndGet(), Math::max);
                 opened.add(id);
+                started.countDown();
                 try {
                     release.await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException ignored) {
@@ -39,15 +41,16 @@ public class LinkDialsTest {
                 done.countDown();
             });
         }
-        // Four are cancelled while they wait for a slot.
+        // Four are cancelled while they wait for a slot; both slots are busy until released.
         for (int i = 2; i < 6; i++) attempts.get(i).cancel();
-        Thread.sleep(100);
+        assertTrue(started.await(5, TimeUnit.SECONDS));
         release.countDown();
         assertTrue(done.await(5, TimeUnit.SECONDS));
-        Thread.sleep(100);
         dials.shutdown();
         assertEquals(LinkMachine.MAX_RACERS, most.get());
-        assertEquals(java.util.Arrays.asList(0, 1), new ArrayList<>(opened));
+        // The first two run side by side, in either order.
+        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList(0, 1)), new java.util.HashSet<>(opened));
+        assertEquals(2, opened.size());
     }
 
     @Test
