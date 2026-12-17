@@ -1,152 +1,187 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.SourceText;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.lang.reflect.Method;
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.BeforeClass;
-import org.junit.ClassRule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
 /**
- * Scrolling keeps working offline: the activity's own scroll entry, run as it is. A drag and a
- * fling call {@code requestScroll}; for a held frame (no pane, a closed one, a reconnect not
- * yet attached) every step must reach the held frame, sign and size unchanged, and a live pane
- * goes through its session, or through the phone's own rows while its link is in doubt.
- *
- * <p>The activity cannot be built on the JVM, so this compiles the real {@code requestScroll}
- * and {@code heldFrame} from GpuiTerminalActivity.java, verbatim, with the real
- * {@link HeldScroll}, among stand-ins for what they read: the current connection, shell mode,
- * the link's doubt, and the three sinks, which record what reached them. A change to the entry
- * that drops, zeroes, flips or reroutes a step fails here, however it is spelled.
+ * Scrolling keeps working offline: a drag's and a fling's signed steps go through
+ * {@link HeldScroll#entry} to the held frame, the live session or the phone's own rows, sign and
+ * size unchanged, decided from the pane on screen when each step arrives.
  */
-// Source-text pin (compiles activity methods): docs/source-pins.md, "held".
 public final class HeldScrollEntryTest {
-    @ClassRule public static final TemporaryFolder DIR = new TemporaryFolder();
+    /** A pane as the screen reports it. */
+    private static final class Pane {
+        final String name;
+        boolean closed, ready, inDoubt;
+        long remoteHandle;
 
-    private static Class<?> probe;
-
-    @BeforeClass public static void compileTheActivitysEntry() throws Exception {
-        String activity = SourceText.of("GpuiTerminalActivity");
-        assertTrue(activity.contains("    private boolean requestScroll(int lines) {"));
-        assertTrue(activity.contains("    private boolean heldFrame(Connection target) {"));
-        String source = "package dev.herdr.android;\n"
-                + "public final class EntryProbe {\n"
-                + "    static final class Connection {\n"
-                + "        boolean closed; long remoteHandle; boolean ready;\n"
-                + "        boolean isClosed() { return closed; }\n"
-                + "    }\n"
-                + "    final Object stateLock = new Object();\n"
-                + "    Connection connection;\n"
-                + "    boolean shell;\n"
-                + "    public final java.util.List<String> went = new java.util.ArrayList<String>();\n"
-                + "    boolean shellMode() { return shell; }\n"
-                + "    boolean scrollHeld(int lines, boolean latest) { went.add(\"held \" + lines); return true; }\n"
-                + "    boolean scrollLive(Connection target, int lines) { went.add(\"live \" + lines); return true; }\n"
-                + "    boolean scrollLocalOnly(Connection target, int lines) { went.add(\"local \" + lines); return true; }\n"
-                + "    boolean doubt;\n"
-                + "    boolean linkInDoubt(Connection target) { return target != null && doubt; }\n"
-                + "    void sayRoute(Connection target) { }\n"
-                + "    public void target(boolean present, boolean closed, long handle, boolean ready, boolean shellMode) {\n"
-                + "        shell = shellMode;\n"
-                + "        if (!present) { connection = null; return; }\n"
-                + "        connection = new Connection();\n"
-                + "        connection.closed = closed; connection.remoteHandle = handle; connection.ready = ready;\n"
-                + "    }\n"
-                + "    public boolean scroll(int lines) { return requestScroll(lines); }\n"
-                + "    public void doubt(boolean inDoubt) { doubt = inDoubt; }\n"
-                + "    // From GpuiTerminalActivity.java, verbatim:\n"
-                + "    private boolean requestScroll(int lines) " + SourceText.body(activity, "requestScroll") + "\n"
-                + "    private boolean heldFrame(Connection target) " + SourceText.body(activity, "heldFrame") + "\n"
-                + "}\n";
-        File pkg = DIR.newFolder("src", "dev", "herdr", "android");
-        File probeSource = new File(pkg, "EntryProbe.java");
-        Files.write(probeSource.toPath(), source.getBytes(StandardCharsets.UTF_8));
-        File classes = DIR.newFolder("classes");
-        // The JDK's compiler, reached by reflection: the unit tests compile against android.jar.
-        Object javac = Class.forName("javax.tools.ToolProvider").getMethod("getSystemJavaCompiler").invoke(null);
-        assertNotNull("the unit tests run on a JDK with javac", javac);
-        Method run = Class.forName("javax.tools.Tool")
-                .getMethod("run", InputStream.class, OutputStream.class, OutputStream.class, String[].class);
-        ByteArrayOutputStream errors = new ByteArrayOutputStream();
-        String heldScroll = Paths.get("src", "main", "java", "dev", "herdr", "android", "HeldScroll.java").toString();
-        int rc = (Integer) run.invoke(javac, null, errors, errors, new String[] {
-            "-nowarn", "-encoding", "UTF-8", "-d", classes.getPath(), heldScroll, probeSource.getPath(),
-        });
-        assertEquals("the activity's requestScroll compiles as it is:\n" + errors + "\n" + source, 0, rc);
-        URLClassLoader loader = new URLClassLoader(new URL[] {classes.toURI().toURL()}, null);
-        probe = loader.loadClass("dev.herdr.android.EntryProbe");
-    }
-
-    /** Scrolls {@code steps} through the activity's entry against one target; what reached each sink. */
-    private static List<String> scroll(boolean present, boolean closed, long handle, boolean ready, boolean shell,
-            int... steps) throws Exception {
-        return scroll(false, present, closed, handle, ready, shell, steps);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> scroll(boolean doubt, boolean present, boolean closed, long handle, boolean ready,
-            boolean shell, int... steps) throws Exception {
-        Object entry = probe.getConstructor().newInstance();
-        probe.getMethod("doubt", boolean.class).invoke(entry, doubt);
-        probe.getMethod("target", boolean.class, boolean.class, long.class, boolean.class, boolean.class)
-                .invoke(entry, present, closed, handle, ready, shell);
-        Method scroll = probe.getMethod("scroll", int.class);
-        for (int step : steps) {
-            assertEquals("step " + step + " was taken", Boolean.TRUE, scroll.invoke(entry, step));
+        Pane(String name) {
+            this.name = name;
         }
-        return (List<String>) probe.getField("went").get(entry);
+    }
+
+    /** The terminal screen, recording where each step went. */
+    private static final class Screen implements HeldScroll.Screen<Pane> {
+        Pane pane;
+        boolean shell;
+        /** The held frame is at its end: it takes no more steps. */
+        boolean heldAtEnd;
+        int reads;
+        final List<String> went = new ArrayList<>();
+
+        @Override public Pane pane() {
+            reads++;
+            return pane;
+        }
+
+        @Override public boolean shell() { return shell; }
+
+        @Override public boolean closed(Pane pane) { return pane.closed; }
+
+        @Override public long remoteHandle(Pane pane) { return pane.remoteHandle; }
+
+        @Override public boolean ready(Pane pane) { return pane.ready; }
+
+        @Override public boolean inDoubt(Pane pane) { return pane.inDoubt; }
+
+        @Override public boolean held(int lines) {
+            went.add("held " + lines);
+            return !heldAtEnd;
+        }
+
+        @Override public boolean live(Pane pane, int lines) {
+            went.add("live " + pane.name + " " + lines);
+            return true;
+        }
+
+        @Override public boolean local(Pane pane, int lines) {
+            went.add("local " + pane.name + " " + lines);
+            return true;
+        }
     }
 
     private static final int[] DRAG = {7, -7};
-    /** A fling's decaying steps, down then back up. */
+    /** A fling's decaying steps, back in time then forward. */
     private static final int[] FLING = {12, 9, 6, 4, 2, 1, -12, -9, -6, -4, -2, -1};
 
-    private static List<String> held(int... steps) {
-        String[] went = new String[steps.length];
-        for (int i = 0; i < steps.length; i++) went[i] = "held " + steps[i];
-        return Arrays.asList(went);
+    private static List<String> scroll(Screen screen, int... steps) {
+        for (int step : steps) assertTrue("step " + step + " was taken", HeldScroll.entry(screen, step));
+        return screen.went;
     }
 
-    @Test public void theEntryScrollsTheHeldFrameWhenNoPaneIsOpen() throws Exception {
-        assertEquals(held(DRAG), scroll(false, false, 0, false, false, DRAG));
-        assertEquals(held(FLING), scroll(false, false, 0, false, false, FLING));
+    private static List<String> each(String where, int... steps) {
+        List<String> went = new ArrayList<>();
+        for (int step : steps) went.add(where + step);
+        return went;
     }
 
-    @Test public void theEntryScrollsAClosedPanesHeldFrame() throws Exception {
-        assertEquals(held(DRAG), scroll(true, true, 7, false, false, DRAG));
-        assertEquals(held(FLING), scroll(true, true, 7, false, false, FLING));
+    private static Pane attached(long handle) {
+        Pane pane = new Pane("t1");
+        pane.remoteHandle = handle;
+        pane.ready = true;
+        return pane;
+    }
+
+    @Test public void withNoPaneOpenEveryStepScrollsTheHeldFrame() {
+        assertEquals(each("held ", DRAG), scroll(new Screen(), DRAG));
+        assertEquals(each("held ", FLING), scroll(new Screen(), FLING));
+    }
+
+    @Test public void aClosedPanesStepsScrollItsHeldFrame() {
+        Screen screen = new Screen();
+        screen.pane = attached(7);
+        screen.pane.closed = true;
+        assertEquals(each("held ", FLING), scroll(screen, FLING));
         // Closed before it ever attached (no remote handle): still the held frame.
-        assertEquals(held(DRAG), scroll(true, true, 0, false, false, DRAG));
+        Screen neverAttached = new Screen();
+        neverAttached.pane = new Pane("t1");
+        neverAttached.pane.closed = true;
+        assertEquals(each("held ", DRAG), scroll(neverAttached, DRAG));
     }
 
-    @Test public void theEntryScrollsTheHeldFrameWhileAReconnectAttaches() throws Exception {
-        assertEquals(held(DRAG), scroll(true, false, 7, false, false, DRAG));
-        assertEquals(held(FLING), scroll(true, false, 7, false, false, FLING));
+    @Test public void aReconnectNotYetAttachedScrollsTheHeldFrame() {
+        Screen screen = new Screen();
+        screen.pane = attached(7);
+        screen.pane.ready = false;
+        assertEquals(each("held ", FLING), scroll(screen, FLING));
     }
 
-    @Test public void theEntryScrollsALivePaneThroughItsSession() throws Exception {
-        assertEquals(Arrays.asList("live 7", "live -7"), scroll(true, false, 7, true, false, DRAG));
+    @Test public void aLivePaneScrollsThroughItsSession() {
+        Screen screen = new Screen();
+        screen.pane = attached(7);
+        assertEquals(each("live t1 ", FLING), scroll(screen, FLING));
     }
 
-    @Test public void theEntryScrollsALivePaneInDoubtOnThePhoneOnly() throws Exception {
-        // No wheel input over a link in doubt; the phone's own rows move.
-        assertEquals(Arrays.asList("local 7", "local -7"), scroll(true, true, false, 7, true, false, DRAG));
-        // A held frame stays held whatever the link's doubt.
-        assertEquals(held(DRAG), scroll(true, true, true, 7, false, false, DRAG));
+    @Test public void aLivePaneInDoubtScrollsOnThePhoneOnlyAndAHeldOneStaysHeld() {
+        Screen screen = new Screen();
+        screen.pane = attached(7);
+        screen.pane.inDoubt = true;
+        assertEquals(each("local t1 ", DRAG), scroll(screen, DRAG));
+        Screen held = new Screen();
+        held.pane = attached(7);
+        held.pane.ready = false;
+        held.pane.inDoubt = true;
+        assertEquals(each("held ", DRAG), scroll(held, DRAG));
+    }
+
+    @Test public void aRawShellScrollsThroughItsOwnTerminalEvenInDoubt() {
+        Screen screen = new Screen();
+        screen.shell = true;
+        screen.pane = attached(7);
+        screen.pane.inDoubt = true;
+        assertEquals(each("live t1 ", DRAG), scroll(screen, DRAG));
+    }
+
+    @Test public void eachStepGoesToThePaneOnScreenWhenItArrives() {
+        Screen screen = new Screen();
+        screen.pane = attached(7);
+        assertTrue(HeldScroll.entry(screen, 3));
+        // The link drops mid-fling: the next step finds the pane closed and scrolls the held frame.
+        screen.pane.closed = true;
+        assertTrue(HeldScroll.entry(screen, 2));
+        // Another pane takes the screen.
+        Pane other = new Pane("t2");
+        other.remoteHandle = 9;
+        other.ready = true;
+        screen.pane = other;
+        assertTrue(HeldScroll.entry(screen, -1));
+        assertEquals(Arrays.asList("live t1 3", "held 2", "live t2 -1"), screen.went);
+        assertEquals("one read of the screen per step", 3, screen.reads);
+    }
+
+    @Test public void aStepNothingCouldTakeStopsTheFling() {
+        Screen screen = new Screen();
+        screen.heldAtEnd = true;
+        assertFalse(HeldScroll.entry(screen, 4));
+        assertEquals(Arrays.asList("held 4"), screen.went);
+        // A live pane with no remote handle has nowhere to send a step.
+        Screen unattached = new Screen();
+        unattached.pane = new Pane("t1");
+        unattached.pane.ready = true;
+        assertFalse(HeldScroll.entry(unattached, 4));
+        assertTrue(unattached.went.isEmpty());
+    }
+
+    // Source-text pin: docs/source-pins.md, "held". Wiring, needs a device test.
+    @Test public void theActivityForwardsTheDragsAndTheFlingsStepsUnchanged() {
+        // The tests above drive HeldScroll.entry with a fake screen; this is the activity's side:
+        // every signed step reaches entry as it came, and each sink is the screen's own.
+        String terminal = SourceText.terminal();
+        String scroll = SourceText.code(SourceText.body(terminal, "requestScroll"));
+        assertEquals("return HeldScroll.entry(scrollScreen, lines);", scroll.substring(scroll.indexOf('{') + 1,
+                scroll.lastIndexOf('}')).trim());
+        String screen = SourceText.section(terminal, "private final HeldScroll.Screen<Connection> scrollScreen", "};");
+        assertTrue(screen.contains("public boolean held(int lines) { return scrollHeld(lines, false); }"));
+        assertTrue(screen.contains("public boolean live(Connection pane, int lines) { return scrollLive(pane, lines); }"));
+        assertTrue(screen.contains("public boolean local(Connection pane, int lines) { return scrollLocalOnly(pane, lines); }"));
+        assertTrue("the fling", terminal.contains("boolean atEdge = step != 0 && !requestScroll(step);"));
+        assertTrue("the drag", terminal.contains("scrollFraction -= lines;\n                    requestScroll(lines);"));
     }
 }

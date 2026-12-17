@@ -12,10 +12,9 @@ The rules for new tests are in [TESTING.md](../TESTING.md#source-text). In short
 - Migrated pins read source only through `testing/SourceText`, so
   `grep -rn 'SourceText\.' app/src/test` finds them, and each has a comment above it that
   points to its section below.
-- Pins in files that other open work owns still use `TerminalSource` or their own readers
+- Pins not yet migrated still use `TerminalSource` or their own readers
   (`Files.readAllBytes` on a source path). They are listed in the last section,
-  [Owned by other open work](#owned-by-other-open-work-untouched-here), and move to
-  `SourceText` when that work lands.
+  [Not yet migrated](#not-yet-migrated).
 
 A pin is retired in one of three ways:
 
@@ -37,19 +36,39 @@ A pin is retired in one of three ways:
 | `theTerminalAndHomeSetNoAlphaButTheListed` | `OfflineNeverDimsTest` |
 | `theLinkPathOpensNoDialogScrimOrOverlay` | `OfflineNeverDimsTest` |
 
-## Replaced or removed in the test-foundation cleanup
+## Retired
 
 | Was | Now |
 | --- | --- |
+| `FolderListingTest.backReturnsToTheFolderAndAFreshOpenForgetsTheWalk` | (a) `FileTrail` holds the file page's walk: `FileTrailTest` (Back newest first, a fresh open forgets, a deep walk keeps its newest 32). `RefFilesTest.aFolderListingIsReadLiveAndNeverKept` (a listing is never kept). Call sites still pinned, wiring, needs a device test: the pager's use of the trail (`FolderListingTest.thePagerKeepsTheFolderAnEntryOpensFromAndAFreshOpenForgetsTheWalk`) and the activity's Back (`FolderListingTest.systemBackStepsOutOfAFoldersEntryFirst`). |
+| `FilePagerDismissTest.anotherMachinesDocIsKeptWithItsMachineAndOpensFromThatCopyOffline` | (a) `DocReads.live` keeps a live read with the machine it is given; `DocReads.kept` opens that machine's copies offline. `DocReadsTest`, with a real `RefFiles`. Call site still pinned, wiring, needs a device test: the activity picks the doc's own machine's mirror and binding (`DocReadsTest.theActivityReadsAndKeepsByTheDocsOwnMachine`). |
+| `FilePagerDismissTest.itMovesVerticallyAndAnotherMachinesFileReadsThroughThatMachine` | Split: the slide and the cover's panel stay a pin (`FilePagerDismissTest.itMovesVerticallyAndTheCoversPanelComesBackAsItWas`). The read through another machine: `DocReadsTest.theMirrorReadsThroughItsFirstPane`, and its call site in `DocReadsTest.theActivityReadsAndKeepsByTheDocsOwnMachine`. |
+| `HostSamplingTest.aHiddenMachinesChangeNeverRebuildsTheRail` | (a) `HostSampling.Reply` reads a mirror's poll (unchanged, closed, empty, a new list with its revision) and says whether it rebuilds the rail; `HostSampling.nextPoll` times the next read. Tested in `HostSamplingTest`. Call site still pinned, wiring, needs a device test: the poll's deadline and the one guarded invalidation (`HostSamplingTest.thePollUsesTheCadenceAndOnlyAShownListRebuildsTheRail`), and the signature loop (`HostSamplingTest.theRailsSignatureSkipsMachinesItDoesNotShow`). |
+| `RailArrivalTest.cachedRowsNeverForceTheirIdOnASwitch` | (a) `RailArrival.Waiting` takes a rail tap (a live row switches with its id; a cached one switches without it and waits) and hands the waiting tap back once, to its own machine's first list. Tested in `RailArrivalTest`. Call site still pinned: `RailArrivalTest.theRailsSwitchesGoThroughTheWaitingTap`. |
+| `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) `FileRead.through` makes every `file.read` (the terminal's, the prefetch's, another machine's) and turns a session's failure into a reply by kind. `FileReadTest` throws a closed, a busy and a plain failure through it. |
+| `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
+| `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
+| `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
+| `HeldScrollEntryTest.theEntryScrollsALivePaneThroughItsSession` | (a) `HeldScrollEntryTest.aLivePaneScrollsThroughItsSession`. |
+| `HeldScrollEntryTest.theEntryScrollsALivePaneInDoubtOnThePhoneOnly` | (a) `HeldScrollEntryTest.aLivePaneInDoubtScrollsOnThePhoneOnlyAndAHeldOneStaysHeld`. |
+| `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame` | (a) The routing: `HeldScrollEntryTest` (8) runs drags and flings through `HeldScroll.entry` for every pane state, a pane that changes mid-fling, and a step nothing takes. Call site still pinned, wiring, needs a device test: `requestScroll` is only `return HeldScroll.entry(scrollScreen, lines);`, the screen's sinks, and the drag's and the fling's calls (`HeldScrollEntryTest.theActivityForwardsTheDragsAndTheFlingsStepsUnchanged`). |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
 | `AgentFooterPreferenceTest`'s `Proxy`, and reflection on `PendingClip`'s constructor | `testing/InMemoryPrefs`, and the test-side factory `dictation/PendingClips`. |
 
+The five old `HeldScrollEntryTest` cases compiled the activity's `requestScroll` and `heldFrame`
+verbatim with the JDK's compiler and loaded them by reflection.
+
+A retirement's replacement must fail on the same mutation as the pin it retires: where the
+behaviour test starts below the activity's call site, that call site keeps a narrow pin, named
+in *Now*.
+
 ## Pins left, by theme
 
 Each theme is one follow-up change. *Replace with* names the behaviour test that should take
-the pins' place. Where the logic is Android view wiring that no pure class can hold, it says
-*emulator*.
+the pins' place. Where a pin checks only Android view wiring that no pure class can hold, it
+says *wiring, needs a device test*: it stays as a pin, guarding against regressions, until
+there is an emulator test that CI runs.
 
 ### attach
 
@@ -61,34 +80,37 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 
 | Pins | Replace with |
 | --- | --- |
-| `FilePagerDismissTest` (2): the pager slides vertically, another machine's file reads through that machine and is kept under it | (a) The document's source (machine, binding, kept copy) as a pure choice. The slide direction: emulator. |
-| `FolderListingTest.backReturnsToTheFolderAndAFreshOpenForgetsTheWalk` | (a) The pager's trail (`Step` stack) as a pure class. The rule that `RefFiles` never saves a listing can be tested on `RefFiles` directly. |
-| `BeadsLinkTest.theRailShowsNoBeads` | Emulator, or (b) if it should hold for the whole app. |
-| `MdTextTest`, `TasksLookTest` (4) | WorkPanel's. Left as they are until the panel work lands. |
+| `DocReadsTest.theActivityReadsAndKeepsByTheDocsOwnMachine`: the activity reads through the doc's own machine's mirror and keeps by its binding; `FolderListingTest.thePagerKeepsTheFolderAnEntryOpensFromAndAFreshOpenForgetsTheWalk`: the pager saves the folder before an entry's read, clears the walk before a fresh read, and restores the folder on Back | Wiring, needs a device test (the call sites of `DocReads` and `FileTrail`). |
+| `FilePagerDismissTest.itMovesVerticallyAndTheCoversPanelComesBackAsItWas`: the page's vertical slide, and the cover's panel stepping aside for a file | Wiring, needs a device test: view animation and panel visibility. |
+| `FolderListingTest.systemBackStepsOutOfAFoldersEntryFirst`: Back and the edge's Back ask the file page before leaving | (a) with the rest of the terminal's Back order, when it becomes one decision. |
+| `BeadsLinkTest.theRailShowsNoBeads` | Wiring, needs a device test, or (b) if it should hold for the whole app. |
+| `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom` | (a) The link tap (bead, file on the text's own machine, web) as a pure dispatch on `MdText`. |
+| `TasksLookTest` (4) | Wiring, needs a device test, apart from the skeleton's read order, which can move to `BeadsModel`. |
 
 ### elicitation
 
 | Pins | Replace with |
 | --- | --- |
-| `ElicitationSheetTest.rowsRadiosAndButtonsAreTouchSizedAndCancelIsNotRed`: Cancel's colour, the sheet's own scrim, placement over the asking pane | Emulator. The sizes in the same test are already checked as constants. |
+| `ElicitationSheetTest.rowsRadiosAndButtonsAreTouchSizedAndCancelIsNotRed`: Cancel's colour, the sheet's own scrim, placement over the asking pane | Wiring, needs a device test. The sizes in the same test are already checked as constants. |
 
 ### fleet (rail and Home)
 
 | Pins | Replace with |
 | --- | --- |
+| `HostSamplingTest.thePollUsesTheCadenceAndOnlyAShownListRebuildsTheRail`: the poll's deadline from `HostSampling.nextPoll` and the one invalidation, behind `rebuildsRail` | Wiring, needs a device test (the call site of `HostSampling`). |
 | `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`, `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`, `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `FleetTreeTest.theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | (a) One row list (as data) built from `FleetTree` and used by both `RailController` and `HomeActivity`. Then test the rows. |
 | `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer`: the activity owns one `RailController`, and the rail's renderer and state (`refreshSidebar`, `addHostRows`, `showMachinePicker`, `createRailHostRow`, pins, the Deacon flow) live there, not in the activity | Keep while the rail is drawn by views: no behaviour test can say where code lives. Goes away with the row list below, when `RailController` renders rows it is given. |
 | `FleetSidebarTest.theActiveAgentsPathUnfoldsWhenTheRailOpensAndItsRowShows`, `RailControllerTest.aTapSelectsAndRevealsButTheRailStaysOpen` | (a) The rail's open, reveal and close as a reducer, in the style of the fold-split `SplitScreen`. |
-| `HostSamplingTest.aHiddenMachinesChangeNeverRebuildsTheRail`, `RailArrivalTest.cachedRowsNeverForceTheirIdOnASwitch` | (a) The decisions in `sampleHost` and `switchToRailPane` as pure functions next to `HostSampling` and `RailArrival`. |
-| `PendingShellTest.theStripShowsItAndItsTimerLeavesOtherHostsAlone`, `TabMenuTest.theSheetAndToolbarUseIt`, `PinnedSectionTest` (2) | Emulator for the strip and sheet layout. (a) for the open-pin check order (`Pins.verify` before `focusRemotePane`). |
+| `HostSamplingTest.theRailsSignatureSkipsMachinesItDoesNotShow`, `RailArrivalTest.theRailsSwitchesGoThroughTheWaitingTap`: wiring, needs a device test | What is left of the two pins below after their decisions moved out: the rail's signature loop and the calls into `RailArrival.Waiting`. |
+| `PendingShellTest.theStripShowsItAndItsTimerLeavesOtherHostsAlone`, `TabMenuTest.theSheetAndToolbarUseIt`, `PinnedSectionTest` (2) | Wiring, needs a device test, for the strip and sheet layout. (a) for the open-pin check order (`Pins.verify` before `focusRemotePane`). |
 
 ### held (offline)
 
 | Pins | Replace with |
 | --- | --- |
+| `HeldScrollEntryTest.theActivityForwardsTheDragsAndTheFlingsStepsUnchanged`: `requestScroll` only forwards to `HeldScroll.entry`, the screen's three sinks, the drag's and the fling's calls | Wiring, needs a device test (the call site of `HeldScroll.entry`). |
 | `CachedSwitchTest.theCachedPaneIsShownBeforeTheConnectionIsOpened`, `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2) | (a) A switch's steps (offline path, cached frame, connect on the connector, the waiting pick at every end) as a plan the activity carries out, tested like `HostLandingTest`. |
-| `OfflineNeverDimsTest` (6): the indicator lives in the tab row, a raw shell's end, the held scroll entry, no focus wash, the indicator's touches, the collapse timing | Emulator for the layout and focus. The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
-| `HeldScrollEntryTest` (5): compiles the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler, among stand-ins for the connection, the link's doubt and the three sinks, and runs drags and flings through them (loaded by reflection) | The only check that what the activity passes to `HeldScroll.scroll` (the connection's fields, the doubt, the signed step) and how its sinks forward each step are right: `HeldScrollTest` feeds the router directly. (a) once `Connection` is a class of its own: a `HeldScroll.scroll(target, doubt, lines, sink)` overload that reads the fields itself, so `requestScroll` only forwards, tested here without the compiler. |
+| `OfflineNeverDimsTest` (5): the indicator lives in the tab row, a raw shell's end, no focus wash, the indicator's touches, the collapse timing | Wiring, needs a device test (layout, focus, touch dispatch). The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
 
 ### home
 
@@ -100,17 +122,17 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 
 | Pins | Replace with |
 | --- | --- |
-| `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Emulator, since this is Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
+| `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Wiring, needs a device test: Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind` | Goes away with the fleet row list above. |
-| `OpTimingTest.theUsageLookIsTimed`, `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) A test of `UsageFeed` with a fake look. A test of the file-read worker on a closed session once it moves out of the activity. |
+| `OpTimingTest.theUsageLookIsTimed` | (a) A test of `UsageFeed` with a fake look. |
 
 ### terminal
 
 | Pins | Replace with |
 | --- | --- |
-| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | (a) Touch routing as one decision (selection, link row, renderer), in the style of `RendererTouchTest`. Emulator for the clipboard flags. |
+| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | (a) Touch routing as one decision (selection, link row, renderer), in the style of `RendererTouchTest`. The clipboard flags: wiring, needs a device test. |
 | `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes` | (a) A menu model, from the planned `MoreMenuModel`. |
-| `PinchFloorTest.theHeadersAgeIsCentredWithThePinAndItsTabsNeverWrap` | WorkPanel's. Left as it is. |
+| `PinchFloorTest.theHeadersAgeIsCentredWithThePinAndItsTabsNeverWrap` | Wiring, needs a device test: header padding and single-line tabs. |
 
 ### usage
 
@@ -118,12 +140,14 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 | --- | --- |
 | `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | (a) `UsageFeed`'s answers (kept, switched) are testable now. The menu entry follows `MoreMenuModel`. |
 
-### Owned by other open work (untouched here)
+### Not yet migrated
 
-These use `TerminalSource` or their own readers. They move to `SourceText` and get a section
-here when that work lands: `ActionBarTest`, `AgentNamesTest`, `AttachRound3Test`,
-`AttachWiringTest`, `ControlLineTest`, `CoverPageTest`, `EdgeStripTest`, `HeldFlushTest`,
-`HiddenPanelTest`, `KbTalk*Test`, `PaletteRolesTest`, `PanelClearanceTest`, `PanelModelTest`,
-`RailClicksTest`, `RailDragTest`, `RailPanelTest`, `ScreenLayoutTest`, `WorkPanelLayoutTest`,
-`composer/NativeInputTest`, and the WorkPanel pins listed above under docs and terminal
-(`docs/MdTextTest`, `docs/TasksLookTest`, `terminal/PinchFloorTest`).
+These still use `TerminalSource` or their own readers. They move to `SourceText` and get an
+entry above as their theme is worked on.
+
+- Owned by open work, not to be touched until it lands: `AgentNamesTest`, `AttachRound3Test`,
+  `AttachWiringTest`, `HeldFlushTest`, `KbTalk*Test`, `composer/NativeInputTest` (ComposerBar).
+- Free to migrate: `ActionBarTest`, `ControlLineTest`, `CoverPageTest`, `EdgeStripTest`,
+  `HiddenPanelTest`, `PaletteRolesTest`, `PanelClearanceTest`, `PanelModelTest`,
+  `RailClicksTest`, `RailDragTest`, `RailPanelTest`, `ScreenLayoutTest`, `WorkPanelLayoutTest`,
+  `docs/MdTextTest`, `docs/TasksLookTest`, `terminal/PinchFloorTest`.

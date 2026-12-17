@@ -57,25 +57,6 @@ public final class OfflineNeverDimsTest {
         return n;
     }
 
-    @Test public void aHeldFramesScrollReachesTheHeldFrame() throws IOException {
-        // The routing is HeldScroll's (HeldScrollTest); the drag and the fling use it, and
-        // its held side scrolls the phone's own rows.
-        String terminal = terminal();
-        String scroll = SourceText.code(SourceText.body(terminal, "requestScroll"));
-        assertTrue(scroll.contains("return HeldScroll.scroll("));
-        assertTrue(scroll.contains("public boolean held(int step) { return scrollHeld(step, false); }"));
-        // The entry decides nothing itself: no early return or branch can refuse a held
-        // frame before HeldScroll routes it (one return in the method; the sinks' own two).
-        String entry = scroll.substring(0, scroll.indexOf("return HeldScroll.scroll("));
-        assertEquals("requestScroll returns only HeldScroll's answer:\n" + entry, 0, count(entry, "return"));
-        for (String branch : new String[] {"if (", "if(", "switch", "while", "throw", "? false", "?false"}) {
-            assertTrue("requestScroll may not branch before HeldScroll: " + branch, !entry.contains(branch));
-        }
-        assertEquals(4, count(scroll, "return "));
-        // The drag and the fling reach it with every step.
-        assertTrue(terminal.contains("boolean atEdge = step != 0 && !requestScroll(step);"));
-    }
-
     @Test public void theTerminalSurfaceDrawsNoFocusWash() throws IOException {
         // When the keyboard's input proxy lets focus go (a shell ends, the link drops after
         // typing), focus returns to the terminal out of touch mode and Android's default focus

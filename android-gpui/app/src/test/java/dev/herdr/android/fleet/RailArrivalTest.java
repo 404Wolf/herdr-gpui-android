@@ -2,10 +2,12 @@ package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.SourceText;
-import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONArray;
 import org.junit.Test;
 
@@ -26,17 +28,66 @@ public final class RailArrivalTest {
         assertEquals("That terminal isn't on that computer any more", bare.refusal(""));
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
-    @Test public void cachedRowsNeverForceTheirIdOnASwitch() throws IOException {
-        String gta = SourceText.terminal();
-        String to = gta.substring(gta.indexOf("private void switchToRailPane("), gta.indexOf("private volatile RailArrival railArriving;"));
-        // Mirrored (live) rows open directly; cached ones switch without the id and are checked on arrival.
-        assertTrue(to.contains("if (mirrored || paneId == null || paneId.isEmpty()) { a.switchHost(host, paneId); return; }"));
-        assertTrue(to.contains("a.switchHost(host, null);"));
-        assertTrue(gta.contains("rail.checkRailArrival(current);"));
-        // The rail's own "open on another machine" paths all go through it.
-        String rail = gta.substring(gta.indexOf("private void openRailPane("), gta.indexOf("private void openRailPane(") + 400);
+    private static final JSONArray CACHED = cached();
+
+    private static JSONArray cached() {
+        try {
+            return new JSONArray("[{\"id\":\"t5\",\"created_ms\":1000,\"name\":\"phone-rail\"}]");
+        } catch (org.json.JSONException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static String neverRead(JSONArray panes) {
+        throw new AssertionError("a live row reads no cache");
+    }
+
+    @Test public void aLiveRowOpensItsTerminalDirectlyAndLeavesNothingWaiting() {
+        RailArrival.Waiting waiting = new RailArrival.Waiting();
+        assertEquals("t5", waiting.tap("server", "t5", true, () -> { throw new AssertionError("no cache"); },
+                RailArrivalTest::neverRead));
+        assertNull(waiting.arrived("server"));
+        assertEquals("a tap naming no terminal just switches", "", waiting.tap("server", "", false,
+                () -> CACHED, RailArrivalTest::neverRead));
+        assertNull(waiting.tap("server", null, false, () -> CACHED, RailArrivalTest::neverRead));
+        assertNull(waiting.arrived("server"));
+    }
+
+    @Test public void aCachedRowSwitchesWithoutItsIdAndIsCheckedOnceOnArrival() throws Exception {
+        RailArrival.Waiting waiting = new RailArrival.Waiting();
+        List<JSONArray> named = new ArrayList<>();
+        assertNull("the cached id is never forced on the switch", waiting.tap("server", "t5", false, () -> CACHED,
+                panes -> {
+                    named.add(panes);
+                    return "phone-rail";
+                }));
+        assertEquals(List.of(CACHED), named);
+        assertNull("another machine's list is not the answer", waiting.arrived("laptop"));
+        assertNull(waiting.arrived(null));
+        RailArrival arrival = waiting.arrived("server");
+        assertEquals("t5", arrival.paneId);
+        assertEquals(1000, arrival.createdMs);
+        assertEquals(RailArrival.Verdict.ENDED, arrival.check(new JSONArray("[{\"id\":\"t5\",\"created_ms\":2000}]")));
+        assertEquals("phone-rail isn't on server any more", arrival.refusal("server"));
+        assertNull("checked once", waiting.arrived("server"));
+    }
+
+    @Test public void aNewerCachedTapReplacesTheOneWaiting() {
+        RailArrival.Waiting waiting = new RailArrival.Waiting();
+        waiting.tap("server", "t5", false, () -> CACHED, panes -> "phone-rail");
+        waiting.tap("laptop", "t9", false, () -> null, panes -> "");
+        assertNull(waiting.arrived("server"));
+        RailArrival arrival = waiting.arrived("laptop");
+        assertEquals("t9", arrival.paneId);
+        assertEquals("no cache said when it was made: only its id is checked", 0, arrival.createdMs);
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void theRailsSwitchesGoThroughTheWaitingTap() {
+        String rail = SourceText.of("RailController");
+        assertTrue(rail.contains("a.switchHost(host, railArrivals.tap(host.id, paneId, mirrored, () -> {"));
+        assertTrue(SourceText.of("GpuiTerminalActivity").contains("rail.checkRailArrival(current);"));
         assertTrue(rail.contains("else switchToRailPane(host, paneId);"));
-        assertFalse(gta.contains("() -> switchHost(holder.host, holder.paneId)"));
+        assertFalse(rail.contains("() -> switchHost(holder.host, holder.paneId)"));
     }
 }

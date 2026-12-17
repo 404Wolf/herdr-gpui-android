@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # factory-setup.33 (answering an agent's question dialog from the phone) on the job's emulator.
 #   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/elicit.sh
-# A scratch herdr-core and sshd as in pr48.sh; fake-ask.py draws the agents' dialogs (Claude Code's
+# A scratch herdr-core and sshd as in keyboard-dictation.sh; fake-ask.py draws the agents' dialogs (Claude Code's
 # AskUserQuestion with two questions and a Submit tab, reported as blocked; Codex's
 # request_user_input; Gemini's AskUserDialog), no agent CLI. The app must
 # open its answer sheet by itself, send nothing while the answers are picked except the tab
@@ -18,7 +18,7 @@ SUMMARY="$EMU_OUT/summary.tsv"
 : > "$SUMMARY"
 FAILS=0
 
-# The harness below (adb wrappers, UI lookups, the scratch host, the device key) is pr48.sh's.
+# The harness below (adb wrappers, UI lookups, the scratch host, the device key) is keyboard-dictation.sh's.
 a() { timeout -k 2 90 adb -s "$ADB_SERIAL" "$@"; }
 device_alive() { [[ "$(timeout 10 adb -s "$ADB_SERIAL" get-state 2> /dev/null)" == device ]]; }
 record() { # name status detail

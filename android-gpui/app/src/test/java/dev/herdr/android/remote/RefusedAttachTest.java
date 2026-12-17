@@ -3,7 +3,6 @@ package dev.herdr.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
-import dev.herdr.android.testing.SourceText;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -18,16 +17,5 @@ public final class RefusedAttachTest {
         assertNull(HostLanding.refusedReason(null, "t1b6"));
         JSONObject bare = new JSONObject().put("refused", new JSONObject().put("terminal", "t1"));
         assertEquals("it gave no reason", HostLanding.refusedReason(bare, "t1"));
-    }
-
-    // Source-text pin: docs/source-pins.md, "remote".
-    @Test public void aFileReadOnAClosedSessionIsAnAnswerNotACrash() throws Exception {
-        // The phone crashed in prefetchRefs (11-22): sessionAction threw on a closed session
-        // inside the background prefetch, uncaught.
-        String gta = SourceText.of("GpuiTerminalActivity");
-        int read = gta.indexOf("private String readFile(Connection target, String terminal, String path, int limit) {");
-        int end = gta.indexOf("\n    }\n", read);
-        String body = gta.substring(read, end);
-        org.junit.Assert.assertTrue(body.contains("} catch (RuntimeException failed) {"));
     }
 }

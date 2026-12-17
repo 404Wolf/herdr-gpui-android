@@ -1742,35 +1742,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 // The doc's own machine (Wolf 11-22): read through that machine's mirror session,
                 // never the one on screen; nothing to read through says so.
                 HostSample mirror = hostSamples.get(hostId);
-                JSONArray panes = mirror == null ? null : mirror.panes;
-                String terminal = panes == null || panes.length() == 0 ? "" : panes.optJSONObject(0) == null ? ""
-                        : panes.optJSONObject(0).optString("id", "");
+                String terminal = mirror == null ? "" : DocReads.terminal(mirror.panes);
                 // Each read is kept with its source machine (factory-9zz.12), so it opens offline too.
                 SavedRemoteHost source = savedHost(hostId);
                 MachineKey docMachine = source == null || bindings == null ? null
                         : bindings.machine(source.id, source.connectionRevision);
                 if (mirror == null || !mirror.connected || mirror.handle <= 0 || terminal.isEmpty()) {
-                    RefFiles.Copy copy = docMachine == null || refFiles == null ? null
-                            : refFiles.open(docMachine, DOC_FILES, path, System.currentTimeMillis());
-                    if (copy == null) {
+                    java.util.function.BiFunction<String, String, String> kept =
+                            DocReads.kept(docMachine, refFiles, path, System::currentTimeMillis);
+                    if (kept == null) {
                         note("Can't reach " + hostName(hostId) + " to open that file now");
                         return;
                     }
-                    String saved = copy.reply();
-                    // A folder's entries open from their own saved copies, when there are any.
-                    filePager.open(DOC_FILES, path, 0, (t, p) -> {
-                        if (p.equals(path)) return saved;
-                        RefFiles.Copy entry = refFiles.open(docMachine, DOC_FILES, p, System.currentTimeMillis());
-                        return entry == null ? "{\"queued\":false,\"error\":\"not_saved\"}" : entry.reply();
-                    });
+                    filePager.open(DOC_FILES, path, 0, kept);
                     return;
                 }
                 final long handle = mirror.handle;
-                filePager.open(terminal, path, 0, (t, p) -> {
-                    String reply = readThrough(handle, t, p);
-                    if (docMachine != null && refFiles != null) refFiles.save(docMachine, DOC_FILES, p, reply, System.currentTimeMillis());
-                    return reply;
-                });
+                filePager.open(terminal, path, 0, DocReads.live((t, p) -> readThrough(handle, t, p), docMachine,
+                        refFiles, System::currentTimeMillis));
             }
             @Override public void openLink(String url) {
                 String lower = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
@@ -1941,17 +1930,34 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** Drag down reveals older lines: the client scrolls its own buffered rows. */
     private boolean requestScroll(int lines) {
-        final Connection target;
-        synchronized (stateLock) { target = connection; }
-        sayRoute(target);
-        return HeldScroll.scroll(shellMode(), target != null, target != null && target.isClosed(),
-                target == null ? 0 : target.remoteHandle, target != null && target.ready, linkInDoubt(target), lines,
-                new HeldScroll.Sink() {
-                    @Override public boolean held(int step) { return scrollHeld(step, false); }
-                    @Override public boolean live(int step) { return scrollLive(target, step); }
-                    @Override public boolean local(int step) { return scrollLocalOnly(target, step); }
-                });
+        return HeldScroll.entry(scrollScreen, lines);
     }
+
+    /** The terminal as a scroll step sees it: plain reads of the connection; HeldScroll decides. */
+    private final HeldScroll.Screen<Connection> scrollScreen = new HeldScroll.Screen<Connection>() {
+        @Override public Connection pane() {
+            final Connection target;
+            synchronized (stateLock) { target = connection; }
+            sayRoute(target);
+            return target;
+        }
+
+        @Override public boolean shell() { return shellMode(); }
+
+        @Override public boolean closed(Connection pane) { return pane.isClosed(); }
+
+        @Override public long remoteHandle(Connection pane) { return pane.remoteHandle; }
+
+        @Override public boolean ready(Connection pane) { return pane.ready; }
+
+        @Override public boolean inDoubt(Connection pane) { return linkInDoubt(pane); }
+
+        @Override public boolean held(int lines) { return scrollHeld(lines, false); }
+
+        @Override public boolean live(Connection pane, int lines) { return scrollLive(pane, lines); }
+
+        @Override public boolean local(Connection pane, int lines) { return scrollLocalOnly(pane, lines); }
+    };
 
     /**
      * Whether a live pane's link is in doubt (no network, or quiet just after a change): then a
@@ -2559,7 +2565,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A machine the rail doesn't show (the picker names it) is read slower: its counts, not its rows.
         boolean shown = railShows(hostId);
         if (now < sample.nextPollAt) return;
-        sample.nextPollAt = now + HostSampling.every(shown) - 500;
+        sample.nextPollAt = HostSampling.nextPoll(now, shown);
         if (sample.handle == 0) {
             if (now < sample.nextAttemptAt) return;
             try {
@@ -2593,24 +2599,27 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             }
         }
         try {
-            JSONObject state = new JSONObject(RemoteNative.poll(sample.handle, sample.revision, true));
-            if (state.optBoolean("unchanged", false)) {
-                sample.connected = true;
-                return;
-            }
-            if ("closed".equals(state.optString("state"))) throw new IllegalStateException("closed");
-            JSONArray panes = state.optJSONArray("panes");
-            if (panes != null && panes.length() > 0) {
-                sample.panes = panes;
-                sample.workspaces = state.optJSONArray("workspaces");
-                sample.tabs = state.optJSONArray("tabs");
-                sample.revision = state.optLong("token", state.optLong("revision", 0));
-                sample.connected = true;
-                // Only a machine the rail shows rebuilds it; a hidden one's new list waits for its picker.
-                if (shown) {
-                    sidebarSignature = "";
-                    if (!destroyed) runOnUiThread(() -> rail.refreshSidebar(false));
-                }
+            HostSampling.Reply reply = HostSampling.Reply.read(
+                    new JSONObject(RemoteNative.poll(sample.handle, sample.revision, true)));
+            switch (reply.kind) {
+                case UNCHANGED:
+                    sample.connected = true;
+                    return;
+                case CLOSED:
+                    throw new IllegalStateException("closed");
+                case EMPTY:
+                    return;
+                case LISTED:
+                    sample.panes = reply.panes;
+                    sample.workspaces = reply.workspaces;
+                    sample.tabs = reply.tabs;
+                    sample.revision = reply.revision;
+                    sample.connected = true;
+                    if (reply.rebuildsRail(shown)) {
+                        sidebarSignature = "";
+                        if (!destroyed) runOnUiThread(() -> rail.refreshSidebar(false));
+                    }
+                    return;
             }
         } catch (Exception | LinkageError failure) {
             closeSample(sample);
@@ -6316,40 +6325,20 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** One {@code file.read} through another machine's mirror session {@code handle}, as {@link #readFile}. */
     private static String readThrough(long handle, String terminal, String path) {
-        try {
-            JSONObject read = new JSONObject().put("op", "file.read").put("terminal", terminal).put("path", path);
-            return RemoteNative.sessionAction(handle, read.toString());
-        } catch (JSONException impossible) {
-            return "{\"queued\":false}";
-        } catch (RuntimeException failed) {
-            String kind = RemoteError.kindOf(failed);
-            return "{\"queued\":false,\"error\":\"" + (kind.isEmpty() ? "failed" : kind) + "\"}";
-        }
+        return FileRead.through(json -> RemoteNative.sessionAction(handle, json), terminal, path, 0);
     }
 
     /** The name the panel's file reads are kept under in RefFiles (only relative names need it). */
-    static final String DOC_FILES = "panel";
+    static final String DOC_FILES = DocReads.FILES;
 
     /** The cover's panel stepped aside for a file opened from it: it comes back when the file closes. */
     private boolean reopenPanelAfterFile;
 
     /** One {@code file.read} through {@code target}'s session; {@code limit} lines, 0 for the tap's whole read. */
     private String readFile(Connection target, String terminal, String path, int limit) {
-        if (target == null || target.remoteHandle == 0) {
-            return "{\"queued\":false,\"error\":\"Not connected\"}";
-        }
-        try {
-            JSONObject read = new JSONObject().put("op", "file.read").put("terminal", terminal).put("path", path);
-            if (limit > 0) read.put("limit", limit);
-            return RemoteNative.sessionAction(target.remoteHandle, read.toString());
-        } catch (JSONException impossible) {
-            return "{\"queued\":false}";
-        } catch (RuntimeException failed) {
-            // The session closed or is busy (RemoteError): a read that did not happen, never a
-            // crash of the thread asking (a background prefetch has no one to catch it).
-            String kind = RemoteError.kindOf(failed);
-            return "{\"queued\":false,\"error\":\"" + (kind.isEmpty() ? "failed" : kind) + "\"}";
-        }
+        if (target == null || target.remoteHandle == 0) return FileRead.NOT_CONNECTED;
+        final long handle = target.remoteHandle;
+        return FileRead.through(json -> RemoteNative.sessionAction(handle, json), terminal, path, limit);
     }
 
     /**

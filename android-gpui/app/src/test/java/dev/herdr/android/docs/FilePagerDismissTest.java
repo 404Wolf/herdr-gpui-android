@@ -25,21 +25,12 @@ public final class FilePagerDismissTest {
         assertFalse(FilePager.Dismiss.claims(false, -80, 5, SLOP, false, false, true));
     }
 
-    // Source-text pin: docs/source-pins.md, "docs".
-    @Test public void itMovesVerticallyAndAnotherMachinesFileReadsThroughThatMachine() throws Exception {
+    // Source-text pin: docs/source-pins.md, "docs". Where the file is read is DocReadsTest's.
+    @Test public void itMovesVerticallyAndTheCoversPanelComesBackAsItWas() {
         String pager = SourceText.of("FilePager");
         assertTrue(pager.contains("page.animate().translationY(open ? 0 : -getHeight())"));
         assertFalse("no slide from the right any more", pager.contains("translationX(open ? 0 : getWidth())"));
         String gta = SourceText.of("GpuiTerminalActivity");
-        assertTrue(gta.contains("String reply = readThrough(handle, t, p);"));
-        assertTrue("the cover's panel comes back as it was", gta.contains("toggleWorkPanel(true);") && gta.contains("reopenPanelAfterFile = true;"));
-    }
-
-    // Source-text pin: docs/source-pins.md, "docs".
-    @Test public void anotherMachinesDocIsKeptWithItsMachineAndOpensFromThatCopyOffline() throws Exception {
-        String gta = SourceText.of("GpuiTerminalActivity");
-        assertTrue(gta.contains("refFiles.save(docMachine, DOC_FILES, p, reply, System.currentTimeMillis());"));
-        assertTrue(gta.contains("refFiles.open(docMachine, DOC_FILES, path, System.currentTimeMillis())"));
-        assertTrue("the machine is the doc's own, by its binding", gta.contains("bindings.machine(source.id, source.connectionRevision)"));
+        assertTrue(gta.contains("toggleWorkPanel(true);") && gta.contains("reopenPanelAfterFile = true;"));
     }
 }

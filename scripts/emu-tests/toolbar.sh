@@ -2,7 +2,7 @@
 # The terminal's top bar at the cover's width and at the inner screen's (factory-setup.29, PR #60):
 # screenshots of the bar and its ⋮ menu, for a before/after of a toolbar change.
 #   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/toolbar.sh
-# The setup is lib-host.sh's (pr48.sh's scratch host and device key, without its dictation fixture).
+# The setup is lib-host.sh's (keyboard-dictation.sh's scratch host and device key, without its dictation fixture).
 # Screenshots and summary.tsv go to $EMU_OUT; the exit status is 1 if any check FAILed.
 fixtures() {
     # Agent A fills its screen with coloured lines (a saved grid with real output); B is a plain prompt.
@@ -57,7 +57,7 @@ fi
 
 # ---- the bar and its menu at the cover's width, then at the inner screen's ----
 # The inner screen: the Fold's own 2208 x 1840 px at the guest's own density (never a higher one,
-# see pr48.sh), about 841 dp wide, so the app takes its wide layout as on the phone.
+# see keyboard-dictation.sh), about 841 dp wide, so the app takes its wide layout as on the phone.
 bar() { # label
     local label=$1
     a shell cmd statusbar collapse > /dev/null 2>&1 || true
