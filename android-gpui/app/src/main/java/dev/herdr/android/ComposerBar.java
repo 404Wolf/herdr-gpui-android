@@ -25,6 +25,7 @@ import android.widget.LinearLayout;
 import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.composer.BarState;
 import dev.herdr.android.composer.PaneKind;
+import dev.herdr.android.composer.SendOwner;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
 import java.util.Collections;
@@ -53,21 +54,21 @@ import java.util.List;
  */
 final class ComposerBar {
     interface Host {
-        /** Queues a mailbox command for the pane on screen; false when it was not queued. */
-        boolean queue(String commandJson);
         /**
-         * Sends a finished draft to the pane on screen: at once when the link
-         * is up, or through the outbox when it is not. False keeps the draft.
+         * The owner of the draft of {@code pane} (on {@code hostId} at {@code revision}) if the
+         * connection on screen shows that pane now ({@link SendOwner#of}); null when it shows
+         * another (the draft has not caught up with a switch yet) or none.
          */
-        boolean send(String text);
+        SendOwner owner(String hostId, String revision, String pane);
         /**
-         * Step 2 of the Send handoff ({@link SendHandoff}): holds {@code text} under submission
-         * {@code id} durably, then acts on it (typed at once in the live pane, or kept). False
-         * when it was not held: the draft stays.
+         * Step 2 of the Send handoff ({@link SendHandoff}): holds {@code text}, {@code owner}'s
+         * draft, under submission {@code id} durably, then acts on it (typed at once in the live
+         * pane, or kept); for {@code owner} only. False when it was not held (or that pane is no
+         * longer the one on screen): the draft stays.
          */
-        default boolean send(String text, String id) { return send(text); }
+        boolean send(String text, String id, SendOwner owner);
         /**
-         * Step 4 of the Send handoff: message {@code id}, held by {@link #send(String, String)},
+         * Step 4 of the Send handoff: message {@code id}, held by {@link #send},
          * may now be acted on (typed at once when its pane is live): its draft's clear is on disk.
          */
         default void act(String id) { }
@@ -75,10 +76,10 @@ final class ComposerBar {
         default boolean queuedEditable(String id) { return queuedText(id) != null; }
         /** Whether submission {@code id} was ever held (it is, or it left after being held). */
         default boolean queuedKnown(String id) { return queuedText(id) != null; }
-        /** Sends Enter as a terminal key, with the toolbar's usual Enter behaviour. */
-        void enterKey();
-        /** Types this pane's held messages now, oldest first, each once; false when none is held here. */
-        default boolean flushHeld() { return false; }
+        /** Sends Enter as a terminal key into {@code owner}'s pane, with the toolbar's usual Enter behaviour. */
+        void enterKey(SendOwner owner);
+        /** Types {@code owner}'s pane's held messages now, oldest first, each once; false when none is held there. */
+        boolean flushHeld(SendOwner owner);
         /** Hides the on-screen keyboard, whichever view owns it. */
         void hideKeyboard();
         /** Typing into the draft began or ended: the tabletop key deck makes way for it ({@link BarLayout}). */
@@ -343,7 +344,10 @@ final class ComposerBar {
         }
 
         @Override public void enter() {
-            ComposerBar.this.enter();
+            // A Send tapped while the words were still coming: for the pane it was tapped in.
+            SendOwner owner = deferredOwner;
+            deferredOwner = null;
+            ComposerBar.this.enter(owner);
         }
 
         @Override public void notice(String text) {
@@ -725,7 +729,7 @@ final class ComposerBar {
         enter.setFocusable(false);
         enter.setSaveEnabled(false);
         enter.setContentDescription("Enter");
-        enter.setOnClickListener(v -> host.enterKey());
+        enter.setOnClickListener(v -> host.enterKey(ownerNow()));
         LinearLayout.LayoutParams enterParams = new LinearLayout.LayoutParams(-2, dp(48));
         enterParams.setMargins(dp(2), 0, dp(6), 0);
         bar.addView(enter, enterParams);
@@ -979,7 +983,10 @@ final class ComposerBar {
                 insertingNewline = false;
             }
         } else if (EnterPaths.sendsOnKey(event.getKeyCode(), event.getAction(), false)) {
-            field.post(this::enter);
+            // The owner of the draft this Enter was pressed in, read now: the posted send declines
+            // if the composer has moved to another pane's draft by the time it runs.
+            SendOwner owner = ownerNow();
+            field.post(() -> enter(owner));
         }
         return true;
     }
@@ -1731,7 +1738,9 @@ final class ComposerBar {
                 if (withoutNewline != null) {
                     showText(withoutNewline);
                     drafts.edit(withoutNewline);
-                    edit.post(ComposerBar.this::enter);
+                    // As a pressed Enter: for the draft it was typed into, read now.
+                    SendOwner owner = ownerNow();
+                    edit.post(() -> enter(owner));
                     return;
                 }
                 // A backspace into a chip takes the whole chip; its text is
@@ -1870,19 +1879,27 @@ final class ComposerBar {
     }
 
     /**
-     * Enter: while recording, finish the utterance and send it; with a draft,
-     * queue it as one paste plus Enter; otherwise Enter goes to the program.
+     * Enter for {@code owner} (read with the draft at the tap): while recording, finish the
+     * utterance and send it; with a draft, queue it as one paste plus Enter; otherwise Enter goes
+     * to the program. Only into {@code owner}'s pane: none (another pane was on screen at the
+     * tap), or a draft on screen that is no longer its, keeps the draft.
      */
-    private void enter() {
+    private void enter(SendOwner owner) {
         switch (routing.enterFor(dictationState)) {
             case STOP_THEN_SEND:
+                deferredOwner = owner;
                 routing.sendWhenDone();
                 dictation.stop();
                 return;
             case SEND_WHEN_DONE:
+                deferredOwner = owner;
                 routing.sendWhenDone();
                 return;
             default:
+        }
+        if (owner == null || !owner.ownsDraft(drafts.host(), drafts.connectionRevision(), drafts.pane())) {
+            host.notice(NOT_ITS_PANE);
+            return;
         }
         if (typing()) {
             // Commit the keyboard's underlined word into the draft before reading it.
@@ -1898,8 +1915,8 @@ final class ComposerBar {
             // its running turn; Claude Code and Antigravity queue them and their send-now key
             // sends them at once). Nothing held: the key that submits to the pane's program
             // (Antigravity's Ctrl+Enter, else Enter).
-            if (composing && host.flushHeld()) return;
-            host.enterKey();
+            if (composing && host.flushHeld(owner)) return;
+            host.enterKey(owner);
             return;
         }
         // The durable handoff (§3.2): the exact text is on disk as a draft or as a held
@@ -1914,7 +1931,7 @@ final class ComposerBar {
             }
 
             @Override public boolean holdMessage(SendHandoff.Record r) {
-                return host.send(r.text, r.id);
+                return host.send(r.text, r.id, owner);
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
@@ -1941,6 +1958,35 @@ final class ComposerBar {
         transcribedOnPhone = false;
         nothingHeard = null;
         showText("");
+    }
+
+    /** A Send or Enter tapped now: for the pane whose draft is on screen, if it is the one shown. */
+    private void enter() {
+        enter(ownerNow());
+    }
+
+    /** The owner of the draft on screen, read with it: null while the screen shows another pane. */
+    private SendOwner ownerNow() {
+        return host.owner(drafts.host(), drafts.connectionRevision(), drafts.pane());
+    }
+
+    /** The owner read at an Enter that waits for the end of a dictation; null for none. */
+    private SendOwner deferredOwner;
+
+    static final String NOT_ITS_PANE = "Not sent: the pane on screen changed; the draft is kept";
+
+    /**
+     * {@code text}, sent for {@code pane} on {@code hostId}, was refused before it was typed (that
+     * pane was switched away from while it waited): it goes back to the end of that pane's draft,
+     * or, when that draft could not be saved with it, beside it as an offered piece of its own.
+     */
+    void unsent(String hostId, String pane, String text) {
+        String onHost = hostId == null ? "" : hostId;
+        // A draft that would grow past what can be saved keeps it as an offered piece instead.
+        boolean appended = drafts.giveBack(onHost, pane, text);
+        commitDrafts(drafts.encode());
+        if (appended && onHost.equals(drafts.host()) && pane.equals(drafts.pane())) showText(drafts.text());
+        host.notice("Not sent: the pane changed or the link dropped before it was typed; it is back in its draft");
     }
 
     /** The draft changed under us (dictation, a pane switch): the field and the ghost follow. */

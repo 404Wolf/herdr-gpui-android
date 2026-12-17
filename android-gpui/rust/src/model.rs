@@ -7,7 +7,9 @@ use std::{collections::VecDeque, sync::Arc};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const MAX_COMMANDS: usize = 64;
-pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 128;
+pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 128 + MAX_OWNER_PANE * 6 + 64;
+/// The longest pane id an owned composer command may name (its envelope above).
+pub const MAX_OWNER_PANE: usize = 256;
 pub const MAX_TEXT_BYTES: usize = 65_536;
 pub const MAX_SUBMIT_BYTES: usize = 4_096;
 pub const MAX_SNAPSHOT_BYTES: usize = 524_288;
@@ -675,17 +677,45 @@ pub enum Command {
     /// it) followed by Enter, in one FIFO slot so nothing can interleave.
     Compose {
         text: String,
+        /// The pane its draft was typed for, checked at the tap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<Owner>,
     },
     /// The composer's Enter button: the key that submits what the prompt
     /// holds to the program on screen (Antigravity's Ctrl+Enter, else
     /// Enter), chosen where it is written (`provider.rs`). A raw Enter is
     /// `Keys` with "enter". A struct with no fields, so that an unknown field
     /// is refused (serde lets a tagged unit variant ignore them).
-    Enter {},
+    Enter {
+        /// The pane it was tapped for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<Owner>,
+    },
+}
+
+/// The pane and attach a composer Send or Enter was made for: the pane whose
+/// draft it came from, on screen at the tap. It is written into that attach
+/// or refused, never into a pane switched to while it waited in the queue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub pane: String,
+    pub attach: u64,
 }
 
 impl Command {
+    /// The pane and attach a composer command must be written into, if it names one.
+    pub fn owner(&self) -> Option<&Owner> {
+        match self {
+            Self::Compose { owner, .. } | Self::Enter { owner } => owner.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.owner().is_some_and(|owner| owner.pane.is_empty() || owner.pane.len() > MAX_OWNER_PANE) {
+            return Err(Error::InvalidCommand);
+        }
         match self {
             Self::Text { text } if text.is_empty() || text.len() > MAX_TEXT_BYTES => {
                 Err(Error::InvalidText)
@@ -699,7 +729,7 @@ impl Command {
             {
                 Err(Error::InvalidCommand)
             }
-            Self::Compose { text } if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES => {
+            Self::Compose { text, .. } if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES => {
                 Err(Error::InvalidText)
             }
             Self::Keys { keys }
@@ -3042,10 +3072,23 @@ mod tests {
             Err(Error::InvalidCommand)
         ));
         // The composer's Enter button: no fields of its own.
-        assert_eq!(parse_command(r#"{"type":"enter"}"#).unwrap(), Command::Enter {});
+        assert_eq!(parse_command(r#"{"type":"enter"}"#).unwrap(), Command::Enter { owner: None });
+        // Owned: the pane and attach it was tapped for, nothing else.
+        let owner = Some(Owner { pane: "t1".into(), attach: 4 });
+        assert_eq!(
+            parse_command(r#"{"type":"enter","owner":{"pane":"t1","attach":4}}"#).unwrap(),
+            Command::Enter { owner: owner.clone() }
+        );
+        assert_eq!(
+            parse_command(r#"{"type":"compose","text":"hi","owner":{"pane":"t1","attach":4}}"#).unwrap(),
+            Command::Compose { text: "hi".into(), owner }
+        );
         for bad in [
             r#"{"type":"enter","keys":["enter"]}"#,
             r#"{"type":"enter","text":"x"}"#,
+            r#"{"type":"enter","owner":{"pane":"t1"}}"#,
+            r#"{"type":"enter","owner":{"pane":"t1","attach":4,"epoch":1}}"#,
+            r#"{"type":"text","text":"x","owner":{"pane":"t1","attach":4}}"#,
             r#"{"type":"text","text":"x","submit":true}"#,
             r#"{"type":"keys","keys":["ctrl+c"],"text":"x"}"#,
             r#"{"type":"keys","keys":["C-c"]}"#,
@@ -3066,7 +3109,8 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"compose","text":"two\nlines"}"#).unwrap(),
             Command::Compose {
-                text: "two\nlines".into()
+                text: "two\nlines".into(),
+                owner: None,
             }
         );
         for bad in [
@@ -3079,9 +3123,24 @@ mod tests {
         }
         let long = serde_json::to_string(&Command::Compose {
             text: "a".repeat(MAX_TEXT_BYTES + 1),
+            owner: None,
         })
         .unwrap();
         assert!(matches!(parse_command(&long), Err(Error::InvalidText)));
+        // The longest text, every byte escaped, still fits with the longest owner, escaped too.
+        let owned = |pane: String| {
+            let text = "\\u0001".repeat(MAX_TEXT_BYTES);
+            let pane = "\\u0041".repeat(pane.len());
+            format!(r#"{{"type":"compose","text":"{text}","owner":{{"pane":"{pane}","attach":18446744073709551615}}}}"#)
+        };
+        let widest = owned("p".repeat(MAX_OWNER_PANE));
+        assert!(widest.len() <= MAX_COMMAND_JSON);
+        assert!(parse_command(&widest).is_ok(), "the owner never costs a message its room");
+        let over = serde_json::to_string(&Command::Enter {
+            owner: Some(Owner { pane: "p".repeat(MAX_OWNER_PANE + 1), attach: 1 }),
+        })
+        .unwrap();
+        assert!(matches!(parse_command(&over), Err(Error::InvalidCommand)));
         for invalid in ["", "x\ny", "x\ry", "x\ty", "x\u{2028}y", "x\u{2029}y"] {
             let json = serde_json::to_string(&submit(invalid)).unwrap();
             assert!(matches!(parse_command(&json), Err(Error::InvalidCommand)));
