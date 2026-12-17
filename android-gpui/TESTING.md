@@ -9,7 +9,7 @@ Commands below run from the repository root unless they say otherwise.
 | --- | --- | --- | --- |
 | JVM unit tests | `app/src/test/java` | The app's decisions (queues, drafts, routing, layout numbers, parsing), on plain Java classes with no device | `just phone-test-jvm` |
 | Native crate tests | `rust/` | The GPUI client's Rust side: the remote transport, session state, the golden cases' source | `just phone-test-rust` |
-| Host script checks | `scripts/test-*.py`, `tests/run-ime.sh`, `../android/tests/run.sh` | Release tooling, the IME action policy, the shared Java core in `../android` | As in `.github/workflows/android.yml`'s *Host regressions* step |
+| Host script checks | `scripts/test-*.py`, `../android/tests/run.sh` | Release tooling, the shared Java core in `../android` | As in `.github/workflows/android.yml`'s *Host regressions* step |
 | VM runtime tests | `vm-tests/` | The real APK on an emulator: the activity starts, JNI loads, frames paint, keys arrive | [`vm-tests/README.md`](vm-tests/README.md); needs a disposable emulator |
 | On a phone | by hand | Fonts, touch, the keyboard, folding | Device notes in [`TITAN-2-ELITE.md`](TITAN-2-ELITE.md) and the release notes |
 
