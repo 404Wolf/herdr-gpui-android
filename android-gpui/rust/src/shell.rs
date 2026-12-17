@@ -4,9 +4,9 @@
 use crate::{
     model::{self, Command, Palette},
     remote::{self, Error, Result},
-    submit::Submit,
+    provider::Key,
 };
-use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme, Then};
+use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
 use std::{
     collections::HashMap,
@@ -161,43 +161,17 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Text { text } => session.type_text(text),
         Command::Keys { keys } => keys.iter().all(|key| send_key(session, key)),
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
-        Command::Compose { text } => compose(session, text, Submit::Enter),
+        Command::Compose { text } => compose(session, text, Key::Enter),
+        Command::Enter {} => session.key(&Key::Enter.press()),
         Command::Close => false,
     }
 }
 
-/// A composer message: one paste, then submitted as `submit` says. For
-/// Antigravity the decision runs on the input thread behind the paste, with
-/// the screen as the paste left it; Escape, the pause and Enter go in order,
-/// so no other input lands between them.
-pub(crate) fn compose(session: &Session, text: &str, submit: Submit) -> bool {
-    if !session.paste(text) {
-        return false;
-    }
-    let enter = match submit {
-        Submit::Enter => return send_key(session, "enter"),
-        Submit::AfterPaste => session.key_bytes(&KeyPress {
-            key: "enter".into(),
-            control: false,
-            alt: false,
-            shift: false,
-            text: None,
-        }),
-    };
-    let Some(enter) = enter else {
-        return false;
-    };
-    session.then(move |live| {
-        if crate::submit::leaves_insert_after_paste(|| live.text()) {
-            vec![
-                Then::Write(live.escape_bytes()),
-                Then::Pause(crate::submit::ESCAPE_GAP),
-                Then::Write(enter),
-            ]
-        } else {
-            vec![Then::Write(enter)]
-        }
-    })
+/// A composer message: one paste, then `submit`, the key that submits to
+/// the program on screen (`provider::Input::submit`), encoded for the
+/// keyboard mode the program asked for.
+pub(crate) fn compose(session: &Session, text: &str, submit: Key) -> bool {
+    session.paste(text) && session.key(&submit.press())
 }
 
 /// One of the app's key names (see `model::valid_key`) as a terminal key.
@@ -226,8 +200,7 @@ fn send_key(session: &Session, name: &str) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::{Command, close, compose, input, send, theme};
-    use crate::submit::{ESCAPE_GAP, PASTE_GAP, Submit};
-    use std::time::Instant;
+    use crate::provider::Key;
     use crate::{model, remote::Error};
     use gpui_rio::Session;
     use std::{io::Read, os::unix::net::UnixStream, time::Duration};
@@ -278,21 +251,20 @@ mod tests {
                 text: "a\nb\x1b".into()
             }
         ));
-        let expected = "\x03\x1b\x1bx y7\x1b[Z\x1b[A\x1b[15~\x7fls\réa\rb\r".as_bytes();
+        // The composer's Enter button: a shell's submit key is Enter.
+        assert!(send(&session, &Command::Enter {}));
+        let expected = "\x03\x1b\x1bx y7\x1b[Z\x1b[A\x1b[15~\x7fls\réa\rb\r\r".as_bytes();
         let mut received = vec![0; expected.len()];
         remote.read_exact(&mut received).unwrap();
         assert_eq!(received, expected);
     }
 
-    /// A live-only composer message to an idle Antigravity: the screen as
-    /// the paste left it decides. Normal mode before, Insert after (the paste
-    /// switched modes): Escape, then Enter as a write of its own after the
-    /// gap, so the program never reads ESC CR (Alt+Enter, a newline). Still
-    /// Normal after it: Enter alone. Input typed meanwhile waits its turn.
-    /// Raw keys are as before, Escape and Enter included, and so is a plain
-    /// compose.
+    /// A composer message ends in the provider's submit key, encoded for
+    /// the keyboard mode the program asked for: Antigravity's Ctrl+Enter is
+    /// xterm's modifyOtherKeys form until it pushes the kitty keyboard
+    /// protocol, then CSI 13;5u. Its send-now Alt+M likewise. Never Escape.
     #[test]
-    fn a_compose_to_antigravity_decides_after_the_paste() {
+    fn a_compose_ends_in_the_submit_key_for_the_keyboard_mode() {
         use std::io::Write;
         let (local, mut remote) = UnixStream::pair().unwrap();
         local
@@ -314,34 +286,62 @@ mod tests {
         let mut read = |expected: &[u8]| {
             let mut received = vec![0; expected.len()];
             remote.read_exact(&mut received).unwrap();
-            assert_eq!(received, expected);
-            Instant::now()
+            assert_eq!(received, expected, "{}", String::from_utf8_lossy(&received));
         };
-        let normal = b"\x1b[H\x1b[2J> \r\n? for shortcuts";
-        let insert = b"\x1b[H\x1b[2J> one\r\n-- INSERT --  ? for shortcuts";
-        draw.write_all(normal).unwrap();
-        assert!(compose(&session, "one\ntwo", Submit::AfterPaste));
-        assert!(send(&session, &Command::Text { text: "z".into() }));
-        let pasted = read(b"one\rtwo");
-        draw.write_all(insert).unwrap();
-        let escaped = read(b"\x1b");
-        assert!(escaped.duration_since(pasted) >= PASTE_GAP);
-        // Enter waits the whole gap behind Escape; the typed z after it.
-        assert!(read(b"\r").duration_since(escaped) >= ESCAPE_GAP);
-        read(b"z");
-        // Normal mode stays: Enter alone.
-        draw.write_all(normal).unwrap();
-        assert!(compose(&session, "a", Submit::AfterPaste));
+        let alt_m = Command::Keys { keys: vec![Key::AltM.name().into()] };
+        assert!(compose(&session, "one\ntwo", Key::CtrlEnter));
+        read(b"one\rtwo\x1b[27;5;13~");
+        assert!(send(&session, &alt_m));
+        read(b"\x1bm");
+        assert!(compose(&session, "a", Key::Enter));
         read(b"a\r");
-        assert!(compose(&session, "a\nb", Submit::Enter));
-        read(b"a\rb\r");
-        assert!(send(
-            &session,
-            &Command::Keys {
-                keys: ["esc", "enter"].map(String::from).to_vec()
+        // The program pushes the kitty keyboard protocol (disambiguate).
+        draw.write_all(b"\x1b[>1u").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while session.key_bytes(&Key::CtrlEnter.press()).is_none_or(|b| b != b"\x1b[13;5u") {
+            assert!(std::time::Instant::now() < deadline, "the kitty protocol never took effect");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(compose(&session, "b", Key::CtrlEnter));
+        read(b"b\x1b[13;5u");
+        assert!(send(&session, &alt_m));
+        read(b"\x1b[109;3u");
+        assert!(compose(&session, "c", Key::Enter));
+        read(b"c\r");
+    }
+
+    /// Alt+letter is ESC and the key, unless the program pushed a kitty
+    /// flag that replaces it: disambiguation (1) or all keys as escape codes
+    /// (8). Alternate keys (4) alone only adds fields to keys already
+    /// reported as CSI u, so Alt+X stays ESC x.
+    #[test]
+    fn alt_keys_follow_only_the_kitty_flags_that_replace_esc_prefixes() {
+        use std::io::Write;
+        for (flags, expected) in [
+            (&b""[..], &b"\x1bx"[..]),
+            (b"\x1b[>4u", b"\x1bx"),
+            (b"\x1b[>1u", b"\x1b[120;3u"),
+            (b"\x1b[>8u", b"\x1b[120;3u"),
+            (b"\x1b[>5u", b"\x1b[120;3u"),
+        ] {
+            let (local, mut remote) = UnixStream::pair().unwrap();
+            local.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            remote.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let session = Session::start(local.try_clone().unwrap(), local, |_, _| {}, theme(&model::palette()), 80, 24).unwrap();
+            // A marker after the flags: once it is on screen, the flags took effect.
+            remote.write_all(flags).unwrap();
+            remote.write_all(b"ready").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !session.live_screen_text().contains("ready") {
+                assert!(std::time::Instant::now() < deadline, "never drew");
+                std::thread::sleep(Duration::from_millis(5));
             }
-        ));
-        read(b"\x1b\r");
+            let alt_x = Command::Keys { keys: vec!["alt+x".into()] };
+            assert!(send(&session, &alt_x));
+            let mut received = vec![0; expected.len()];
+            remote.read_exact(&mut received).unwrap();
+            assert_eq!(received, expected, "{}", String::from_utf8_lossy(flags));
+        }
     }
 
     #[test]

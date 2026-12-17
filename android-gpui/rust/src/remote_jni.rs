@@ -433,6 +433,25 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_compose(
     };
     result_string(&mut env, remote::compose(handle as u64, attach as u64, &text))
 }
+/// The send-now key of `provider` (its view name) pressed on the attach
+/// `attach` only, while that agent still works and within `within_ms` (see
+/// `remote::press`). Blocks: Java calls it from a worker thread.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_press(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    attach: jlong,
+    provider: JString<'_>,
+    within_ms: jlong,
+) -> jstring {
+    let Some(provider) = read(&mut env, &provider, 32) else {
+        return std::ptr::null_mut();
+    };
+    let within = std::time::Duration::from_millis(u64::try_from(within_ms).unwrap_or(0));
+    result_string(&mut env, remote::press(handle as u64, attach as u64, &provider, within))
+}
 /// A bounded transcript read of the pane `terminal` (see `remote::read_transcript`).
 /// Blocks: Java calls it from a worker thread.
 #[allow(unsafe_code)]

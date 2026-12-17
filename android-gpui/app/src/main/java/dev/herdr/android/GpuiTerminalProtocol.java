@@ -63,6 +63,9 @@ final class GpuiTerminalProtocol {
             if (text.trim().isEmpty()) throw invalid();
             return new Command(type, text, Collections.<String>emptyList());
         }
+        if ("enter".equals(type) && text == null && keys == null) {
+            return new Command(type, null, Collections.<String>emptyList());
+        }
         if ("keys".equals(type) && text == null && keys != null) {
             return new Command(type, null, KeyChord.validate(keys));
         }
