@@ -55,7 +55,8 @@ public final class PaneProvider {
         return NONE;
     }
 
-    static PaneProvider of(JSONObject pane) {
+    public static PaneProvider of(JSONObject pane) {
+        if (pane == null) return NONE;
         return new PaneProvider(Name.of(pane.optString("provider", "")), pane.optString("send_now", ""),
                 pane.optString("prompt", "other"));
     }

@@ -2,6 +2,7 @@ package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -72,5 +73,22 @@ public final class AgentHistoryTest {
         assertFalse(keeper.readHistory(link, other, agent));
         assertFalse("no agent, no ask", keeper.readHistory(link, other, null));
         assertEquals(3, wire.asked.size());
+    }
+
+    @Test public void aReplyWithoutAListIsNoInventoryAndDeletesNothing() throws Exception {
+        Transcripts store = new Transcripts(dir.getRoot());
+        store.start();
+        Wire wire = new Wire();
+        TranscriptKeeper keeper = new TranscriptKeeper(store, Runnable::run, Runnable::run, wire, () -> 0, () -> 1_000);
+        TranscriptKeeper.Link link = new TranscriptKeeper.Link(1, 1, A, true, false, "t5", 0, new JSONArray());
+        wire.replies.add("{\"queued\":true,\"path\":\"p\",\"key\":\"10:20\",\"text\":\"› hi\\n\",\"truncated\":false}");
+        assertTrue(keeper.readHistory(link, TranscriptKey.of(A, "t5", 7L, INC), new String[] {"codex", SESSION}));
+        JSONArray list = new JSONArray().put(new JSONObject().put("id", "t5").put("created_ms", 7).put("incarnation", INC));
+        keeper.listed(A, 1, list);
+        assertNotNull(store.proven(A, "t5"));
+        keeper.listed(A, 2, null);
+        assertNotNull("no list: the copy stays", store.proven(A, "t5"));
+        keeper.listed(A, 3, new JSONArray());
+        assertNull("a list without it: the copy goes", store.proven(A, "t5"));
     }
 }

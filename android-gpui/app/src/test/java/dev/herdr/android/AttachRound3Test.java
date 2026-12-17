@@ -99,7 +99,7 @@ public final class AttachRound3Test {
 
     @Test public void draftsAreScopedToTheHostThatOwnsThePane() throws Exception {
         String activity = source("GpuiTerminalActivity");
-        assertTrue(activity.contains("composer.setPane(current == null ? \"\" : current.hostId"));
+        assertTrue(activity.contains("onHost = current == null ? \"\" : current.hostId;"));
         assertTrue(source("ComposerBar").contains("drafts.setHost("));
         assertTrue("the completion appends under the host that received the image",
                 activity.contains("composer.appendAttachment(target.host, target.revision, target.pane"));
