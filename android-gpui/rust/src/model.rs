@@ -682,7 +682,22 @@ pub enum Command {
     /// `Keys` with "enter". A struct with no fields, so that an unknown field
     /// is refused (serde lets a tagged unit variant ignore them).
     Enter {},
+    /// The composer's input for one pane: `command` (a compose, its Enter
+    /// button, or keys), typed for `pane` on the attach `attach` and written
+    /// there or not at all. It keeps its place in this one FIFO, so it never
+    /// overtakes a key queued before it; the Java pump reports `id`'s outcome.
+    Owned {
+        pane: String,
+        attach: u64,
+        id: String,
+        command: Box<Command>,
+    },
 }
+
+/// The longest id an owned command carries (a UUID is 36).
+pub const MAX_OWNED_ID: usize = 64;
+/// The longest pane id an owned command names.
+pub const MAX_OWNED_PANE: usize = 256;
 
 impl Command {
     pub fn validate(&self) -> Result<()> {
@@ -706,6 +721,22 @@ impl Command {
                 if keys.is_empty() || keys.len() > 16 || !keys.iter().all(|key| valid_key(key)) =>
             {
                 Err(Error::InvalidKeys)
+            }
+            Self::Owned { pane, attach, id, command } => {
+                let plain_id = !id.is_empty()
+                    && id.len() <= MAX_OWNED_ID
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                let plain_pane = !pane.is_empty()
+                    && pane.len() <= MAX_OWNED_PANE
+                    && !pane.chars().any(char::is_control);
+                let ownable = matches!(
+                    **command,
+                    Self::Compose { .. } | Self::Enter {} | Self::Keys { .. }
+                );
+                if !plain_id || !plain_pane || *attach == 0 || !ownable {
+                    return Err(Error::InvalidCommand);
+                }
+                command.validate()
             }
             _ => Ok(()),
         }
@@ -2038,6 +2069,66 @@ mod tests {
             parse_surface(&" ".repeat(MAX_SNAPSHOT_BYTES + 1)),
             Err(Error::InvalidText)
         ));
+    }
+
+    #[test]
+    fn an_owned_command_carries_its_pane_attach_and_id_and_owns_only_input() {
+        let owned = parse_command(
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"0f1e-2d","command":{"type":"compose","text":"hi"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            owned,
+            Command::Owned {
+                pane: "t5".into(),
+                attach: 7,
+                id: "0f1e-2d".into(),
+                command: Box::new(Command::Compose { text: "hi".into() }),
+            }
+        );
+        // The pump reads back exactly what was queued.
+        assert_eq!(parse_command(&serde_json::to_string(&owned).unwrap()).unwrap(), owned);
+        for inner in [r#"{"type":"enter"}"#, r#"{"type":"keys","keys":["enter"]}"#] {
+            let json = format!(r#"{{"type":"owned","pane":"t5","attach":7,"id":"a","command":{inner}}}"#);
+            assert!(parse_command(&json).is_ok(), "refused {json}");
+        }
+        for bad in [
+            r#"{"type":"owned","pane":"t5","attach":0,"id":"a","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"","attach":7,"id":"a","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a/b","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a","command":{"type":"close"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a","command":{"type":"text","text":"x"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a","command":{"type":"compose","text":" "}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a","command":{"type":"owned","pane":"t5","attach":7,"id":"b","command":{"type":"enter"}}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a","command":{"type":"enter"},"extra":1}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"id":"a"}"#,
+        ] {
+            assert!(parse_command(bad).is_err(), "accepted {bad}");
+        }
+        let long_id = format!(
+            r#"{{"type":"owned","pane":"t5","attach":7,"id":"{}","command":{{"type":"enter"}}}}"#,
+            "a".repeat(MAX_OWNED_ID + 1)
+        );
+        assert!(parse_command(&long_id).is_err());
+    }
+
+    #[test]
+    fn owned_input_keeps_its_place_behind_keys_queued_before_it() {
+        let mut box_ = Mailbox::default();
+        box_.set_active(10, true);
+        box_.enqueue(10, Command::Keys { keys: vec!["ctrl+c".into()] }).unwrap();
+        let owned = Command::Owned {
+            pane: "t5".into(),
+            attach: 7,
+            id: "a".into(),
+            command: Box::new(Command::Enter {}),
+        };
+        box_.enqueue(10, owned.clone()).unwrap();
+        box_.enqueue(10, text("after")).unwrap();
+        assert_eq!(box_.take_command(10), Some(Command::Keys { keys: vec!["ctrl+c".into()] }));
+        assert_eq!(box_.take_command(10), Some(owned));
+        assert_eq!(box_.take_command(10), Some(text("after")));
     }
 
     #[test]

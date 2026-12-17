@@ -3930,6 +3930,37 @@ mod connection_tests {
         assert!(matches!(input_on(&owner, "t2", r#"{"type":"enter"}"#), Err(Error::StaleTarget)));
         fixture.finish();
     }
+    /// The composer's input typed for one pane on one attach: written there
+    /// as its plain command would be, and while another attach (or pane) is on
+    /// screen not at all, answered `stale` rather than as a broken link.
+    #[test]
+    fn owned_input_is_written_only_on_the_attach_it_was_typed_for() {
+        use crate::remote::input_on;
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let owner = fixture.owner.clone();
+        let attach = fixture.attach();
+        let owned = |pane: &str, attach: u64, inner: &str| {
+            format!(r#"{{"type":"owned","pane":"{pane}","attach":{attach},"id":"a1","command":{inner}}}"#)
+        };
+        let stale = r#"{"queued":false,"stale":true}"#;
+        assert_eq!(input_on(&owner, "t1", &owned("t1", attach + 1, r#"{"type":"enter"}"#)).unwrap(), stale);
+        assert_eq!(input_on(&owner, "t2", &owned("t2", attach, r#"{"type":"enter"}"#)).unwrap(), stale);
+        assert_eq!(input_on(&owner, "t1", &owned("t2", attach, r#"{"type":"enter"}"#)).unwrap(), stale);
+        // Its own attach: the agent's submit key, and it is the first thing written.
+        assert_eq!(
+            input_on(&owner, "t1", &owned("t1", attach, r#"{"type":"enter"}"#)).unwrap(),
+            r#"{"queued":true}"#
+        );
+        assert_eq!(fixture.next().1, b"\x1b[27;5;13~");
+        assert_eq!(
+            input_on(&owner, "t1", &owned("t1", attach, r#"{"type":"compose","text":"hi"}"#)).unwrap(),
+            r#"{"queued":true}"#
+        );
+        assert_eq!(fixture.next().1, b"\x1b[200~hi\x1b[201~");
+        assert_eq!(fixture.next().1, b"\x1b[27;5;13~");
+        fixture.finish();
+    }
     /// The send-now key after a flush is written only while its intent
     /// holds where it is written: the attach tapped over is still on screen,
     /// its pane still runs that agent, still working, before the deadline.

@@ -163,7 +163,8 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
         Command::Compose { text } => compose(session, text, Key::Enter),
         Command::Enter {} => session.key(&Key::Enter.press()),
-        Command::Close => false,
+        // Written only by the remote session, which checks its pane and attach first.
+        Command::Close | Command::Owned { .. } => false,
     }
 }
 

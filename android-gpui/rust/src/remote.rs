@@ -1048,13 +1048,37 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
 }
 /// [`input`] on a session already found. The composer's message and its
 /// Enter button take the submit key of the agent the view shows there.
+///
+/// An owned command ([`model::Command::Owned`]) was typed for one pane on
+/// one attach: it is written only while that attach is the one on screen,
+/// painted and ready, checked under the lock the write takes, and otherwise
+/// answers `{"queued":false,"stale":true}` with nothing written; the link
+/// itself is fine, so that is no error.
 pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
+    let command = model::parse_command(raw)?;
     let state = lock(&owner.state);
-    if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
-        return Err(Error::StaleTarget);
-    }
+    let command = match command {
+        model::Command::Owned { pane, attach, command, .. } => {
+            let here = pane == terminal
+                && state.view["pane_id"] == pane.as_str()
+                && state.render_id == attach
+                && state.painted
+                && state.view["state"] == "ready"
+                && state.terminal.is_some();
+            if !here {
+                return Ok(json!({"queued":false,"stale":true}).to_string());
+            }
+            *command
+        }
+        command => {
+            if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
+                return Err(Error::StaleTarget);
+            }
+            command
+        }
+    };
     let terminal = state.terminal.as_ref().ok_or(Error::StaleTarget)?;
-    let sent = match model::parse_command(raw)? {
+    let sent = match command {
         // A composer message submits as the program on screen needs.
         model::Command::Compose { text } => {
             let submit = Provider::for_view(&state.view).input().submit;
