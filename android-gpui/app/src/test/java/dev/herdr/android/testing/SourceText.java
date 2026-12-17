@@ -17,6 +17,11 @@ import java.util.regex.Pattern;
  * replacement in docs/source-pins.md), or one of the repository-wide rules in
  * SourceRulesTest. New behaviour gets a test on the class that decides it, not a pin.
  *
+ * <p>Java source comes without its comments (line and block, never inside a string or char
+ * literal), so a pin matches only what runs: commented-out wiring fails it, and rewording a
+ * comment does not. A line that held only a comment goes with it, and a comment after code
+ * takes the spaces before it.
+ *
  * <p>Paths are relative to the app module, the directory Gradle runs unit tests in.
  */
 public final class SourceText {
@@ -85,14 +90,54 @@ public final class SourceText {
         throw new AssertionError(name + "() never closes");
     }
 
-    /** {@code source} without its comments: what runs. */
+    /** {@code source} without its comments: what runs (as {@link #of} already reads Java). */
     public static String code(String source) {
-        return source.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("//[^\n]*", "");
+        return withoutComments(source);
+    }
+
+    /** Marks where a comment was, until the lines around it are settled. */
+    private static final char GONE = '\u0000';
+
+    /**
+     * Java {@code source} without its comments. Each comment becomes one mark while string and
+     * char literals are copied as they are; then a line left with only marks and spaces goes,
+     * and a mark takes the spaces before it.
+     */
+    static String withoutComments(String source) {
+        StringBuilder out = new StringBuilder(source.length());
+        int n = source.length();
+        for (int i = 0; i < n; i++) {
+            char c = source.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = i + 1;
+                while (end < n && source.charAt(end) != c && source.charAt(end) != '\n') {
+                    if (source.charAt(end) == '\\') end++;
+                    end++;
+                }
+                end = Math.min(end, n - 1);
+                out.append(source, i, end + 1);
+                i = end;
+            } else if (c == '/' && i + 1 < n && source.charAt(i + 1) == '/') {
+                int end = source.indexOf('\n', i);
+                out.append(GONE);
+                i = (end < 0 ? n : end) - 1;
+            } else if (c == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int end = source.indexOf("*/", i + 2);
+                out.append(GONE);
+                i = end < 0 ? n : end + 1;
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString()
+                .replaceAll("(?m)^[ \t]*(?:\u0000[ \t]*)+(?:\n|$)", "")
+                .replaceAll("[ \t]*\u0000", "");
     }
 
     private static String read(Path file) {
         try {
-            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+            String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+            return file.toString().endsWith(".java") ? withoutComments(text) : text;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

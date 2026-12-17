@@ -47,7 +47,7 @@ public final class PasteWiringTest {
 
     // Source-text pin: docs/source-pins.md, "attach".
     @Test public void theFieldKeepsTheWholeMixedPaste() throws Exception {
-        String listener = SourceText.section(SourceText.of("ComposerBar"), "private void listenForImages(", "A session that a pane switch");
+        String listener = SourceText.body(SourceText.of("ComposerBar"), "listenForImages");
         assertTrue("a clip already known to be mixed goes straight to Android",
                 listener.contains("if (!AttachImages.isImageClip(payload.getClip())) return payload;"));
     }
