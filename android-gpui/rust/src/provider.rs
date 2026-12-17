@@ -1,8 +1,10 @@
 //! Which coding agent runs in a pane, and the keys that submit to it.
 //!
-//! Every send that submits ends in [`Input::submit`]: the composer
-//! (`remote::input`), held messages (`remote::compose_on`), and `pane.send`
-//! (herdr-core's `terminal.send`, then this key when it differs from Enter).
+//! The phone's own sends end in [`Input::submit`]: the composer
+//! (`remote::input`) and held messages (`remote::compose_on`), on the attach
+//! on screen. `pane.send` is herdr-core's guarded `terminal.send` alone,
+//! which submits with Enter or the key the terminal's template names; where
+//! that may not be this key, its answer says the message may wait unsent.
 //! The composer's Enter button (`model::Command::Enter`) takes the same key;
 //! the phone's send-now keys come from the same table, through the fields
 //! [`Provider::view_fields`] writes into the view.

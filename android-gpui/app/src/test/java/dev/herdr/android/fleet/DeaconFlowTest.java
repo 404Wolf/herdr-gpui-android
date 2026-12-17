@@ -99,6 +99,51 @@ public final class DeaconFlowTest {
         assertFalse(flow.of("server").askTyped);
     }
 
+    /**
+     * A send with no answer may still be typed (the core waits out a draft for minutes): only a
+     * failure that kept it from the core offers to send again.
+     */
+    @Test public void aSendThatMayHaveReachedTheCoreIsUncertainNeverARetry() {
+        for (String kept : new String[] {RemoteError.REFUSED, RemoteError.INVALID, RemoteError.CAPACITY, RemoteError.LOCAL}) {
+            assertEquals(kept, DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(new RemoteError(kept, "", "x")));
+        }
+        assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(new UnsatisfiedLinkError("no native")));
+        for (String lost : new String[] {RemoteError.TIMEOUT, RemoteError.BUSY, RemoteError.CLOSED, RemoteError.NETWORK, RemoteError.PROTOCOL}) {
+            assertEquals(lost, DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(new RemoteError(lost, "", "x")));
+        }
+        assertEquals("an unreadable answer", DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(new org.json.JSONException("x")));
+    }
+
+    /** The warning's words claim neither that it was typed nor that it was not submitted. */
+    @Test public void theWarningSaysTheMessageMayWaitUnsubmitted() {
+        String words = DeaconFlow.maybeUnsubmitted();
+        assertTrue(words, words.contains("may be waiting unsubmitted"));
+        assertFalse(words, words.contains("not submitted"));
+        assertFalse(words, words.toLowerCase(java.util.Locale.ROOT).contains("try again"));
+    }
+
+    /**
+     * New project's '+' (Home and the rail ask DeaconFlow.next) while that warning stands opens the
+     * prompt it may wait in, never a second copy; once the person opened it, '+' sends again.
+     */
+    @Test public void newProjectOpensTheUnresolvedPromptInsteadOfSendingAgain() {
+        DeaconFlow flow = new DeaconFlow();
+        assertEquals(DeaconFlow.Ask.SEND, flow.next("server"));
+        assertTrue(flow.ask("server"));
+        assertEquals("one is out", DeaconFlow.Ask.WAIT, flow.next("server"));
+        flow.typed("server");
+        assertEquals(DeaconFlow.Ask.OPEN_PROMPT, flow.next("server"));
+        assertEquals("still, until it is opened", DeaconFlow.Ask.OPEN_PROMPT, flow.next("server"));
+        assertEquals("another machine's Deacon is apart", DeaconFlow.Ask.SEND, flow.next("laptop"));
+        flow.opened("server");
+        assertFalse(flow.of("server").askTyped);
+        assertEquals(DeaconFlow.Ask.SEND, flow.next("server"));
+        // A refusal offers the retry: nothing was typed.
+        assertTrue(flow.ask("server"));
+        flow.asked("server", "server refused it");
+        assertEquals(DeaconFlow.Ask.SEND, flow.next("server"));
+    }
+
     // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void homeAndTheRailDriveTheSameSharedFlow() throws IOException {
         String home = SourceText.of("HomeActivity");

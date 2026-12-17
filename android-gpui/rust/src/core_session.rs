@@ -583,71 +583,59 @@ impl Connection<'_> {
     }
     /// `pane.send`: herdr-core's own `terminal.send`, never forced, so a
     /// blocked program or a person's unsent draft keeps the core's guard (a
-    /// refusal is answered, nothing typed). It pastes and presses Enter.
-    /// Where Enter does not submit (Antigravity's Vim Insert mode, where it is
-    /// a newline) the provider's submit key follows, as the core's named key,
-    /// which the core encodes for the program's keyboard mode.
+    /// refusal is answered, nothing typed). The core pastes and presses its
+    /// submit key for that terminal: Enter, or the key its template names.
+    /// Nothing follows it: a key sent after the send would leave that guard
+    /// (between any check and the key a person may start a draft), so the
+    /// phone presses none.
     ///
-    /// The core has no operation that presses that key under the send's own
-    /// guard (a terminal's `submit` comes only from the template it was
-    /// launched with), so the key is pressed only on evidence that the
-    /// send's own text is what waits: the core typed it (`via: typed`), Enter
-    /// did not start a turn, and just before the key no person's draft is
-    /// pending and the turn and status are still the send's. Otherwise, or
-    /// when the deadline is too near, the answer is `submitted: unknown`: the
-    /// text may sit in the prompt, and the phone says so instead of offering
-    /// to send it again. A person can still start typing between that check
-    /// and the key; only a core send that presses the submit key inside its
-    /// own guard would close that gap.
+    /// Where Enter does not submit (Antigravity's Vim Insert mode, where it is
+    /// a newline) the answer says sent only on evidence: the terminal's own
+    /// submit key is the provider's, or an idle program started a turn. Else
+    /// `submitted: "unknown"`: the text may wait in the prompt, and the phone
+    /// opens it there for the person to submit. A send that may have reached
+    /// the core without an answer (timed out, connection lost) is uncertain
+    /// too, never a failure to retry: the core may still type it.
     fn send_to(&mut self, terminal: &str, text: &str, until: Option<Instant>) -> Value {
-        let submit = Provider::of_pane(&lock(&self.owner.state).view, &json!(terminal)).input().submit;
+        let (submit, own_submit) = {
+            let state = lock(&self.owner.state);
+            let pane = state.view["panes"]
+                .as_array()
+                .and_then(|panes| panes.iter().find(|pane| pane["id"] == terminal));
+            let submit = Provider::of_pane(&state.view, &json!(terminal)).input().submit;
+            (submit, pane.is_some_and(|pane| pane["core_submit"] == submit.name()))
+        };
+        let maybe = json!({"queued":false,"typed":"unknown","submitted":"unknown","error":MAYBE_TYPED});
         // The answer must reach the caller before it gives up on it (`remote::session_action`).
-        let until = until.map(|until| until.checked_sub(REPLY_MARGIN).unwrap_or(until));
-        let left = |wait: Duration| until.map_or(wait, |until| until.saturating_duration_since(Instant::now()).min(wait));
         let params = json!({"terminal":terminal,"text":text});
-        let wait = left(rpc_wait(&params));
+        let mut wait = rpc_wait(&params);
+        if let Some(until) = until {
+            wait = until.saturating_duration_since(Instant::now()).saturating_sub(REPLY_MARGIN).min(wait);
+            if wait.is_zero() {
+                // Too late to start: nothing was asked of the core.
+                return json!({"queued":false,"error":"no time left to send; try again"});
+            }
+        }
         let sent = match self.call_within("terminal.send", params, wait) {
             Ok(sent) => sent,
-            Err(error) => return send_refusal(&error),
+            // A definite answer: refused, nothing typed.
+            Err(error @ Error::Rpc { .. }) => return send_refusal(&error),
+            // Asked, and no answer: it may yet be typed.
+            Err(_) => return maybe,
         };
-        if submit == Key::Enter {
+        if submit == Key::Enter || own_submit {
             return json!({"queued":true,"terminal":terminal});
         }
         match sent["via"].as_str() {
             // Its program reads its inbox itself: nothing waits in a prompt.
-            Some("inbox") => return json!({"queued":true,"terminal":terminal}),
-            Some("typed") => {}
+            Some("inbox") => json!({"queued":true,"terminal":terminal}),
+            // Idle, and Enter started a turn: Normal mode, where Enter submitted it.
+            Some("typed") if sent["status"] != "working" && sent["started"] == true => {
+                json!({"queued":true,"terminal":terminal})
+            }
+            Some("typed") => json!({"queued":false,"typed":true,"submitted":"unknown","error":UNSUBMITTED}),
             // An older core, or a way this client does not know: maybe typed.
-            _ => return json!({"queued":false,"typed":"unknown","submitted":"unknown","error":MAYBE_TYPED}),
-        }
-        let unsubmitted = json!({"queued":false,"typed":true,"submitted":"unknown","error":UNSUBMITTED});
-        // Idle, and Enter started a turn: Normal mode, where Enter submitted it.
-        if sent["status"] != "working" && sent["started"] == true {
-            return json!({"queued":true,"terminal":terminal});
-        }
-        let params = json!({"terminal":terminal});
-        let wait = left(rpc_wait(&params));
-        if wait.is_zero() {
-            return unsubmitted;
-        }
-        let Ok(now) = self.call_within("terminal.get", params, wait) else {
-            return unsubmitted;
-        };
-        let untouched = now["draft"].is_null()
-            && now["turn"] == sent["turn"]
-            && sent["status"].is_string()
-            && now["status"]["state"] == sent["status"];
-        if !untouched {
-            return unsubmitted;
-        }
-        let params = json!({"terminal":terminal,"keys":[submit.name()]});
-        let wait = left(rpc_wait(&params));
-        if wait.is_zero() {
-            return unsubmitted;
-        }
-        match self.call_within("terminal.keys", params, wait) {
-            Ok(_) => json!({"queued":true,"terminal":terminal}),
-            Err(_) => unsubmitted,
+            _ => maybe,
         }
     }
     fn action(&mut self, action: &str, until: Option<Instant>, cols: u16, rows: u16) -> Result<String> {
@@ -1884,11 +1872,11 @@ fn add_space(doc: &mut Value, entry: &Value) -> Result<()> {
 }
 /// What the phone hears when terminal.send fails: `refused: "blocked"` (code
 /// 9, as hc exits) when the program waits on its own question, else the error.
-/// What `pane.send` answers when herdr-core typed the text but the key that
-/// submits it to the agent there did not go: it may sit unsent in the prompt.
-const UNSUBMITTED: &str = "typed, not submitted; check its prompt";
+/// What `pane.send` answers when herdr-core typed the text where Enter may
+/// not submit it: it may wait in the prompt.
+const UNSUBMITTED: &str = "typed; it may not be submitted; check its prompt";
 /// As [`UNSUBMITTED`], when the core did not say whether it typed the text.
-const MAYBE_TYPED: &str = "may have been typed, not submitted; check its prompt";
+const MAYBE_TYPED: &str = "may have been typed, and may not be submitted; check its prompt";
 /// How long before the caller gives up `pane.send` stops starting calls, so
 /// its answer (sent or not) reaches the caller rather than a Busy.
 const REPLY_MARGIN: Duration = Duration::from_secs(2);
@@ -2700,6 +2688,9 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
                 .filter(|i| !i.is_empty() && i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric())),
             // What runs in it now: a deacon whose claude ended is a kept shell.
             "program": terminal["foreground"]["name"].as_str().unwrap_or(""),
+            // The key herdr-core's own send submits with there, when its
+            // template names one (else Enter).
+            "core_submit": terminal["submit"].as_str().filter(|k| k.len() <= 32).unwrap_or(""),
         });
         // The agent in it and how input reaches it: provider, send_now, prompt,
         // history (provider.rs).
@@ -4220,9 +4211,10 @@ mod connection_tests {
     }
 
     /// Home's and the rail's `pane.send` against a core for one terminal
-    /// running `app`: what the phone answered, and what it asked the core.
+    /// with `fields` (its status, its template's `submit`): what the phone
+    /// answered, and what it asked the core.
     fn pane_send(
-        app: &'static str,
+        fields: Value,
         until: Instant,
         answer: impl Fn(&str) -> Option<std::result::Result<Value, &'static str>> + Send + 'static,
     ) -> (Value, Vec<(String, Value)>) {
@@ -4231,8 +4223,11 @@ mod connection_tests {
             |tx| Operation::Action(action.into(), tx, Some(until)),
             move |method, _, _| {
                 answer(method).unwrap_or_else(|| match method {
-                    "terminal.list" => Ok(json!({"terminals":[{"address":"t1","state":"live",
-                        "status":{"app":app,"state":"working"},"labels":{}}]})),
+                    "terminal.list" => {
+                        let mut terminal = json!({"address":"t1","state":"live","labels":{}});
+                        terminal.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+                        Ok(json!({"terminals":[terminal]}))
+                    }
                     // The phone attaches the one pane it lists.
                     "terminal.attach" => Ok(json!({"channel":2})),
                     m => Ok(base_answer(m)),
@@ -4244,94 +4239,69 @@ mod connection_tests {
     fn called<'a>(seen: &'a [(String, Value)], method: &str) -> Vec<&'a Value> {
         seen.iter().filter(|(m, _)| m == method).map(|(_, p)| p).collect()
     }
-    /// The send the core typed while agy worked (Enter was a newline in Insert
-    /// mode), and the terminal as `terminal.get` then shows it.
-    const TYPED: &str = r#"{"via":"typed","status":"working","started":true,"turn":3}"#;
-    const UNTOUCHED: &str = r#"{"address":"t1","turn":3,"status":{"state":"working"}}"#;
-
-    /// `pane.send` keeps the core's own non-forced send; to Antigravity only,
-    /// its submit key Ctrl+Enter follows as the core's named key, only after
-    /// a typed send, and only while nothing else happened to the terminal.
-    #[test]
-    fn pane_send_presses_ctrl_enter_only_on_evidence_its_own_text_waits() {
-        let soon = || Instant::now() + Duration::from_secs(20);
-        let answers = |send: &'static str, get: &'static str, keys: std::result::Result<Value, &'static str>| {
-            move |method: &str| match method {
-                "terminal.send" => Some(Ok(serde_json::from_str::<Value>(send).unwrap())),
-                "terminal.get" => Some(Ok(serde_json::from_str::<Value>(get).unwrap())),
-                "terminal.keys" => Some(keys.clone()),
-                _ => None,
-            }
-        };
-        let (reply, seen) = pane_send("antigravity", soon(), answers(TYPED, UNTOUCHED, Ok(json!({"turn":3}))));
-        assert_eq!(reply, json!({"queued":true,"terminal":"t1"}));
-        assert_eq!(called(&seen, "terminal.send"), [&json!({"terminal":"t1","text":"go on"})], "never forced");
-        assert_eq!(called(&seen, "terminal.get"), [&json!({"terminal":"t1"})]);
-        assert_eq!(called(&seen, "terminal.keys"), [&json!({"terminal":"t1","keys":["ctrl+enter"]})]);
-        let unsubmitted = json!({"queued":false,"typed":true,"submitted":"unknown","error":UNSUBMITTED});
-        // Something else happened before the key: a person's draft, a turn
-        // that ended, a status that moved. The text may wait: no key.
-        for (why, get) in [
-            ("a draft", r#"{"turn":3,"status":{"state":"working"},"draft":{"since_ms":1,"attached":true,"input_ms_ago":5,"expires_in_ms":9}}"#),
-            ("a turn ended", r#"{"turn":4,"status":{"state":"idle"}}"#),
-            ("the status moved", r#"{"turn":3,"status":{"state":"blocked"}}"#),
-        ] {
-            let (reply, seen) = pane_send("antigravity", soon(), answers(TYPED, get, Ok(json!({}))));
-            assert_eq!(reply, unsubmitted, "{why}");
-            assert!(called(&seen, "terminal.keys").is_empty(), "{why}");
-        }
-        // The key failed: typed, not submitted.
-        let (reply, seen) = pane_send("antigravity", soon(), answers(TYPED, UNTOUCHED, Err("finished")));
-        assert_eq!(reply, unsubmitted);
-        assert_eq!(called(&seen, "terminal.keys").len(), 1);
-        // Idle, and Enter started a turn (Normal mode): submitted, no key.
-        let normal = r#"{"via":"typed","status":"idle","started":true,"turn":3}"#;
-        let (reply, seen) = pane_send("antigravity", soon(), answers(normal, UNTOUCHED, Ok(json!({}))));
-        assert_eq!(reply, json!({"queued":true,"terminal":"t1"}));
-        assert!(called(&seen, "terminal.get").is_empty() && called(&seen, "terminal.keys").is_empty());
-        // Idle, and nothing started (Insert mode: a newline): the key.
-        let insert = r#"{"via":"typed","status":"idle","started":false,"turn":3}"#;
-        let idle = r#"{"turn":3,"status":{"state":"idle"}}"#;
-        let (reply, seen) = pane_send("antigravity", soon(), answers(insert, idle, Ok(json!({}))));
-        assert_eq!(reply["queued"], true);
-        assert_eq!(called(&seen, "terminal.keys").len(), 1);
-        // Queued in its inbox: its program reads it there; no key.
-        let (reply, seen) = pane_send("antigravity", soon(), answers(r#"{"via":"inbox","turn":3}"#, UNTOUCHED, Ok(json!({}))));
-        assert_eq!(reply, json!({"queued":true,"terminal":"t1"}));
-        assert!(called(&seen, "terminal.keys").is_empty());
-        // A core that does not say how: maybe typed, never "queued".
-        let (reply, seen) = pane_send("antigravity", soon(), answers(r#"{"turn":3}"#, UNTOUCHED, Ok(json!({}))));
-        assert_eq!(reply, json!({"queued":false,"typed":"unknown","submitted":"unknown","error":MAYBE_TYPED}));
-        assert!(called(&seen, "terminal.get").is_empty() && called(&seen, "terminal.keys").is_empty());
-        // Blocked: the core's guard refuses it; nothing typed, no key.
-        let (reply, seen) = pane_send("antigravity", soon(), |method| (method == "terminal.send").then_some(Err("blocked")));
-        assert_eq!(reply, json!({"queued":false,"refused":"blocked","code":9}));
-        assert!(called(&seen, "terminal.keys").is_empty());
-        // Claude Code: Enter submits, so the core's send is all.
-        let (reply, seen) = pane_send("claude-code", soon(), answers(TYPED, UNTOUCHED, Ok(json!({}))));
-        assert_eq!(reply, json!({"queued":true,"terminal":"t1"}));
-        assert!(called(&seen, "terminal.get").is_empty() && called(&seen, "terminal.keys").is_empty());
+    fn agy(state: &str) -> Value {
+        json!({"status":{"app":"antigravity","state":state}})
+    }
+    fn sends(reply: &'static str) -> impl Fn(&str) -> Option<std::result::Result<Value, &'static str>> + Send + 'static {
+        move |method| (method == "terminal.send").then(|| Ok(serde_json::from_str(reply).unwrap()))
     }
 
-    /// The deadline runs out between the send and the key: the answer says
-    /// typed, not submitted, in time for the caller, and no key goes later.
+    /// `pane.send` is the core's own guarded, non-forced send and nothing
+    /// after it: no key, no read. Where Enter may not submit (Antigravity),
+    /// it answers sent only on evidence (its template's submit is Ctrl+Enter,
+    /// or an idle program started a turn), else submitted: unknown.
     #[test]
-    fn pane_send_past_its_deadline_between_the_calls_presses_nothing() {
-        let until = Instant::now() + REPLY_MARGIN + Duration::from_secs(5);
-        let (reply, seen) = pane_send("antigravity", until, |method| match method {
-            "terminal.send" => {
-                std::thread::sleep(Duration::from_secs(3));
-                Some(Ok(serde_json::from_str(TYPED).unwrap()))
-            }
-            "terminal.get" => {
-                std::thread::sleep(Duration::from_secs(5));
-                Some(Ok(serde_json::from_str(UNTOUCHED).unwrap()))
-            }
-            _ => None,
-        });
-        assert_eq!(reply, json!({"queued":false,"typed":true,"submitted":"unknown","error":UNSUBMITTED}));
-        assert!(called(&seen, "terminal.keys").is_empty());
-        assert!(Instant::now() < until + Duration::from_secs(5), "answered near its deadline");
+    fn pane_send_is_the_cores_guarded_send_alone() {
+        let soon = || Instant::now() + Duration::from_secs(20);
+        let sent = json!({"queued":true,"terminal":"t1"});
+        let unsubmitted = json!({"queued":false,"typed":true,"submitted":"unknown","error":UNSUBMITTED});
+        let maybe = json!({"queued":false,"typed":"unknown","submitted":"unknown","error":MAYBE_TYPED});
+        let working = r#"{"via":"typed","status":"working","started":true,"turn":3}"#;
+        let rows: [(&str, Value, &'static str, &Value); 8] = [
+            ("agy working: Enter may be a newline", agy("working"), working, &unsubmitted),
+            (
+                "its template submits with Ctrl+Enter",
+                json!({"status":{"app":"antigravity","state":"working"},"submit":"ctrl+enter"}),
+                working,
+                &sent,
+            ),
+            ("idle, and a turn started", agy("idle"), r#"{"via":"typed","status":"idle","started":true,"turn":3}"#, &sent),
+            ("idle, nothing started", agy("idle"), r#"{"via":"typed","status":"idle","started":false,"turn":3}"#, &unsubmitted),
+            ("its inbox", agy("working"), r#"{"via":"inbox","turn":3}"#, &sent),
+            ("a core that does not say how", agy("working"), r#"{"turn":3}"#, &maybe),
+            ("Claude Code: Enter submits", json!({"status":{"app":"claude-code","state":"working"}}), working, &sent),
+            ("a shell", json!({}), r#"{"via":"typed","status":null,"started":null,"turn":0}"#, &sent),
+        ];
+        for (why, fields, reply, expected) in rows {
+            let (answer, seen) = pane_send(fields, soon(), sends(reply));
+            assert_eq!(&answer, expected, "{why}");
+            assert_eq!(called(&seen, "terminal.send"), [&json!({"terminal":"t1","text":"go on"})], "never forced: {why}");
+            assert!(called(&seen, "terminal.keys").is_empty() && called(&seen, "terminal.get").is_empty(), "{why}");
+        }
+        // Refused by the core's guard: nothing typed, so trying again is safe.
+        let (answer, _) = pane_send(agy("blocked"), soon(), |m| (m == "terminal.send").then_some(Err("blocked")));
+        assert_eq!(answer, json!({"queued":false,"refused":"blocked","code":9}));
+        let (answer, _) = pane_send(agy("idle"), soon(), |m| (m == "terminal.send").then_some(Err("drafting")));
+        assert_eq!((answer["queued"].as_bool(), answer.get("submitted")), (Some(false), None));
+    }
+
+    /// A send the core took and never answered in time may still be typed
+    /// (a person's draft holds it up to minutes): uncertain, never a failure
+    /// the phone would offer to send again; for any agent.
+    #[test]
+    fn pane_send_without_an_answer_is_uncertain_never_failed() {
+        for fields in [agy("working"), json!({"status":{"app":"claude-code","state":"idle"}})] {
+            let until = Instant::now() + REPLY_MARGIN + Duration::from_secs(2);
+            let (answer, seen) = pane_send(fields, until, |method| {
+                (method == "terminal.send").then(|| {
+                    std::thread::sleep(Duration::from_secs(4));
+                    Ok(json!({"via":"typed","turn":3}))
+                })
+            });
+            assert_eq!(answer, json!({"queued":false,"typed":"unknown","submitted":"unknown","error":MAYBE_TYPED}));
+            assert_eq!(called(&seen, "terminal.send").len(), 1);
+            assert!(Instant::now() < until + Duration::from_secs(5));
+        }
     }
 
     fn base_answer(method: &str) -> Value {
