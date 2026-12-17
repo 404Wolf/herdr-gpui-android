@@ -20,7 +20,9 @@ import org.json.JSONObject;
 /** Validates the small renderer/HTTPS boundary without disclosing remote diagnostics. */
 final class GpuiTerminalProtocol {
     static final int MAX_SCREEN_BYTES = 262144;
-    static final int MAX_COMMAND_JSON_CHARS = Shortcut.MAX_TEXT_BYTES * 6 + 128;
+    /** The longest pane id an owned command may name; its envelope is counted below. */
+    static final int MAX_OWNER_PANE = 256;
+    static final int MAX_COMMAND_JSON_CHARS = Shortcut.MAX_TEXT_BYTES * 6 + 128 + MAX_OWNER_PANE * 6 + 64;
 
     private GpuiTerminalProtocol() { }
 
@@ -153,6 +155,9 @@ final class GpuiTerminalProtocol {
      * only: the pump writes it there, and refuses it once another pane or attach is on screen.
      */
     static String owned(String commandJson, dev.herdr.android.composer.SendOwner owner) throws JSONException {
+        if (owner.pane.isEmpty() || owner.pane.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_OWNER_PANE) {
+            throw new IllegalArgumentException("Pane id");
+        }
         return new JSONObject(commandJson).put("owner",
                 new JSONObject().put("pane", owner.pane).put("attach", owner.attach)).toString();
     }

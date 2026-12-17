@@ -983,7 +983,10 @@ final class ComposerBar {
                 insertingNewline = false;
             }
         } else if (EnterPaths.sendsOnKey(event.getKeyCode(), event.getAction(), false)) {
-            field.post(this::enter);
+            // The owner of the draft this Enter was pressed in, read now: the posted send declines
+            // if the composer has moved to another pane's draft by the time it runs.
+            SendOwner owner = ownerNow();
+            field.post(() -> enter(owner));
         }
         return true;
     }
@@ -1735,7 +1738,9 @@ final class ComposerBar {
                 if (withoutNewline != null) {
                     showText(withoutNewline);
                     drafts.edit(withoutNewline);
-                    edit.post(ComposerBar.this::enter);
+                    // As a pressed Enter: for the draft it was typed into, read now.
+                    SendOwner owner = ownerNow();
+                    edit.post(() -> enter(owner));
                     return;
                 }
                 // A backspace into a chip takes the whole chip; its text is
@@ -1979,7 +1984,7 @@ final class ComposerBar {
         String draft = drafts.append(onHost, pane, text, null);
         commitDrafts(drafts.encode());
         if (onHost.equals(drafts.host()) && pane.equals(drafts.pane())) showText(draft);
-        host.notice("Not sent: the pane changed before it was typed; it is back in its draft");
+        host.notice("Not sent: the pane changed or the link dropped before it was typed; it is back in its draft");
     }
 
     /** The draft changed under us (dictation, a pane switch): the field and the ghost follow. */

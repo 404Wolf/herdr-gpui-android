@@ -7,7 +7,9 @@ use std::{collections::VecDeque, sync::Arc};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const MAX_COMMANDS: usize = 64;
-pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 128;
+pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 128 + MAX_OWNER_PANE * 6 + 64;
+/// The longest pane id an owned composer command may name (its envelope above).
+pub const MAX_OWNER_PANE: usize = 256;
 pub const MAX_TEXT_BYTES: usize = 65_536;
 pub const MAX_SUBMIT_BYTES: usize = 4_096;
 pub const MAX_SNAPSHOT_BYTES: usize = 524_288;
@@ -711,6 +713,9 @@ impl Command {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.owner().is_some_and(|owner| owner.pane.is_empty() || owner.pane.len() > MAX_OWNER_PANE) {
+            return Err(Error::InvalidCommand);
+        }
         match self {
             Self::Text { text } if text.is_empty() || text.len() > MAX_TEXT_BYTES => {
                 Err(Error::InvalidText)
@@ -3122,6 +3127,20 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(parse_command(&long), Err(Error::InvalidText)));
+        // The longest text, every byte escaped, still fits with the longest owner, escaped too.
+        let owned = |pane: String| {
+            let text = "\\u0001".repeat(MAX_TEXT_BYTES);
+            let pane = "\\u0041".repeat(pane.len());
+            format!(r#"{{"type":"compose","text":"{text}","owner":{{"pane":"{pane}","attach":18446744073709551615}}}}"#)
+        };
+        let widest = owned("p".repeat(MAX_OWNER_PANE));
+        assert!(widest.len() <= MAX_COMMAND_JSON);
+        assert!(parse_command(&widest).is_ok(), "the owner never costs a message its room");
+        let over = serde_json::to_string(&Command::Enter {
+            owner: Some(Owner { pane: "p".repeat(MAX_OWNER_PANE + 1), attach: 1 }),
+        })
+        .unwrap();
+        assert!(matches!(parse_command(&over), Err(Error::InvalidCommand)));
         for invalid in ["", "x\ny", "x\ry", "x\ty", "x\u{2028}y", "x\u{2029}y"] {
             let json = serde_json::to_string(&submit(invalid)).unwrap();
             assert!(matches!(parse_command(&json), Err(Error::InvalidCommand)));
