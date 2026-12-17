@@ -48,16 +48,41 @@ public final class LiveSends {
     /** The mailbox holds at most this many commands, so no more can wait here. */
     private static final int MAX = 64;
     private final ArrayDeque<Sent> waiting = new ArrayDeque<>();
-    private final GiveBack giveBack;
+    /**
+     * Messages given back and not yet applied to their drafts. Whichever {@link #apply} on the
+     * main thread comes first takes them, each once: a retirement or the window going applies
+     * them before the drafts are saved, and a later posted {@link #apply} finds nothing left.
+     */
+    private final ArrayDeque<Sent> returned = new ArrayDeque<>();
+    /** Asks for {@link #apply} on the main thread: at once when already there, else posted. */
+    private final Runnable wake;
 
-    public LiveSends(GiveBack giveBack) {
-        this.giveBack = giveBack;
+    public LiveSends(Runnable wake) {
+        this.wake = wake;
+    }
+
+    /**
+     * Applies every message given back and not yet applied, oldest first, each exactly once.
+     * Whether there was any.
+     */
+    public boolean apply(GiveBack to) {
+        java.util.List<Sent> now;
+        synchronized (this) {
+            now = new java.util.ArrayList<>(returned);
+            returned.clear();
+        }
+        for (Sent sent : now) to.unsent(sent.host, sent.pane, sent.text);
+        return !now.isEmpty();
     }
 
     /** {@code owner}'s message {@code text} is in the mailbox of {@code generation} now. */
-    public synchronized void queued(long generation, SendOwner owner, String text) {
-        if (waiting.size() == MAX) giveBack(waiting.removeFirst());
-        waiting.addLast(new Sent(generation, owner.host, owner.pane, text));
+    public void queued(long generation, SendOwner owner, String text) {
+        Sent oldest = null;
+        synchronized (this) {
+            if (waiting.size() == MAX) oldest = waiting.removeFirst();
+            waiting.addLast(new Sent(generation, owner.host, owner.pane, text));
+        }
+        giveBack(oldest);
     }
 
     /**
@@ -82,27 +107,33 @@ public final class LiveSends {
      * generation, is still waiting here was dropped unwritten, and goes back to its draft.
      */
     public void drained(long generation) {
-        java.util.List<Sent> dropped = new java.util.ArrayList<>();
-        synchronized (this) {
-            for (Iterator<Sent> it = waiting.iterator(); it.hasNext(); ) {
-                Sent sent = it.next();
-                if (sent.generation > generation) continue;
-                it.remove();
-                dropped.add(sent);
-            }
+        if (drop(generation)) wake.run();
+    }
+
+    /** Moves what of {@code generation} or older still waits to {@link #returned}: whether any. */
+    private synchronized boolean drop(long generation) {
+        boolean any = false;
+        for (Iterator<Sent> it = waiting.iterator(); it.hasNext(); ) {
+            Sent sent = it.next();
+            if (sent.generation > generation) continue;
+            it.remove();
+            returned.addLast(sent);
+            any = true;
         }
-        for (Sent sent : dropped) giveBack(sent);
+        return any;
     }
 
     /**
      * Retires the mailbox of {@code generation} for good (the connection stops, the window goes):
-     * it is closed through {@code mailbox}, which discards its commands, and then every message
-     * of it, or of an older generation, still waiting here goes back to its draft, before the
-     * caller saves the drafts.
+     * it is closed through {@code mailbox}, which discards its commands, and every message of it,
+     * or of an older generation, still waiting here goes back. Then {@link #apply} is asked for
+     * even when nothing was waiting: a message a worker gave back, whose posted apply has not run
+     * yet, is applied by a retirement on the main thread before the caller saves the drafts.
      */
     public void retire(long generation, Mailbox mailbox) {
         mailbox.deactivate(generation);
-        drained(generation);
+        drop(generation);
+        wake.run();
     }
 
     /**
@@ -139,6 +170,10 @@ public final class LiveSends {
 
     /** {@code sent} (taken, then refused before its write) goes back to its draft; null is nothing. */
     public void giveBack(Sent sent) {
-        if (sent != null) giveBack.unsent(sent.host, sent.pane, sent.text);
+        if (sent == null) return;
+        synchronized (this) {
+            returned.addLast(sent);
+        }
+        wake.run();
     }
 }

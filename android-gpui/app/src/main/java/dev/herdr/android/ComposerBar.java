@@ -1977,13 +1977,15 @@ final class ComposerBar {
 
     /**
      * {@code text}, sent for {@code pane} on {@code hostId}, was refused before it was typed (that
-     * pane was switched away from while it waited): it goes back to the end of that pane's draft.
+     * pane was switched away from while it waited): it goes back to the end of that pane's draft,
+     * or, when that draft could not be saved with it, beside it as an offered piece of its own.
      */
     void unsent(String hostId, String pane, String text) {
         String onHost = hostId == null ? "" : hostId;
-        String draft = drafts.append(onHost, pane, text, null);
+        // A draft that would grow past what can be saved keeps it as an offered piece instead.
+        boolean appended = drafts.giveBack(onHost, pane, text);
         commitDrafts(drafts.encode());
-        if (onHost.equals(drafts.host()) && pane.equals(drafts.pane())) showText(draft);
+        if (appended && onHost.equals(drafts.host()) && pane.equals(drafts.pane())) showText(drafts.text());
         host.notice("Not sent: the pane changed or the link dropped before it was typed; it is back in its draft");
     }
 

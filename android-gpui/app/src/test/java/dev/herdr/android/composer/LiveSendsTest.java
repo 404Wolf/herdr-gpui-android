@@ -21,7 +21,12 @@ public final class LiveSendsTest {
 
     /** What reached the main thread: "host/pane:text". */
     private final List<String> givenBack = new ArrayList<>();
-    private final LiveSends sends = new LiveSends((host, pane, text) -> givenBack.add(host + "/" + pane + ":" + text));
+    /** Every give-back is applied at once, as on the main thread. */
+    private final LiveSends sends = new LiveSends(this::onMain);
+
+    private void onMain() {
+        sends.apply((host, pane, text) -> givenBack.add(host + "/" + pane + ":" + text));
+    }
     /** The terminal argument each native write was given. */
     private final List<String> terminals = new ArrayList<>();
 
@@ -105,7 +110,9 @@ public final class LiveSendsTest {
     @Test
     public void aStopGivesBackWhatTheClosedMailboxHeldBeforeTheDraftsAreSaved() {
         List<String> events = new ArrayList<>();
-        LiveSends stopping = new LiveSends((host, pane, text) -> events.add("back " + pane + ":" + text));
+        LiveSends.GiveBack drafts = (host, pane, text) -> events.add("back " + pane + ":" + text);
+        LiveSends[] box = new LiveSends[1];
+        LiveSends stopping = box[0] = new LiveSends(() -> box[0].apply(drafts));
         Mailbox mailbox = new Mailbox(events);
         mailbox.queued.add("fix it");
         stopping.queued(5, owner("A"), "fix it");
@@ -117,6 +124,50 @@ public final class LiveSendsTest {
         // Nothing is left to give back twice.
         stopping.drained(5);
         assertEquals(3, events.size());
+    }
+
+    @Test
+    public void aWindowGoingBeforeAWorkersPostedGiveBackRunsStillSavesItOnce() {
+        // A worker gives back off the main thread: the apply is posted. The window goes first.
+        List<String> events = new ArrayList<>();
+        List<Runnable> posted = new ArrayList<>();
+        LiveSends.GiveBack drafts = (host, pane, text) -> events.add("back " + pane + ":" + text);
+        boolean[] onMain = {false};
+        LiveSends[] box = new LiveSends[1];
+        LiveSends going = box[0] = new LiveSends(() -> {
+            if (onMain[0]) box[0].apply(drafts);
+            else posted.add(() -> box[0].apply(drafts));
+        });
+        going.queued(5, owner("A"), "fix it");
+        going.drained(5);
+        assertEquals("nothing applied off the main thread", List.of(), events);
+        assertEquals(1, posted.size());
+        // On main, the window goes: its mailbox (already empty) is retired, then drafts saved.
+        onMain[0] = true;
+        going.retire(5, new Mailbox(events)::deactivate);
+        events.add("drafts saved");
+        assertEquals(List.of("closed 5", "back A:fix it", "drafts saved"), events);
+        // The posted apply runs late, on main: it finds nothing left.
+        for (Runnable run : posted) run.run();
+        assertEquals(3, events.size());
+    }
+
+    @Test
+    public void aPostedGiveBackAndAnApplyAtStopEachTakeAMessageOnce() {
+        List<String> events = new ArrayList<>();
+        List<Runnable> posted = new ArrayList<>();
+        LiveSends.GiveBack drafts = (host, pane, text) -> events.add(pane + ":" + text);
+        LiveSends[] box = new LiveSends[1];
+        LiveSends stopping = box[0] = new LiveSends(() -> posted.add(() -> box[0].apply(drafts)));
+        stopping.queued(5, owner("A"), "one");
+        stopping.drained(5);
+        // The window stops and applies what is pending before saving; the post runs after.
+        assertTrue(stopping.apply(drafts));
+        stopping.queued(6, owner("B"), "two");
+        stopping.drained(6);
+        for (Runnable run : posted) run.run();
+        assertEquals(List.of("A:one", "B:two"), events);
+        assertFalse("nothing left", stopping.apply(drafts));
     }
 
     @Test

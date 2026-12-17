@@ -6238,6 +6238,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     @Override protected void onStop() {
+        // A message a worker gave back is in its draft before the drafts are saved.
+        applyGiveBacks();
         if (composer != null) composer.persist();
         if (foldWatcher != null) {
             foldWatcher.stop();
@@ -6258,6 +6260,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             // goes back to its draft (stopConnection, below, finds nothing left).
             if (connection != null) liveSends.retire(connection.generation, generation -> nativeSetActive(generation, false));
         }
+        // And what a worker gave back whose posted apply has not run yet.
+        applyGiveBacks();
         if (composer != null) composer.destroy();
         if (usageFeed != null) usageFeed.detach(this);
         if (workPanel != null) workPanel.detach();
@@ -7079,13 +7083,22 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private final dev.herdr.android.composer.EnterTwice enterTwice = new dev.herdr.android.composer.EnterTwice();
 
     /** Live-only messages queued for a core pane, given back to their drafts unless written. */
-    private final dev.herdr.android.composer.LiveSends liveSends = new dev.herdr.android.composer.LiveSends(
-            (host, pane, text) -> {
-                Runnable back = () -> { if (composer != null) composer.unsent(host, pane, text); };
-                // On main (a stop, the window going): at once, so the drafts saved next hold it.
-                if (Looper.myLooper() == Looper.getMainLooper()) back.run();
-                else main.post(back);
-            });
+    private final dev.herdr.android.composer.LiveSends liveSends = new dev.herdr.android.composer.LiveSends(() -> {
+        // On main (a stop, the window going): at once, so the drafts saved next hold it.
+        if (Looper.myLooper() == Looper.getMainLooper()) applyGiveBacks();
+        else main.post(this::applyGiveBacks);
+    });
+
+    /**
+     * Puts every live-only message given back, and not yet applied, into its draft. Main thread.
+     * Each is applied once, by whichever call comes first: a posted one finds nothing left after
+     * a stop or the window going applied it before saving the drafts.
+     */
+    private void applyGiveBacks() {
+        boolean any = liveSends.apply((host, pane, text) -> { if (composer != null) composer.unsent(host, pane, text); });
+        // One kept as an offered piece (its draft was full) shows as an offer.
+        if (any && !destroyed) refreshOffer();
+    }
 
     /**
      * Enter twice in quick succession, with nothing typed between, sends a message the agent
