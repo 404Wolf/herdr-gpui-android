@@ -45,20 +45,43 @@ seen() {
     echo "quick=$q ctrl=$c keyboard=$k"
 }
 
-# look NAME WANT: a shot and the controls on screen, PASS when they are WANT.
+# owns_draft MARK: the keyboard up is the composer's: MARK typed now lands in the draft (the
+# program's own keyboard would send it to the terminal, which is not in the UI tree).
+owns_draft() {
+    a shell input text "$1"
+    quiet 2
+    dump > /dev/null 2>&1 || true
+    [[ -s "$EMU_OUT/ui.xml" ]] && $ui find "$EMU_OUT/ui.xml" "$1" > /dev/null 2>&1
+}
+
+# look NAME WANT: a shot and the controls on screen, PASS when they are WANT; while typing, the
+# draft must also still take what is typed.
 look() {
     local got
     a shell cmd statusbar collapse > /dev/null 2>&1 || true
     shot "$1"
     got=$(seen)
     [[ -s "$EMU_OUT/ui.xml" ]] && $ui list "$EMU_OUT/ui.xml" > "$EMU_OUT/$1-controls.txt" 2>&1
-    if [[ "$got" == "$2" ]]; then record "$1" PASS "$got ($1.png)"
+    if [[ "$got" == "$TYPING" && "$2" == "$TYPING" ]] && ! owns_draft "zq${1//-/}"; then
+        record "$1" FAIL "$got, but the draft did not get what was typed ($1.png)"
+    elif [[ "$got" == "$2" ]]; then record "$1" PASS "$got ($1.png)"
     else record "$1" FAIL "$got, wanted $2 ($1.png)"; fi
 }
 
-# Typing into the agent's composer with a few words in the draft, whatever the screen was.
+# wait_log REGEX [seconds=40]: the app logged REGEX since the last `a logcat -c`.
+wait_log() {
+    local end=$((SECONDS + ${2:-40}))
+    while (( SECONDS < end )); do
+        a logcat -d -s herdr-reconnect:I herdr-switch:W 2> /dev/null | grep -Eq "$1" && return 0
+        quiet 1
+    done
+    return 1
+}
+
+# Typing into the agent's composer with a few words in the draft, whatever the screen was: a
+# keyboard is the composer's only if the draft takes what is typed.
 typing() {
-    if ime_shown && [[ "$(seen)" != "quick=yes ctrl=no keyboard=yes" ]]; then
+    if ime_shown && { [[ "$(seen)" != "quick=yes ctrl=no keyboard=yes" ]] || ! owns_draft zqtyping; }; then
         # A keyboard left up without the composer's buttons: put it away first.
         a shell input keyevent KEYCODE_BACK
         quiet 2
@@ -87,13 +110,16 @@ hc label bar-agent agent.kind=claude agent.session=11111111-2222-3333-4444-55555
 quiet 6
 look clear-relabel "$TYPING"
 
-# 3. The connection drops and comes back while typing.
+# 3. The connection drops and comes back while typing: the link is seen down (the badge says
+# offline), then the pane attaches again (its first paint is logged).
 typing || record typing-start FAIL "the composer did not open again"
+a logcat -c
 a shell cmd connectivity airplane-mode enable > /dev/null 2>&1
-quiet 12
+wait_ui 'Offline\.' 40 > /dev/null || record offline FAIL "the link never showed offline"
 look offline "$TYPING"
 a shell cmd connectivity airplane-mode disable > /dev/null 2>&1
-quiet 25
+wait_log 'live: first paint of' 60 || record reconnected FAIL "no new attach was logged"
+quiet 3
 look reconnected "$TYPING"
 
 # 4. The label goes and comes back while the agent still runs (a quit and restart, or a row
@@ -119,8 +145,10 @@ look quit 'quick=no ctrl=yes keyboard=no'
 hc label bar-agent agent.kind=claude > /dev/null 2>&1
 quiet 6
 typing || record typing-start FAIL "the composer did not open again"
+a logcat -c
 tap_ui 'Window [0-9]+, bar-shell[.,]' 15 > /dev/null || record shell-pane FAIL "no bar-shell tab"
-quiet 6
+wait_log 'pane .* shown .* after the tap' 20 || record shell-pane FAIL "the core never attached bar-shell"
+quiet 3
 look shell-pane 'quick=no ctrl=yes keyboard=no'
 
 a logcat -b all -d > "$EMU_OUT/logcat-test.log" 2>&1
