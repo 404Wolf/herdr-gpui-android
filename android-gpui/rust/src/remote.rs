@@ -478,7 +478,7 @@ impl Heard {
         self.probe_answered.fetch_max(probe, Ordering::Relaxed);
     }
     /// A terminal shows this session (it polled it as its own).
-    #[cfg(any(test, feature = "android-ui"))]
+    #[cfg(feature = "android-ui")]
     pub(crate) fn show(&self) {
         self.shown.store(true, Ordering::Relaxed);
     }

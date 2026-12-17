@@ -65,7 +65,7 @@ public final class HostPickTest {
                 + "            note(\"Trust \" + host.name + \" from Remote hosts first\");\n"
                 + "            return;\n"
                 + "        }\n"
-                + "        if (monitor != null && monitor.offline()) {\n"
+                + "        if (machine != null && machine.status().offline()) {\n"
                 + "            // No network at all: no attempt to wait on, show it from the cache.\n"
                 + "            switchHostOffline(host, pane, picked);\n"
                 + "            return;\n"
