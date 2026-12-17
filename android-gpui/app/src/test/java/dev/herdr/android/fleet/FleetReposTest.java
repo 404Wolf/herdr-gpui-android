@@ -177,14 +177,15 @@ public final class FleetReposTest {
         assertFalse(stored.contains(repoB));
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void homeAndRailUseTheSameRepoProjectionAndCounts() throws IOException {
         for (String activity : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
             String source = activity.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(activity);
-            assertTrue(activity, source.contains("FleetTree.RepoRow repo : tree.repos"));
+            // Both draw FleetTree.sections (FleetTreeTest): its headings, counts and folds.
+            assertTrue(activity, source.contains("FleetTree.Section section : FleetTree.sections(tree, "));
+            assertTrue(activity, source.contains("section.title, section.meta(folded"));
+            assertTrue(activity, source.contains("section.foldKind()"));
             assertTrue(activity, source.contains("FleetTree.PmRow pm : repo.projects"));
-            assertTrue(activity, source.contains("repo.label("));
-            assertTrue(activity, source.contains("FleetTree.Fold.REPO"));
         }
     }
 }

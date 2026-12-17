@@ -396,56 +396,52 @@ final class RailController {
                     order, keep);
         }
         // PMs labelled herdr.group=<name>, in their named groups above the repositories (factory-r8f.6).
-        for (FleetTree.RepoRow group : tree.groups) {
-            String key = railFold(railKey(host, "group/" + group.key), FleetTree.Fold.GROUP);
+        for (FleetTree.Section section : FleetTree.sections(tree, true)) {
+            String key = railFold(railKey(host, section.fold), section.foldKind());
             boolean folded = railFolded(key);
-            RailWorkspaceRow groupRow = railHeader(host, live, current, "named:" + group.key, group.name, group.label(folded), key,
-                    folded, 0, "", order, keep);
-            // Groups and their PMs drag on a machine that is reachable (factory-r8f.8).
-            if (live) drag().mark(groupRow.row, new RailDrag.Ref(host.id, RailOrder.At.section("group:" + group.name)));
-            if (folded) continue;
-            for (FleetTree.PmRow pm : group.projects) railPm(host, live, current, pm, 1, selectedPane, order, keep, "group:" + group.name);
-        }
-        for (FleetTree.RepoRow repo : tree.repos) {
-            String key = railFold(railKey(host, "repo/" + repo.key), FleetTree.Fold.REPO);
-            boolean folded = railFolded(key);
-            RailWorkspaceRow repoRow = railHeader(host, live, current, "repo:" + repo.key, repo.name, repo.label(folded), key,
-                    folded, 0, "", order, keep);
-            if (live) drag().mark(repoRow.row, new RailDrag.Ref(host.id, RailOrder.At.section("repo:" + repo.name)));
-            if (folded) continue;
-            for (FleetTree.PmRow pm : repo.projects) railPm(host, live, current, pm, 1, selectedPane, order, keep, "repo:" + repo.name);
-            if (!repo.idle.isEmpty()) {
-                String idleKey = railFold(railKey(host, "idle/" + repo.key), FleetTree.Fold.IDLE);
-                boolean idleFolded = railFolded(idleKey);
-                railHeader(host, live, current, "idle:" + repo.key, repo.idle.size() + " idle", "", idleKey,
-                        idleFolded, 1, "", order, keep);
-                if (!idleFolded) {
-                    for (FleetTree.PmRow pm : repo.idle) railPm(host, live, current, pm, 2, selectedPane, order, keep, null);
-                }
+            String id;
+            switch (section.kind) {
+                case GROUP: id = "named:" + section.repo.key; break;
+                case REPO: id = "repo:" + section.repo.key; break;
+                case OUTSIDE: id = "group:outside"; break;
+                default: id = "group:other-agents"; break;
             }
-            for (FleetTree.SpaceNode node : repo.loose) railCheckout(host, live, current, node, 1, selectedPane, order, keep);
-            railCatalogRows(host, live, current, repo, 1, order, keep);
-        }
-        if (tree.outsideCount() > 0) {
-            String key = railFold(railKey(host, "outside"), FleetTree.Fold.OUTSIDE);
-            boolean folded = railFolded(key);
-            railHeader(host, live, current, "group:outside", "Outside git", "" + tree.outsideCount(), key,
+            RailWorkspaceRow heading = railHeader(host, live, current, id, section.title, section.meta(folded), key,
                     folded, 0, "", order, keep);
-            if (!folded) {
-                for (FleetTree.PmRow pm : tree.outside) railPm(host, live, current, pm, 1, selectedPane, order, keep, null);
-                for (FleetTree.SpaceNode node : tree.outsideLoose) railCheckout(host, live, current, node, 1, selectedPane, order, keep);
-            }
-        }
-        if (!tree.others.isEmpty()) {
-            String key = railFold(railKey(host, "other-agents"), FleetTree.Fold.OTHERS);
-            boolean folded = railFolded(key);
-            String meta = (tree.othersBlocked() ? "! " : "") + tree.otherMembers.size();
-            railHeader(host, live, current, "group:other-agents", "Other agents", meta, key,
-                    folded, 0, "", order, keep);
-            if (!folded) {
-                for (FleetTree.AgentNode node : tree.others) {
-                    railAgentTree(host, live, current, node, FleetTree.railAgentPadding(1, false), selectedPane, order, keep);
+            // Groups, repositories and their PMs drag on a machine that is reachable (factory-r8f.8).
+            String place = section.kind == FleetTree.Section.Kind.GROUP ? "group:" + section.repo.name
+                    : section.kind == FleetTree.Section.Kind.REPO ? "repo:" + section.repo.name : null;
+            if (live && place != null) drag().mark(heading.row, new RailDrag.Ref(host.id, RailOrder.At.section(place)));
+            if (folded) continue;
+            switch (section.kind) {
+                case GROUP:
+                    for (FleetTree.PmRow pm : section.repo.projects) railPm(host, live, current, pm, 1, selectedPane, order, keep, place);
+                    break;
+                case REPO: {
+                    FleetTree.RepoRow repo = section.repo;
+                    for (FleetTree.PmRow pm : repo.projects) railPm(host, live, current, pm, 1, selectedPane, order, keep, place);
+                    if (!repo.idle.isEmpty()) {
+                        String idleKey = railFold(railKey(host, "idle/" + repo.key), FleetTree.Fold.IDLE);
+                        boolean idleFolded = railFolded(idleKey);
+                        railHeader(host, live, current, "idle:" + repo.key, repo.idle.size() + " idle", "", idleKey,
+                                idleFolded, 1, "", order, keep);
+                        if (!idleFolded) {
+                            for (FleetTree.PmRow pm : repo.idle) railPm(host, live, current, pm, 2, selectedPane, order, keep, null);
+                        }
+                    }
+                    for (FleetTree.SpaceNode node : repo.loose) railCheckout(host, live, current, node, 1, selectedPane, order, keep);
+                    railCatalogRows(host, live, current, repo, 1, order, keep);
+                    break;
                 }
+                case OUTSIDE:
+                    for (FleetTree.PmRow pm : tree.outside) railPm(host, live, current, pm, 1, selectedPane, order, keep, null);
+                    for (FleetTree.SpaceNode node : tree.outsideLoose) railCheckout(host, live, current, node, 1, selectedPane, order, keep);
+                    break;
+                default:
+                    for (FleetTree.AgentNode node : tree.others) {
+                        railAgentTree(host, live, current, node, FleetTree.railAgentPadding(1, false), selectedPane, order, keep);
+                    }
+                    break;
             }
         }
     }
