@@ -9,10 +9,13 @@ should replace it, and what each earlier cleanup did with the ones it removed.
 The rules for new tests are in [TESTING.md](../TESTING.md#source-text). In short:
 
 - New behaviour gets a test on the class that decides it, not a pin.
-- Tests read source only through `testing/SourceText` (or the older `TerminalSource`,
-  used by pins that other open work owns), so `grep -rn SourceText app/src/test` finds
-  every pin.
-- Each pin has a comment above it that points to its section below.
+- Migrated pins read source only through `testing/SourceText`, so
+  `grep -rn 'SourceText\.' app/src/test` finds them, and each has a comment above it that
+  points to its section below.
+- Pins in files that other open work owns still use `TerminalSource` or their own readers
+  (`Files.readAllBytes` on a source path). They are listed in the last section,
+  [Owned by other open work](#owned-by-other-open-work-untouched-here), and move to
+  `SourceText` when that work lands.
 
 A pin is retired in one of three ways:
 
@@ -38,8 +41,6 @@ A pin is retired in one of three ways:
 
 | Was | Now |
 | --- | --- |
-| `HeldScrollEntryTest` (5 tests) compiled `requestScroll` and `heldFrame` out of the activity's source with the JDK's compiler, loaded through reflection | (c) Each case is in `HeldScrollTest`, against `HeldScroll.scroll`, which decides the route. The activity's entry only hands it the connection's fields. `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame` pins that the entry does nothing else. |
-| `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer` | (c) It checked where the code is, not what it does. The rail's behaviour is in `RailOrderTest`, `RailTreeTest` and `Fleet*Test`. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
 | `AgentFooterPreferenceTest`'s `Proxy`, and reflection on `PendingClip`'s constructor | `testing/InMemoryPrefs`, and the test-side factory `dictation/PendingClips`. |
@@ -76,6 +77,7 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 | Pins | Replace with |
 | --- | --- |
 | `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`, `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`, `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `FleetTreeTest.theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | (a) One row list (as data) built from `FleetTree` and used by both `RailController` and `HomeActivity`. Then test the rows. |
+| `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer`: the activity owns one `RailController`, and the rail's renderer and state (`refreshSidebar`, `addHostRows`, `showMachinePicker`, `createRailHostRow`, pins, the Deacon flow) live there, not in the activity | Keep while the rail is drawn by views: no behaviour test can say where code lives. Goes away with the row list below, when `RailController` renders rows it is given. |
 | `FleetSidebarTest.theActiveAgentsPathUnfoldsWhenTheRailOpensAndItsRowShows`, `RailControllerTest.aTapSelectsAndRevealsButTheRailStaysOpen` | (a) The rail's open, reveal and close as a reducer, in the style of the fold-split `SplitScreen`. |
 | `HostSamplingTest.aHiddenMachinesChangeNeverRebuildsTheRail`, `RailArrivalTest.cachedRowsNeverForceTheirIdOnASwitch` | (a) The decisions in `sampleHost` and `switchToRailPane` as pure functions next to `HostSampling` and `RailArrival`. |
 | `PendingShellTest.theStripShowsItAndItsTimerLeavesOtherHostsAlone`, `TabMenuTest.theSheetAndToolbarUseIt`, `PinnedSectionTest` (2) | Emulator for the strip and sheet layout. (a) for the open-pin check order (`Pins.verify` before `focusRemotePane`). |
@@ -86,6 +88,7 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 | --- | --- |
 | `CachedSwitchTest.theCachedPaneIsShownBeforeTheConnectionIsOpened`, `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2) | (a) A switch's steps (offline path, cached frame, connect on the connector, the waiting pick at every end) as a plan the activity carries out, tested like `HostLandingTest`. |
 | `OfflineNeverDimsTest` (6): the indicator lives in the tab row, a raw shell's end, the held scroll entry, no focus wash, the indicator's touches, the collapse timing | Emulator for the layout and focus. The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
+| `HeldScrollEntryTest` (5): compiles the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler, among stand-ins for the connection, the link's doubt and the three sinks, and runs drags and flings through them (loaded by reflection) | The only check that what the activity passes to `HeldScroll.scroll` (the connection's fields, the doubt, the signed step) and how its sinks forward each step are right: `HeldScrollTest` feeds the router directly. (a) once `Connection` is a class of its own: a `HeldScroll.scroll(target, doubt, lines, sink)` overload that reads the fields itself, so `requestScroll` only forwards, tested here without the compiler. |
 
 ### home
 
@@ -122,4 +125,5 @@ here when that work lands: `ActionBarTest`, `AgentNamesTest`, `AttachRound3Test`
 `AttachWiringTest`, `ControlLineTest`, `CoverPageTest`, `EdgeStripTest`, `HeldFlushTest`,
 `HiddenPanelTest`, `KbTalk*Test`, `PaletteRolesTest`, `PanelClearanceTest`, `PanelModelTest`,
 `RailClicksTest`, `RailDragTest`, `RailPanelTest`, `ScreenLayoutTest`, `WorkPanelLayoutTest`,
-`composer/NativeInputTest`.
+`composer/NativeInputTest`, and the WorkPanel pins listed above under docs and terminal
+(`docs/MdTextTest`, `docs/TasksLookTest`, `terminal/PinchFloorTest`).
