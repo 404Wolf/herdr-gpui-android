@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /**
@@ -21,11 +19,6 @@ public final class ScreenLayoutTest {
     private static final WorkPanelLayout.Choice SHOWN = WorkPanelLayout.Choice.DEFAULT;
     /** Pixel Fold: the cover and the inner screen, portrait. */
     private static final int COVER = 411, INNER = 701;
-
-    private static String source(String name) throws IOException {
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")),
-                StandardCharsets.UTF_8);
-    }
 
     @Test public void oneWidthDecidesFoldedForThePanelTheRailAndBack() {
         for (int dp = 300; dp <= 1300; dp++) {
@@ -90,8 +83,9 @@ public final class ScreenLayoutTest {
         assertEquals("type", ControlLine.slots(in).get(0).spans[0]);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void everyChangeRecomputesTheOneLayout() throws IOException {
-        String gta = source("GpuiTerminalActivity");
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue("one folded test", gta.contains("return ScreenLayout.cover(getResources().getConfiguration().screenWidthDp);"));
         assertFalse("no second threshold", gta.contains("screenWidthDp < 600"));
         assertFalse(gta.contains("screenWidthDp < WorkPanelLayout.COVER_DP"));
@@ -103,8 +97,8 @@ public final class ScreenLayoutTest {
         assertTrue(gta.substring(insets, end).contains("root.post(this::applyWorkPanel);"));
         assertTrue(gta.contains("applyPosture();\n                applyWorkPanel();"));
         // The edge strip sits in the room the keyboard leaves, not the whole window.
-        assertTrue(source("PanelDivider").contains("parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom()"));
+        assertTrue(SourceText.of("PanelDivider").contains("parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom()"));
         // The cluster's "hide" puts away a keyboard the composer did not raise.
-        assertTrue(source("ComposerBar").contains("else if (keyboardUp) host.hideKeyboard();"));
+        assertTrue(SourceText.of("ComposerBar").contains("else if (keyboardUp) host.hideKeyboard();"));
     }
 }

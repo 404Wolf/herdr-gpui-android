@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -99,12 +97,13 @@ public final class PanelModelTest {
         assertFalse(WorkPanelLayout.splitsWithRail(840, true));
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theActivityPlacesThePanelAndRoutesBackTypingAndQuotes() throws IOException {
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         assertTrue(gta.contains("if (workPanelBack()) return;"));
         assertTrue(gta.contains("@Override public boolean typing() { return imeShown || (composer != null && composer.busy() != null); }"));
         assertTrue(gta.contains("private void quoteToDraft(String header, String text)"));
-        String panel = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/WorkPanel.java")), StandardCharsets.UTF_8);
+        String panel = SourceText.of("WorkPanel");
         // The engine's reads first (it gates them itself), then a bead read alone, one at a time and
         // never while Wolf types; never a redraw under a selection.
         assertTrue(panel.indexOf("syncReads();") < panel.indexOf("if (inFlight || paused || host.typing()) return;"));

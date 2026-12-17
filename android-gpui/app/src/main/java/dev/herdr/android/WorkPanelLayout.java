@@ -249,6 +249,16 @@ final class WorkPanelLayout {
         return Math.max(0, Math.min(1, (widthDp - fingerXDp) / widthDp));
     }
 
+    /**
+     * Whether a drag on the cover's page is its dismiss, claimed from what it scrolls: rightward
+     * past the touch slop and clearly sideways (more than 1.5 times its vertical travel), never
+     * while text in it is selected (a selection handle's drag; asked last, as it walks the
+     * page). {@code dx}, {@code dy}: the finger's travel from where it went down, in pixels.
+     */
+    static boolean coverPageClaims(float dx, float dy, float slop, java.util.function.BooleanSupplier selecting) {
+        return dx > slop && dx > Math.abs(dy) * 1.5f && !selecting.getAsBoolean();
+    }
+
     /** How much of the open page shows while a finger drags it {@code dxDp} toward the right. */
     static float coverDismissing(float dxDp, int widthDp) {
         if (widthDp <= 0) return 1;

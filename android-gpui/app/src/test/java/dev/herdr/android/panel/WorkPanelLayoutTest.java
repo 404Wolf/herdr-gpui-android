@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** The terminal | panel divider's choices (factory-9zz.9), in dp, without a window. */
@@ -66,8 +64,9 @@ public final class WorkPanelLayoutTest {
         assertEquals(0.5f, WorkPanelLayout.released(WorkPanelLayout.snapped(FOLD / 2f - 9, FOLD), FOLD, 0.4f).share, 1e-6f);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theGripIsAVisiblePillAndTheEdgeDrawsNoHandle() throws IOException {
-        String divider = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/PanelDivider.java")), StandardCharsets.UTF_8);
+        String divider = SourceText.of("PanelDivider");
         assertEquals(4, PanelDivider.GRIP_W_DP);
         assertEquals(36, PanelDivider.GRIP_H_DP);
         // No handle at the edge any more (Wolf: edge swipes only): the strip draws nothing.
@@ -75,11 +74,12 @@ public final class WorkPanelLayoutTest {
         assertTrue(divider.contains("dragged(true);") && divider.contains("dragged(false);"));
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void thePanelsTypeIsReadable() throws IOException {
         assertEquals(14f, WorkPanel.BODY_SP, 0f);
         assertEquals(20, WorkPanel.LINE_DP);
         assertEquals(16, WorkPanel.SIDE_DP);
-        String panel = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/WorkPanel.java")), StandardCharsets.UTF_8);
+        String panel = SourceText.of("WorkPanel");
         // The age moved into the tab row; bullets hang at their text.
         assertTrue(panel.contains("showAge(f.text"));
         assertTrue(panel.contains("first + Math.round(bodyPaint().measureText(marker))"));
@@ -103,13 +103,14 @@ public final class WorkPanelLayoutTest {
         assertEquals(0f, WorkPanelLayout.Choice.parse(null).share, 0f);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theSplitIsKeptPerOrientationAndTheEdgeIsOutOfBacksWay() throws IOException {
         // What follows the finger and what is kept is SplitScreenTest's; these are the activity's own.
-        String divider = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/PanelDivider.java")), StandardCharsets.UTF_8);
+        String divider = SourceText.of("PanelDivider");
         assertTrue(divider.contains(".postOnAnimation("));
         // The right edge's strip is excluded from Android's Back gesture.
         assertTrue(divider.contains("setSystemGestureExclusionRects"));
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         assertTrue(gta.contains("\"work_panel_\" + (getResources().getConfiguration().orientation"));
         assertTrue(gta.contains("root().announceForAccessibility(next.hidden ? \"Work panel hidden\" : \"Work panel restored\");"));
     }

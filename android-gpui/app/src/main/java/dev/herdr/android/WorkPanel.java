@@ -353,7 +353,7 @@ final class WorkPanel {
                 case MotionEvent.ACTION_MOVE:
                     track(e);
                     float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
-                    if (dx > slop && dx > Math.abs(dy) * 1.5f && !SelectableText.anySelected(body)) {
+                    if (WorkPanelLayout.coverPageClaims(dx, dy, slop, () -> SelectableText.anySelected(body))) {
                         dragging = true;
                         return true;
                     }

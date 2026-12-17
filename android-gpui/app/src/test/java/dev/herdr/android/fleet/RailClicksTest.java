@@ -6,10 +6,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import org.junit.Test;
@@ -108,9 +106,10 @@ public final class RailClicksTest {
         assertNull(FleetTree.memberAt(Collections.emptyList(), "/work/fix"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void homeAndTheRailWireTheCatalogAndWorktreeToPrimaryTaps() throws IOException {
-        String home = source("HomeActivity");
-        String rail = source("GpuiTerminalActivity");
+        String home = SourceText.of("HomeActivity");
+        String rail = SourceText.terminal();
         assertTrue(home.contains("FleetTree.projectTarget(pm)"));
         assertTrue(rail.contains("FleetTree.projectTarget(pm)"));
         assertTrue(home.contains("addCatalogRows(group, machine, repo)"));
@@ -126,9 +125,10 @@ public final class RailClicksTest {
         assertTrue(rail.contains("put(\"op\", \"space.open\").put(\"folder\", wt.path)"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void worktreeOpensAreDeduplicatedAndLateResultsCannotStealAnotherSession() throws IOException {
-        String home = section(source("HomeActivity"), "private void openWorktree(", "private void openTerminal(");
-        String rail = section(source("GpuiTerminalActivity"), "private void openRailWorktree(", "private void maybeRailGitLook(");
+        String home = SourceText.section(SourceText.of("HomeActivity"), "private void openWorktree(", "private void openTerminal(");
+        String rail = SourceText.section(SourceText.terminal(), "private void openRailWorktree(", "private void maybeRailGitLook(");
         assertTrue(home.indexOf("FleetTree.memberAt(") < home.indexOf("machine.opening.add(path)"));
         assertTrue(home.contains("machine.opening.remove(path)"));
         assertTrue(home.contains("completeNavigation(machine, handle, intent"));
@@ -138,28 +138,29 @@ public final class RailClicksTest {
         assertTrue(rail.contains("if (a.connection != current) return;"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void fleetMachineRowsAndIndependentPressTargetsHaveFeedbackAndActions() throws IOException {
-        String home = source("HomeActivity");
-        String rail = source("GpuiTerminalActivity");
-        String overview = section(home, "private void fleetOverview(", "private void openAgent(");
+        String home = SourceText.of("HomeActivity");
+        String rail = SourceText.terminal();
+        String overview = SourceText.section(home, "private void fleetOverview(", "private void openAgent(");
         assertTrue(overview.contains("row.setOnClickListener(v -> pickMachine(machine))"));
-        String tree = section(home, "private LinearLayout treeLine(", "private TextView chevronSlot(");
+        String tree = SourceText.section(home, "private LinearLayout treeLine(", "private TextView chevronSlot(");
         assertTrue(tree.contains("toggle.setBackground(ripple())"));
-        String chip = section(home, "private TextView chip(", "private View agentLine(");
+        String chip = SourceText.section(home, "private TextView chip(", "private View agentLine(");
         assertTrue(chip.contains("RippleDrawable("));
-        String space = section(rail, "private RailWorkspaceRow createRailWorkspaceRow(", "private void updateRailWorkspaceRow(");
+        String space = SourceText.section(rail, "private RailWorkspaceRow createRailWorkspaceRow(", "private void updateRailWorkspaceRow(");
         // Header rows fold with the same control as PM rows, full height.
         assertTrue(space.contains("holder.mark = new RailDisclosure(a, a.chrome)"));
         assertTrue(space.contains("holder.mark.setOnClickListener("));
         assertTrue(space.contains("holder.mark.offerOn(holder.row)"));
         assertTrue(space.contains("new LinearLayout.LayoutParams(dp(FleetTree.PM_CHEVRON_DP), -1)"));
         // A Deacon or PM row folds with its own disclosure button, the row's full height and 48dp wide.
-        String pane = section(rail, "private RailPaneRow createRailPaneRow(", "private void updateRailPaneRow(");
+        String pane = SourceText.section(rail, "private RailPaneRow createRailPaneRow(", "private void updateRailPaneRow(");
         assertTrue(pane.contains("holder.mark = new RailDisclosure(a, a.chrome)"));
         assertTrue(pane.contains("holder.mark.setOnClickListener("));
         assertTrue(pane.contains("holder.mark.offerOn(holder.row)"));
         assertTrue(pane.contains("new LinearLayout.LayoutParams(dp(FleetTree.PM_CHEVRON_DP), -1)"));
-        String agent = section(rail, "private RailPaneRow railAgent(", "private RailWorkspaceRow railHeader(");
+        String agent = SourceText.section(rail, "private RailPaneRow railAgent(", "private RailWorkspaceRow railHeader(");
         assertTrue(agent.contains("row.mark.bind(foldSays != null, folded, foldSays)"));
         assertTrue(agent.contains("FleetTree.LEAD_ROW_DP"));
         // The fold control folds only; with nothing to fold, its empty column taps the row.
@@ -167,24 +168,11 @@ public final class RailClicksTest {
         assertTrue(fold.indexOf("toggleRepo(holder.foldKey)") < fold.indexOf("else holder.row.performClick()"));
         assertFalse(fold.contains("focusRemotePane"));
         // The project bar's window chips (item 70; tabPill before them) press with a ripple too.
-        String pill = section(rail, "private TextView windowChip(", "private void showTabActions(");
+        String pill = SourceText.section(rail, "private TextView windowChip(", "private void showTabActions(");
         assertTrue(pill.contains("RippleDrawable("));
-        String header = section(rail, "private RailWorkspaceRow createRailWorkspaceRow(", "private void updateRailWorkspaceRow(");
+        String header = SourceText.section(rail, "private RailWorkspaceRow createRailWorkspaceRow(", "private void updateRailWorkspaceRow(");
         String primary = header.substring(header.indexOf("holder.row.setOnClickListener("));
         assertTrue(primary.indexOf("holder.firstPane.isEmpty()") < primary.indexOf("holder.foldKey != null"));
     }
 
-    private static String source(String name) throws IOException {
-        if (name.equals("GpuiTerminalActivity")) return TerminalSource.text();
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")),
-                StandardCharsets.UTF_8);
-    }
-
-    private static String section(String source, String start, String end) {
-        int first = source.indexOf(start);
-        assertTrue(start, first >= 0);
-        int last = source.indexOf(end, first);
-        assertTrue(end, last > first);
-        return source.substring(first, last);
-    }
 }

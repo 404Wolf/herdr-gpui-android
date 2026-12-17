@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** The panel's text scrolls clear of the floating composer cluster (review C1), without a window. */
@@ -24,12 +22,11 @@ public final class PanelClearanceTest {
         assertEquals(8, WorkPanel.CLEAR_GAP_DP);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theActivityHandsTheClusterItselfToThePanel() throws IOException {
-        String gta = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/GpuiTerminalActivity.java")),
-                StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue(gta.contains("workPanel.clearCluster(overPanel && shows ? cluster : null);"));
-        String panel = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/WorkPanel.java")),
-                StandardCharsets.UTF_8);
+        String panel = SourceText.of("WorkPanel");
         assertFalse(panel.contains("void clearBottom("));
         assertTrue(panel.contains("scroll.setClipToPadding(false);"));
     }
