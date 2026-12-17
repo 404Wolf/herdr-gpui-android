@@ -451,8 +451,8 @@ final class WorkPanel {
                 BeadCache.Entry kept = cache.get(bead);
                 String fp = storeFp(id);
                 // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
-                boolean stale = kept == null || !refreshed.contains(bead) && System.currentTimeMillis() - kept.atMs > BEAD_FRESH_MS
-                        || !fp.isEmpty() && !fp.equals(kept.fp);
+                boolean stale = BeadCache.Entry.stale(kept, refreshed.contains(bead), System.currentTimeMillis(),
+                        BEAD_FRESH_MS, fp);
                 if (stale) { refreshed.add(bead); readBead(id, false); return; }
                 BeadsModel.Detail d = BeadCache.detail(kept.text);
                 if (d.error == null && d.maybeStale && confirmed.add(bead)) { readBead(id, true); return; }
@@ -463,7 +463,7 @@ final class WorkPanel {
                 if (mirrored(id)) continue;
                 String bead = beadKey(id);
                 BeadCache.Entry kept = cache.get(bead);
-                if (refreshed.contains(bead) || kept != null && System.currentTimeMillis() - kept.atMs < PREFETCH_MS) continue;
+                if (!BeadCache.Entry.readAhead(kept, refreshed.contains(bead), System.currentTimeMillis(), PREFETCH_MS)) continue;
                 refreshed.add(bead);
                 readBead(id, false);
                 return;
