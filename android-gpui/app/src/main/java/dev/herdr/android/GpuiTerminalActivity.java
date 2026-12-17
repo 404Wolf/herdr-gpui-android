@@ -37,6 +37,9 @@ import android.widget.TextView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
+import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.PanePick;
+import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.core.ClientException;
 import dev.herdr.android.core.CompanionClient;
 import dev.herdr.android.core.KeyChord;
@@ -167,7 +170,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private boolean keysOnDeck;
     /** Colors for every surface outside the painted grid, from the current palette. */
     GpuiChrome chrome;
-    /** The keyboard up now is the one autoKeyboardPane raised, untouched since: it waits for the answer. */
+    /** The keyboard up now is the one the blocked-agent show raised, untouched since: it waits for the answer. */
     private volatile boolean keyboardRaisedByApp;
     /** factory-setup.33: the agent's question dialog on the pane, answered from a native sheet. */
     private final ElicitationOffer elicitation = new ElicitationOffer(this, () -> chrome,
@@ -1328,7 +1331,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         terminalContent.getLocationInWindow(origin);
         int above = posture.heightAbove(origin[1], origin[1] + terminalContent.getHeight(),
                 dp(200), dp(48 + 2 * 56 + 16));
-        boolean deck = above >= 0;
+        // Typing into the composer takes the lower half for the keyboard: no deck then.
+        boolean deck = composer == null ? above >= 0 : composer.layout(above >= 0).keyDeck;
         int height = deck ? above : 0;
         float weight = deck ? 0f : 1f;
         // The surface sits inside the file pager now; the pager is the column's child.
@@ -2158,8 +2162,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     private TextView latestButton;
-    /** The pane last checked for a waiting agent; touched on the poll thread only. */
-    private volatile String autoKeyboardPane = "";
+    /**
+     * The connection and pane ("generation/pane") last checked for a waiting agent; touched on
+     * the poll thread only.
+     */
+    private volatile String autoKeyboardTarget = "";
 
     /**
      * "↓ Latest" floats over the terminal while its history is scrolled back, so
@@ -2818,8 +2825,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (previous != null) previous.close();
             // Resuming the same host keeps the last frame, the strip and the
             // keyboard until the new session paints; another host starts clean.
+            // The same profile with the same connection revision: an edited endpoint or session is
+            // another target, whose old lists would name its panes wrongly.
             boolean resume = previous != null && (previous.remoteHandle > 0 || previous.offline)
-                    && host.id.equals(currentHostId);
+                    && host.id.equals(currentHostId)
+                    && java.util.Objects.equals(host.connectionRevision, previous.connectionRevision);
             checkpoint.reset();
             next = new Connection(GENERATIONS.incrementAndGet(), handle);
             if (resume) {
@@ -3273,10 +3283,19 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A touch from now on carries this pane's stamp with its down.
         terminalTap.show(current == null ? "" : current.generation + ":" + current.paneId);
         if (composer != null) {
-            String kind = current == null || shellMode() ? "" : agentKind(current);
-            composer.setPane(current == null ? "" : current.hostId,
-                    current == null ? null : current.connectionRevision,
-                    current == null ? "" : current.paneId, kind);
+            // One snapshot under the poll's lock: the pane on screen, its row and what proves it,
+            // so a poll between reads cannot stamp one pane's row as proof for another.
+            String onHost, revision, paneId;
+            JSONObject row;
+            BarState.Seen seen;
+            synchronized (stateLock) {
+                onHost = current == null ? "" : current.hostId;
+                revision = current == null ? null : current.connectionRevision;
+                paneId = current == null ? "" : current.paneId;
+                row = current == null || shellMode() ? null : PinsRail.paneOf(current.panes, paneId);
+                seen = barSeen(current, paneId, row);
+            }
+            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen);
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -4124,8 +4143,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             synchronized (stateLock) {
                 if (!current(target)) return;
                 target.paneId = paneId;
-                target.pendingPane = paneId;
-                target.pendingUntil = SystemClock.uptimeMillis() + 4000;
+                target.pick.ask(paneId, SystemClock.uptimeMillis());
                 target.fastUntil = SystemClock.uptimeMillis() + 1500;
                 target.nextRemotePollAt = 0;
                 publish(target, "Switching pane…");
@@ -4153,7 +4171,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         synchronized (stateLock) {
             if (connection != target) return;
             target.paneId = paneId;
-            target.pendingPane = "";
+            target.pick.drop();
         }
         nativeResetPan();
         showSaved(host, paneId);
@@ -4280,6 +4298,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
             @Override public void toLive() {
                 takeViewportForTyping();
+            }
+
+            @Override public void typingChanged() {
+                // Later: the composer may be in the middle of laying itself out.
+                main.post(GpuiTerminalActivity.this::applyPosture);
             }
 
             @Override public void hideKeyboard() {
@@ -5204,7 +5227,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             };
 
     /** A poll's live terminals: address to {@code created_ms} (null when the list has none). */
+    /** A list's terminals and their creation times; null for no list, never an empty inventory. */
     private static java.util.Map<String, Long> terminals(JSONArray panes) {
+        if (panes == null) return null;
         java.util.Map<String, Long> out = new java.util.HashMap<>();
         for (int i = 0; panes != null && i < panes.length(); i++) {
             JSONObject pane = panes.optJSONObject(i);
@@ -6738,17 +6763,32 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** "claude", "codex" or "gemini" for the pane on screen, from its agent.kind label. */
     private static String agentKind(Connection current) {
-        JSONArray panes = current.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject pane = panes.optJSONObject(i);
-            if (pane == null || !current.paneId.equals(pane.optString("id"))) continue;
-            String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
-            if (kind.contains("claude")) return "claude";
-            if (kind.contains("codex")) return "codex";
-            if (kind.contains("gemini")) return "gemini";
-            return kind;
-        }
-        return "";
+        return agentKindOf(PinsRail.paneOf(current.panes, current.paneId));
+    }
+
+    /** {@link #agentKind} of one pane row; "" for none. */
+    private static String agentKindOf(JSONObject pane) {
+        if (pane == null) return "";
+        String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
+        if (kind.contains("claude")) return "claude";
+        if (kind.contains("codex")) return "codex";
+        if (kind.contains("gemini")) return "gemini";
+        return kind;
+    }
+
+    /**
+     * What the composer's bar may take from the pane on screen ({@link BarState#pane}). Proof
+     * comes only from this connection's own list, of the pane the core attached: a pick still
+     * queued, a list inherited from the last connection and an offline stand-in's cached one
+     * are not proof. A raw shell connection is a shell. Under stateLock, with {@code paneId} and
+     * {@code row} read in the same snapshot.
+     */
+    private BarState.Seen barSeen(Connection current, String paneId, JSONObject row) {
+        if (current == null) return new BarState.Seen(PaneKind.UNKNOWN, "", false);
+        if (shellMode()) return new BarState.Seen(PaneKind.SHELL, current.remoteBoot, true);
+        boolean confirmed = current.ready && !current.offline && current.ownList && current.remoteBoot != null
+                && !paneId.isEmpty() && paneId.equals(current.pick.attached());
+        return new BarState.Seen(PaneKind.of(row), current.remoteBoot, confirmed);
     }
 
     private void pumpRemote(Connection current) {
@@ -6823,8 +6863,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (state.optBoolean("unchanged", false)) {
                     String quietPhase = state.optString("state", "");
                     String quietPane = state.optString("pane_id", "");
+                    // A pick the core reached, or one it refused whose wait is over, is settled
+                    // by the full view too.
                     boolean smallChange = !quietPhase.equals(current.remotePhase)
                             || !quietPane.equals(current.chromePane)
+                            || current.pick.due(quietPane, SystemClock.uptimeMillis())
                             || !state.optString("boot_id", "").equals(current.remoteBoot == null ? "" : current.remoteBoot);
                     if (!smallChange) {
                         final boolean quietBack = state.optLong("local_offset", 0) > 0;
@@ -6864,21 +6907,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (!"ready".equals(phase) && !"connecting".equals(phase)) throw new IOException("Invalid remote state");
                 String pane = state.optString("pane_id", "");
                 String boot = state.optString("boot_id", "");
+                boolean selected = "ready".equals(phase) && !pane.isEmpty() && !boot.isEmpty();
+                // The core attached another pane (a pick confirmed): the composer's bar may act on it.
+                boolean attachChanged = selected && !pane.equals(current.pick.attached());
                 // The daemon owns the focused pane: a tab, workspace or pane switch
                 // moves it, and the terminal follows instead of waiting forever.
                 // A switch just asked for wins over the daemon's older answer
                 // until the daemon reaches it, so the selection never flips back.
-                boolean pending = !current.pendingPane.isEmpty()
-                        && SystemClock.uptimeMillis() < current.pendingUntil;
-                if (pending && pane.equals(current.pendingPane)) current.pendingPane = "";
-                else if (!pending && !pane.isEmpty()) current.paneId = pane;
-                boolean selected = "ready".equals(phase) && !pane.isEmpty() && !boot.isEmpty();
+                String wasShown = current.paneId;
+                current.paneId = current.pick.polled(wasShown, pane, selected, SystemClock.uptimeMillis());
+                attachChanged |= !wasShown.equals(current.paneId);
                 boolean chromeChanged;
                 if (current.remoteBoot != null && !current.remoteBoot.equals(boot)) {
                     fail(current, "Herdr restarted. Reopen the remote session before sending input");
                     return;
                 }
                 if (selected) {
+                    // Named boot_id, this is the hello's persistent core.id: a different one is
+                    // another core; it stays the same across a daemon restart.
                     current.remoteBoot = boot;
                     bindMachine(current, boot);
                 }
@@ -6893,10 +6939,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 final JSONObject openFile = state.optJSONObject("open_file");
                 final String shownPane = current.paneId;
                 main.post(() -> { if (filePager != null) filePager.offer(openFile, shownPane); });
-                if (selected && !pane.equals(autoKeyboardPane)) {
+                String keyboardTarget = current.generation + "/" + pane;
+                if (selected && !keyboardTarget.equals(autoKeyboardTarget)) {
                     // Opening an agent that is waiting on Wolf (a question or a
                     // permission) raises the keyboard once, ready for the answer.
-                    autoKeyboardPane = pane;
+                    autoKeyboardTarget = keyboardTarget;
                     JSONArray listed = state.optJSONArray("panes");
                     for (int i = 0; listed != null && i < listed.length(); i++) {
                         JSONObject item = listed.optJSONObject(i);
@@ -6906,7 +6953,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                             // Never for a link lost since (factory-9zz.1): no keyboard offline. A keyboard
                             // the app raises is not Wolf's own (the question sheet may put it away).
                             main.post(() -> {
-                                if (!(current(current) && current.ready && !current.isClosed())) return;
+                                // Still that pane, attached and on screen: not one picked or attached since.
+                                synchronized (stateLock) {
+                                    if (!(current(current) && current.ready && !current.isClosed()
+                                            && pane.equals(current.pick.attached()) && pane.equals(current.paneId))) {
+                                        return;
+                                    }
+                                }
+                                // A draft being typed keeps the keyboard: the program's own would take
+                                // its focus while Enter still sends the draft.
+                                if (composer != null && composer.typing()) return;
                                 keyboardRaisedByApp = true;
                                 nativeShowKeyboard(generation);
                             });
@@ -6921,8 +6977,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     current.workspaces = state.optJSONArray("workspaces");
                     current.tabs = state.optJSONArray("tabs");
                     current.panes = state.optJSONArray("panes");
-                    // A ready poll's list is this connection's own, not one inherited on resume.
-                    if (selected) current.ownList = true;
+                    // A ready poll's list is this connection's own, not one inherited on resume; a
+                    // reply without one leaves nothing that may stand for the machine's inventory.
+                    if (selected) current.ownList = current.panes != null;
                     current.projectsOrder = state.optJSONObject("projects_order");
                     current.title = state.optString("title", current.hostName);
                     if (current.hostId != null && current.panes != null && current.workspaces != null) {
@@ -6967,7 +7024,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     current.featuresKnown = true;
                     current.transcripts = features.optBoolean("read_bounded") && features.optBoolean("incarnation");
                 }
-                if (selected && chromeChanged && current.machine != null) {
+                if (selected && chromeChanged && current.machine != null && current.ownList) {
                     // A direct link's own list: held messages for a terminal not on it are gone.
                     outbox.observe(current.machine, current.session, terminals(current.panes));
                 }
@@ -7023,7 +7080,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 current.remotePainted = true;
                 rememberSnapshot(current, status);
                 nativeSetActive(current.generation, selected);
-                if (chromeChanged) main.post(() -> rail.refreshSidebar(false));
+                if (chromeChanged || attachChanged) main.post(() -> rail.refreshSidebar(false));
             }
         } catch (IOException | JSONException | RuntimeException failure) {
             fail(current, mutation
@@ -7718,9 +7775,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         /** The list revision last published as transcript proof; -1: none yet. */
         volatile long transcriptsListed = -1;
         volatile String paneId = launch.paneId;
-        /** A pane switch asked for and not yet confirmed by the daemon, and until when to wait. */
-        volatile String pendingPane = "";
-        volatile long pendingUntil;
+        /** A pane switch asked for and not yet confirmed by the daemon, and the pane it attached. Under stateLock. */
+        final PanePick pick = new PanePick();
         volatile long remoteRevision;
         volatile long chromeRevision;
         volatile String remotePhase = "";
