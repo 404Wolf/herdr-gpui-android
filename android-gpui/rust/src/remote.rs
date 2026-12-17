@@ -409,17 +409,62 @@ pub(crate) struct Session {
     /// Whether the phone shows this session: only a visible viewer may size
     /// the pane's grid (core_session's `Claim`).
     pub(crate) visible: AtomicBool,
-    /// Whether the phone lets input reach this session (its link machine's
-    /// `inputAllowed`): closed while the link is in doubt or parked. Checked
-    /// by the session thread just before every write of input (keys, a held
-    /// message, a send-now press, an action), so nothing queued while the
-    /// link was live is written after the phone closed it.
-    pub(crate) input: AtomicBool,
+    /// The phone's input gate for this session (its link machine's
+    /// `inputAllowed`): see [`InputGate`].
+    pub(crate) input: Arc<InputGate>,
     /// Wolf's uses of the phone this session reports (item 71): the phone's
     /// own [`USE`], which every session shares, since one person holds one
     /// phone (a host switched to just now was just used). Tests give each
     /// session its own.
     pub(crate) uses: &'static LastUse,
+}
+
+/// Whether the phone lets input reach a session (its link machine's
+/// `inputAllowed`: closed while the link is in doubt or parked), with an
+/// epoch every close moves on. Input is admitted while the gate is open with
+/// a [`Ticket`] (the epoch then), which the operation carries through the
+/// queue; the session thread writes each part of it only while the gate is
+/// still open at that same epoch, checked under the session's state lock
+/// right before that part. The gate changes only under that lock
+/// ([`set_input_allowed`]), so a close is a clean cut: a part checked before
+/// it may be written, none after, and an operation admitted before a close
+/// never runs after the gate opens again.
+pub(crate) struct InputGate {
+    /// The epoch shifted left by one, and whether open in the lowest bit.
+    word: AtomicU64,
+}
+/// The epoch an input was admitted in: see [`InputGate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ticket(u64);
+impl Ticket {
+    /// The epoch's number, as the phone stamps a gesture with it.
+    pub(crate) fn epoch(self) -> u64 {
+        self.0
+    }
+}
+impl InputGate {
+    /// Open, in the first epoch: a session starts open (a shell or the
+    /// companion has no link machine to open it).
+    pub(crate) const fn open() -> Self {
+        Self { word: AtomicU64::new(1) }
+    }
+    /// A ticket for input admitted now; None while the gate is closed.
+    pub(crate) fn ticket(&self) -> Option<Ticket> {
+        let word = self.word.load(Ordering::SeqCst);
+        (word & 1 == 1).then_some(Ticket(word >> 1))
+    }
+    /// Whether input admitted with `ticket` may still be written: open, and
+    /// never closed since. Read under the session's state lock.
+    pub(crate) fn admits(&self, ticket: Ticket) -> bool {
+        self.word.load(Ordering::SeqCst) == (ticket.0 << 1 | 1)
+    }
+    /// Opens the gate, or closes it into a new epoch. Under the session's
+    /// state lock only.
+    fn set(&self, open: bool) {
+        let epoch = self.word.load(Ordering::SeqCst) >> 1;
+        let word = if open { epoch << 1 | 1 } else { (epoch + 1) << 1 };
+        self.word.store(word, Ordering::SeqCst);
+    }
 }
 
 /// The last time bytes arrived, lock-free: the socket loop marks it on every
@@ -470,7 +515,7 @@ impl Heard {
         self.probe_answered.fetch_max(probe, Ordering::Relaxed);
     }
     /// A terminal shows this session (it polled it as its own).
-    #[cfg(feature = "android-ui")]
+    #[cfg(any(feature = "android-ui", test))]
     pub(crate) fn show(&self) {
         self.shown.store(true, Ordering::Relaxed);
     }
@@ -502,12 +547,18 @@ impl Heard {
 }
 pub(crate) enum Operation {
     Discover(mpsc::SyncSender<Result<String>>),
-    /// A phone action, its reply, and when its caller stops waiting: an action still queued
-    /// then is never run (the caller was told the computer is busy, and may ask again).
-    Action(String, mpsc::SyncSender<Result<String>>, Option<Instant>),
-    /// A file for a terminal's machine (`terminal.put`): bytes, so not an Action's bounded JSON.
-    Put(PutFile, mpsc::SyncSender<Result<String>>),
+    /// A phone action, its reply, when its caller stops waiting (an action still queued
+    /// then is never run: the caller was told the computer is busy, and may ask again), and
+    /// the input epoch it was asked in: none of its requests goes once that is over.
+    Action(String, mpsc::SyncSender<Result<String>>, Option<Instant>, Ticket),
+    /// A file for a terminal's machine (`terminal.put`): bytes, so not an Action's bounded
+    /// JSON; with the input epoch it was asked in, as an action.
+    Put(PutFile, mpsc::SyncSender<Result<String>>, Ticket),
+    /// A frame that is not typed input: output credit, a size, the terminal's own answers.
     Frame(u32, u8, Vec<u8>),
+    /// Keys typed on an attach's channel, with the input epoch they were typed in: written
+    /// as DATA only while that epoch's gate is open.
+    Input(u32, Ticket, Vec<u8>),
     /// A held message for the attach `Compose::attach` only.
     Compose(Compose, mpsc::SyncSender<Typed>),
     /// A bounded transcript read (`terminal.read`, feature `read-bounded`).
@@ -547,6 +598,11 @@ pub(crate) struct Compose {
     pub(crate) attach: u64,
     pub(crate) parts: Vec<Vec<u8>>,
     pub(crate) only_if: Option<SendNow>,
+    /// The input epoch it was encoded in: each part is written only while it holds.
+    pub(crate) ticket: Ticket,
+    /// Never started after this: its caller then stops waiting for an answer
+    /// soon after, and a write it never hears of must not happen.
+    pub(crate) start_by: Instant,
 }
 /// Why a send-now key is pressed: `provider`'s turn was working when the
 /// phone decided, and the key means "take what I queued now" only while it
@@ -569,16 +625,19 @@ impl SendNow {
         now < self.until && working && Provider::for_view(view) == self.provider
     }
 }
-/// How far a held message got. The phone never learns more: the bytes go
-/// to a local SSH bridge, and the core may drop a retired viewer's input.
+/// How far a held message got. `Written` is as far as the phone can know:
+/// herdr-core read every byte (it answered a ping sent after them on the same
+/// stream); it may still drop a retired viewer's input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Typed {
-    /// Every byte was written to the attach it was tapped over.
+    /// Every byte was written to the attach it was tapped over, and herdr-core
+    /// read them: a ping sent after them came back.
     Written,
     /// Nothing was written: that attach was gone, unpainted, or the link was.
     Unwritten,
-    /// Some may have been written (the link failed during the write, or no
-    /// answer came): it may have been sent, or sit unsent in the input box.
+    /// Some may have been written (the link failed during the write, the
+    /// input gate closed between its parts, or the core never answered the
+    /// ping after it): it may have been sent, or sit unsent in the input box.
     Unsure,
 }
 impl Typed {
@@ -632,6 +691,8 @@ fn sessions() -> &'static Mutex<HashMap<u64, Arc<Session>>> {
 fn session(id: u64) -> Result<Arc<Session>> {
     lock(sessions()).get(&id).cloned().ok_or(Error::Closed)
 }
+/// The grid drawn under render `id`: a saved pane's, a live session's, or,
+/// once its session closed, the held frame's or the last closed session's.
 pub fn renderer(id: u64) -> Option<Arc<gpui_rio::Session>> {
     if let Some((cached, terminal)) = lock(cached()).as_ref()
         && *cached == id
@@ -644,7 +705,16 @@ pub fn renderer(id: u64) -> Option<Arc<gpui_rio::Session>> {
             return state.terminal.clone();
         }
     }
-    None
+    if id == 0 {
+        return None;
+    }
+    let held = lock(held()).as_ref().filter(|held| held.render_id == id).and_then(|held| held.terminal.clone());
+    held.or_else(|| {
+        lock(closed())
+            .as_ref()
+            .filter(|kept| kept.render_id == id)
+            .map(|kept| kept.terminal.clone())
+    })
 }
 pub fn connect_credentials(raw: &str, credentials: &str) -> Result<u64> {
     // No pane is attached (no grid claimed) until one is focused.
@@ -680,13 +750,16 @@ pub fn connect_credentials_grid(
         focus: Mutex::new(None),
         heard: Heard::default(),
         visible: AtomicBool::new(true),
-        input: AtomicBool::new(true),
+        input: Arc::new(InputGate::open()),
         uses: &USE,
     });
     let worker = owner.clone();
+    let running = Running::start(id);
     std::thread::Builder::new()
         .name("herdr-core-session".into())
         .spawn(move || {
+            // Dropped last, after `run` dropped its runtime and shut its transport down.
+            let _running = running;
             if let Err(error) = run(&worker, config, credentials, cols, rows, active, rx) {
                 let mut state = lock(&worker.state);
                 #[cfg(feature = "android-ui")]
@@ -698,6 +771,51 @@ pub fn connect_credentials_grid(
         })?;
     all.insert(id, owner);
     Ok(id)
+}
+/// The session threads still running, by id: a session's native work (its
+/// runtime, SSH or Iroh transport, resolver) is over only once its thread
+/// ends, which is after `close` returned. See [`await_exit`].
+struct Exits {
+    running: Mutex<std::collections::HashSet<u64>>,
+    ended: std::sync::Condvar,
+}
+fn exits() -> &'static Exits {
+    static EXITS: OnceLock<Exits> = OnceLock::new();
+    EXITS.get_or_init(|| Exits { running: Mutex::default(), ended: std::sync::Condvar::new() })
+}
+/// Session `id`'s thread, running until dropped (also when it unwinds).
+pub(crate) struct Running(u64);
+impl Running {
+    pub(crate) fn start(id: u64) -> Self {
+        lock(&exits().running).insert(id);
+        Self(id)
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&exits().running).remove(&self.0);
+        exits().ended.notify_all();
+    }
+}
+/// Waits up to `wait` for session `id`'s native work to have ended: its
+/// thread returned, with its runtime dropped and its transport shut down.
+/// True once it has (or it never ran); false when it is still running. A
+/// close only asks it to end. Blocks: never on the UI thread.
+pub fn await_exit(id: u64, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    let exits = exits();
+    let mut running = lock(&exits.running);
+    while running.contains(&id) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        running = match exits.ended.wait_timeout(running, left) {
+            Ok((running, _)) => running,
+            Err(poisoned) => poisoned.into_inner().0,
+        };
+    }
+    true
 }
 pub(crate) fn bump(view: &mut Value) {
     let revision = view["revision"].as_u64().unwrap_or(0) + 1;
@@ -715,15 +833,31 @@ pub fn set_visible(id: u64, visible: bool) -> Result<()> {
     Ok(())
 }
 /// The phone opens (true) or closes (false) this session's input: see
-/// [`Session::input`]. Cheap: an atomic store, from the UI thread.
+/// [`InputGate`]. Takes the session's state lock, so it waits for a write
+/// part being checked and never lands between a check and its decision.
 pub fn set_input_allowed(id: u64, allowed: bool) -> Result<()> {
-    session(id)?.input.store(allowed, Ordering::SeqCst);
+    let owner = session(id)?;
+    let _state = lock(&owner.state);
+    owner.input.set(allowed);
     Ok(())
 }
+/// Session `id`'s input epoch while its gate is open (what input admitted now
+/// carries), None while it is closed: see [`InputGate`].
+pub fn input_epoch(id: u64) -> Result<Option<u64>> {
+    Ok(session(id)?.input.ticket().map(Ticket::epoch))
+}
 impl Session {
-    /// Whether input may be written now ([`Session::input`]).
-    pub(crate) fn takes_input(&self) -> bool {
-        self.input.load(Ordering::SeqCst)
+    /// Whether input admitted with `ticket` may be written now, read under
+    /// the state lock (see [`InputGate`]).
+    pub(crate) fn admits(&self, ticket: Ticket) -> bool {
+        let _state = lock(&self.state);
+        self.input.admits(ticket)
+    }
+    /// Opens or closes this session's input gate as the phone does.
+    #[cfg(test)]
+    pub(crate) fn set_input_for_test(&self, open: bool) {
+        let _state = lock(&self.state);
+        self.input.set(open);
     }
 }
 /// Wolf just used the phone (item 71, latest-touched device wins): a touch
@@ -784,9 +918,11 @@ pub fn close(id: u64) {
         return;
     };
     owner.cancel.cancel();
-    // The phone keeps this terminal's last frame on screen while it reconnects
-    // (Mailbox::hold): keep its grid too, so the conversation still scrolls. A
-    // reconnect candidate never shown keeps nothing: its grid was never on screen.
+    // Its grid is kept for saving, and for the held frame when the phone holds
+    // it after this close ([`hold_frame`]): the held frame itself is chosen
+    // there, under the mailbox lock, never here (a close runs off the UI
+    // thread, maybe after a newer generation published). A reconnect candidate
+    // never shown keeps nothing: its grid was never on screen.
     let mut state = lock(&owner.state);
     if !owner.heard.shown() {
         return;
@@ -795,8 +931,7 @@ pub fn close(id: u64) {
         let pane = state.view["pane_id"].as_str().unwrap_or("").to_owned();
         // This grid is newer than any copy of the same pane kept on a switch.
         lock(departed()).retain(|kept| !kept.from(id, &pane));
-        *lock(closed()) = Some(Kept { session: id, terminal: terminal.clone(), pane });
-        hold(terminal);
+        *lock(closed()) = Some(Kept { session: id, render_id: state.render_id, terminal, pane });
     }
 }
 /// Most grids of switched-away panes kept at once, each until the phone saves
@@ -826,7 +961,8 @@ pub(crate) fn depart(session: u64, terminal: Arc<gpui_rio::Session>, pane: Strin
     }
     let mut kept = lock(departed());
     kept.retain(|other| !other.from(session, &pane));
-    kept.push_back(Kept { session, terminal, pane });
+    // Replaced on screen by the attach: never the held frame's grid.
+    kept.push_back(Kept { session, render_id: 0, terminal, pane });
     while kept.len() > DEPARTED_MAX {
         kept.pop_front();
     }
@@ -841,11 +977,16 @@ pub(crate) fn departed_test_lock() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     lock(&LOCK)
 }
+/// Registers `owner` as session `id`, as a connect does.
+#[cfg(test)]
+pub(crate) fn register_for_test(id: u64, owner: Arc<Session>) {
+    lock(sessions()).insert(id, owner);
+}
 /// The last closed session's grid, kept for saving even after a new pane
 /// attaches (the save runs on a worker, maybe after that attach).
 #[cfg(test)]
 pub(crate) fn closed_for_test(session: u64, terminal: Arc<gpui_rio::Session>, pane: &str) {
-    *lock(closed()) = Some(Kept { session, terminal, pane: pane.into() });
+    *lock(closed()) = Some(Kept { session, render_id: 0, terminal, pane: pane.into() });
 }
 fn closed() -> &'static Mutex<Option<Kept>> {
     static CLOSED: OnceLock<Mutex<Option<Kept>>> = OnceLock::new();
@@ -856,6 +997,9 @@ fn closed() -> &'static Mutex<Option<Kept>> {
 /// its own t1), so a save names the session too.
 struct Kept {
     session: u64,
+    /// The render id it was drawn under when its session closed; 0 for a
+    /// grid an attach replaced.
+    render_id: u64,
     terminal: Arc<gpui_rio::Session>,
     pane: String,
 }
@@ -864,12 +1008,58 @@ impl Kept {
         self.session == session && self.pane == pane
     }
 }
-pub(crate) fn hold(terminal: Arc<gpui_rio::Session>) {
-    *lock(held()) = Some(Held { terminal });
+/// Makes `terminal`, drawn under `render_id`, the held frame's grid.
+pub(crate) fn hold(render_id: u64, terminal: Arc<gpui_rio::Session>) {
+    *lock(held()) = Some(Held { render_id, terminal: Some(terminal) });
 }
-/// The grid the held frame draws.
+/// The phone holds the frame on screen while `generation` replaces its
+/// session (`Mailbox::hold`), under the mailbox lock the caller holds. The
+/// held frame is the renderer the frame shows now, captured here, before
+/// any close of its session (which runs off the UI thread, maybe after a
+/// newer generation published); a frame already held (a kept grid, or a
+/// saved pane about to be drawn) stays. Returns the render id whose grid
+/// [`fill_held`] looks up once the mailbox lock is released, since a
+/// session's state lock is taken before the mailbox's.
+#[cfg(any(test, feature = "android-ui"))]
+pub(crate) fn hold_frame_in(mailbox: &mut model::Mailbox, generation: i64) -> Option<u64> {
+    if !mailbox.hold(generation) {
+        return None;
+    }
+    let shell = mailbox.shell();
+    let mut held = lock(held());
+    if shell == 0 || held.is_some() {
+        return None;
+    }
+    // From here no publish of a render that has not drawn replaces the frame.
+    *held = Some(Held { render_id: shell, terminal: None });
+    Some(shell)
+}
+/// The phone holds the frame for `generation` (`nativeHold`): see
+/// [`hold_frame_in`], under the phone's mailbox lock; the grid is looked up
+/// once that lock is released.
+#[cfg(feature = "android-ui")]
+pub fn hold_frame(generation: i64) {
+    let captured = hold_frame_in(&mut model::mailbox(), generation);
+    if let Some(render_id) = captured {
+        fill_held(render_id);
+    }
+}
+/// Gives the held frame captured for `render_id` its grid, unless a live
+/// pane released it meanwhile or another frame is held now.
+#[cfg(any(test, feature = "android-ui"))]
+pub(crate) fn fill_held(render_id: u64) {
+    let terminal = renderer(render_id);
+    let mut held = lock(held());
+    if let Some(slot) = held.as_mut().filter(|held| held.render_id == render_id && held.terminal.is_none()) {
+        slot.terminal = terminal;
+    }
+}
+/// The grid the held frame draws, and the render id it is drawn under.
 struct Held {
-    terminal: Arc<gpui_rio::Session>,
+    render_id: u64,
+    /// None until [`fill_held`] finds it (or when nothing has it any more):
+    /// the frame is held all the same, and scrolls nothing.
+    terminal: Option<Arc<gpui_rio::Session>>,
 }
 /// The terminal of the last closed session (or a saved pane read back), which
 /// the held frame draws.
@@ -984,7 +1174,7 @@ pub fn open_saved(path: &str) -> Result<u64> {
     let terminal = crate::snapshot::restore(saved)?;
     let id = crate::core_session::next_render_id();
     *lock(cached()) = Some((id, terminal.clone()));
-    hold(terminal);
+    hold(id, terminal);
     Ok(id)
 }
 /// Makes `pane`'s stand-in the held frame when it has no saved copy: `title`
@@ -999,7 +1189,7 @@ pub fn hold_note(pane: &str, title: &str, note: &str, cols: u16, rows: u16) -> R
     })?;
     let id = crate::core_session::next_render_id();
     *lock(cached()) = Some((id, terminal.clone()));
-    hold(terminal);
+    hold(id, terminal);
     Ok(id)
 }
 /// One step of the phone's own scrolling of `grid`, sending nothing:
@@ -1036,9 +1226,8 @@ pub fn scroll_held(delta: i64, latest: bool) -> String {
     };
     lock(held())
         .as_ref()
-        .map_or_else(scrolled_nothing, |held| {
-            scroll_grid(&mut held.terminal.grid().lock(), scroll)
-        })
+        .and_then(|held| held.terminal.as_ref())
+        .map_or_else(scrolled_nothing, |terminal| scroll_grid(&mut terminal.grid().lock(), scroll))
         .to_string()
 }
 pub fn poll(id: u64, _since: u64, _mirror: bool) -> Result<String> {
@@ -1067,7 +1256,6 @@ pub fn poll_terminal(
         return Err(Error::StaleTarget);
     }
     let owner = session(id)?;
-    owner.heard.show();
     let state = lock(&owner.state);
     // The renderer is recorded with the host and pane it was attached for,
     // under the same lock that installs it, and only while `generation` is
@@ -1078,6 +1266,8 @@ pub fn poll_terminal(
         ..model::FrameTarget::new(host, pane)
     };
     publish(&mut model::mailbox(), generation, state.render_id, state.painted, Some(target))?;
+    // On screen, so its grid is kept at close: only once this poll's generation is the frame's.
+    owner.heard.show();
     // How far the local history is scrolled back, for a "jump to latest" control.
     let local_offset = state
         .terminal
@@ -1147,8 +1337,9 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
 /// [`input`] on a session already found. The composer's message and its
 /// Enter button take the submit key of the agent the view shows there.
 pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
-    // Early out: the session thread checks again at the write.
-    if !owner.takes_input() {
+    // Early out: the keys carry a ticket from here, and the session thread
+    // checks it at the write.
+    if owner.input.ticket().is_none() {
         return Err(Error::InputClosed);
     }
     let state = lock(&owner.state);
@@ -1178,11 +1369,12 @@ pub fn session_action(id: u64, action: &str) -> Result<String> {
         return Err(Error::Config);
     }
     let owner = session(id)?;
+    let ticket = owner.input.ticket().ok_or(Error::InputClosed)?;
     let (tx, rx) = mpsc::sync_channel(1);
     let wait = Duration::from_secs(20);
     owner
         .commands
-        .try_send(Operation::Action(action.into(), tx, Some(Instant::now() + wait)))
+        .try_send(Operation::Action(action.into(), tx, Some(Instant::now() + wait), ticket))
         .map_err(|_| Error::Capacity)?;
     action_reply(rx.recv_timeout(wait))
 }
@@ -1239,40 +1431,47 @@ fn composable(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duration) -> Typed {
-    let Some(parts) = encode_for(owner, attach, |terminal, view| {
+    let Some((parts, ticket)) = encode_for(owner, attach, |terminal, view| {
         let submit = Provider::for_view(view).input().submit;
         Some(vec![terminal.paste_bytes(text), terminal.key_bytes(&submit.press())?])
     }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, Compose { attach, parts, only_if: None }, wait)
+    write_compose(owner, Compose { attach, parts, only_if: None, ticket, start_by: Instant::now() + wait })
 }
 pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, intent: SendNow, wait: Duration) -> Typed {
-    let Some(parts) = encode_for(owner, attach, |terminal, view| {
+    let Some((parts, ticket)) = encode_for(owner, attach, |terminal, view| {
         intent.holds(view, Instant::now()).then_some(())?;
         Some(vec![terminal.key_bytes(&key.press())?])
     }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, Compose { attach, parts, only_if: Some(intent) }, wait)
+    write_compose(owner, Compose { attach, parts, only_if: Some(intent), ticket, start_by: Instant::now() + wait })
 }
 /// `encode`'s bytes for the attach `attach` while it is the one on screen,
-/// painted and ready, with the program's current keyboard modes; None
-/// otherwise. The session thread checks the attach again just before it
-/// writes: this only spares encoding for an attach that is already gone.
+/// painted and ready, with the program's current keyboard modes, and the
+/// input epoch they are admitted in; None otherwise (also with input
+/// closed). The session thread checks the attach and the epoch again just
+/// before each part it writes: this only spares encoding for an attach
+/// that is already gone.
 fn encode_for(
     owner: &Session,
     attach: u64,
     encode: impl FnOnce(&gpui_rio::Session, &Value) -> Option<Vec<Vec<u8>>>,
-) -> Option<Vec<Vec<u8>>> {
+) -> Option<(Vec<Vec<u8>>, Ticket)> {
     let state = lock(&owner.state);
+    let ticket = owner.input.ticket()?;
     if attach == 0 || state.render_id != attach || !state.painted || state.view["state"] != "ready" {
         return None;
     }
-    encode(state.terminal.as_ref()?, &state.view)
+    Some((encode(state.terminal.as_ref()?, &state.view)?, ticket))
 }
 /// One write of `compose` on the session thread.
-fn write_compose(owner: &Session, compose: Compose, wait: Duration) -> Typed {
+/// The session thread's answer for a compose it started comes within this of
+/// its start: every part's write deadline, then its receipt's ping.
+const COMPOSE_SETTLES: Duration = Duration::from_secs(15);
+fn write_compose(owner: &Session, compose: Compose) -> Typed {
+    let wait = compose.start_by.saturating_duration_since(Instant::now()) + COMPOSE_SETTLES;
     let (tx, rx) = mpsc::sync_channel(1);
     if owner
         .commands
@@ -1283,7 +1482,8 @@ fn write_compose(owner: &Session, compose: Compose, wait: Duration) -> Typed {
     }
     match rx.recv_timeout(wait) {
         Ok(typed) => typed,
-        // Taken and not answered: it may be writing right now.
+        // Started and not answered: the session is stuck mid-write, or its core never
+        // answered the receipt. (Not started by `start_by`, it never will be.)
         Err(mpsc::RecvTimeoutError::Timeout) => Typed::Unsure,
         // The session ended with the request still queued: never run.
         Err(mpsc::RecvTimeoutError::Disconnected) => Typed::Unwritten,
@@ -1315,10 +1515,11 @@ pub fn read_transcript(id: u64, terminal: &str, lines: usize, max_bytes: usize) 
 pub fn put_file(id: u64, terminal: &str, name: &str, bytes: Vec<u8>) -> Result<String> {
     let file = PutFile::new(terminal, name, bytes)?;
     let owner = session(id)?;
+    let ticket = owner.input.ticket().ok_or(Error::InputClosed)?;
     let (tx, rx) = mpsc::sync_channel(1);
     owner
         .commands
-        .try_send(Operation::Put(file, tx))
+        .try_send(Operation::Put(file, tx, ticket))
         .map_err(|_| Error::Capacity)?;
     rx.recv_timeout(crate::core_session::PUT_WAIT + Duration::from_secs(15))
         .map_err(|_| Error::Closed)?
@@ -1584,6 +1785,25 @@ mod footer_tests {
             at = confirm(&mut state, &terminal("claude", program, 10), at);
             assert_eq!(hidden_on_screen(&grid, state.footer_kind()), hidden, "{program}");
         }
+    }
+
+    /// Review of PR #135: a session's native work is over only when its
+    /// thread ends, which may be well after its close returned; the phone
+    /// holds the dial's slot until then.
+    #[test]
+    fn a_sessions_exit_is_awaited_until_its_thread_ends_not_its_close() {
+        let id = 9_100_001;
+        let running = Running::start(id);
+        assert!(!await_exit(id, Duration::from_millis(50)), "still running");
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(running);
+        });
+        let asked = Instant::now();
+        assert!(await_exit(id, Duration::from_secs(5)));
+        assert!(asked.elapsed() >= Duration::from_millis(150), "returned before the thread ended");
+        assert!(late.join().is_ok());
+        assert!(await_exit(9_100_002, Duration::ZERO), "never ran: nothing to wait for");
     }
 
     #[test]

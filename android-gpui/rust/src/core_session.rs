@@ -57,38 +57,89 @@ fn write_frame(socket: &mut impl Write, channel: u32, kind: u8, bytes: &[u8]) ->
     if bytes.len() > MAX_FRAME {
         return Err(Error::Capacity);
     }
-    socket.write_all(&frame_header(channel, kind, bytes.len()))?;
-    socket.write_all(bytes)?;
+    write_moving(socket, &frame_header(channel, kind, bytes.len()))?;
+    write_moving(socket, bytes)?;
     Ok(())
 }
-/// A request frame of `bytes`, written in pieces of at most [`WRITE_PIECE`]
-/// with `moved` called after each: a large one (a file put) drains only as
-/// fast as the path carries it, and each piece taken is the link moving. A
-/// dead link takes the first pieces into its buffers at once and then none,
-/// so `moved` stops and its silence shows (see `Heard`). A frame of one piece
-/// is written whole and moves nothing: taking it proves nothing.
-fn write_frame_moving(
+/// Writes all of `bytes` in pieces of at most [`WRITE_PIECE`], failing with
+/// `TimedOut` once one piece stays blocked to the socket's write timeout
+/// ([`WRITE_DEADLINE`]) with part of it left: the kernel returns what it took
+/// before giving up, and waiting again on a path that took nothing for that
+/// long would only double the deadline. A path too slow to take one piece in
+/// that time counts as dead (the transport's own timeout, R2, is finer).
+fn write_moving(socket: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let piece = &rest[..rest.len().min(WRITE_PIECE)];
+        let started = Instant::now();
+        match socket.write(piece) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) if n < piece.len() && started.elapsed() >= WRITE_DEADLINE => {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(n) => rest = &rest[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+/// The most one write call is given: a piece the path takes within [`WRITE_DEADLINE`]
+/// unless it is all but dead.
+const WRITE_PIECE: usize = 16 * 1024;
+/// How long one write may wait for the path to take any byte before the
+/// link counts as dead: a silent link is in doubt after 2 s and dropped 2 s
+/// later (LinkMachine), and a write stuck that long is the same dead path.
+/// Bytes taken are never proof of life (local buffers take them on a dead
+/// path too): only bytes read are (`Heard`).
+pub(crate) const WRITE_DEADLINE: Duration = Duration::from_secs(4);
+/// Answers an action or a file put. A transport failure during it (a write
+/// past [`WRITE_DEADLINE`], a read error) ends the session as well: a frame
+/// may be half written, so nothing more can go on this stream. Its caller is
+/// told the session closed.
+fn answer(reply: &mpsc::SyncSender<Result<String>>, done: Result<String>) -> Result<()> {
+    match done {
+        Err(Error::Io(error)) => {
+            let _ = reply.send(Err(Error::Closed));
+            Err(error.into())
+        }
+        done => {
+            let _ = reply.send(done);
+            Ok(())
+        }
+    }
+}
+/// Whether a held message (or a send-now press) may still be written: the
+/// same attach on screen, the send-now's agent still working, and the phone's
+/// input gate open in the epoch it was encoded in, all read under the state
+/// lock. Asked right before each of its parts.
+fn compose_holds(owner: &Session, compose: &crate::remote::Compose) -> bool {
+    let state = lock(&owner.state);
+    owner.input.admits(compose.ticket)
+        && state.render_id == compose.attach
+        && compose.only_if.is_none_or(|intent| intent.holds(&state.view, Instant::now()))
+}
+/// Writes `parts` on `channel` as DATA frames, each only while `holds()`
+/// (read right before it): `Written` when all went, `Unwritten` when none
+/// did, `Unsure` when some did (or a write failed: then with its error).
+fn write_parts(
     socket: &mut impl Write,
     channel: u32,
-    kind: u8,
-    bytes: &[u8],
-    mut moved: impl FnMut(),
-) -> Result<()> {
-    if bytes.len() <= WRITE_PIECE {
-        return write_frame(socket, channel, kind, bytes);
+    parts: &[Vec<u8>],
+    mut holds: impl FnMut() -> bool,
+) -> (crate::remote::Typed, Result<()>) {
+    use crate::remote::Typed;
+    for (at, part) in parts.iter().enumerate() {
+        if !holds() {
+            return (if at == 0 { Typed::Unwritten } else { Typed::Unsure }, Ok(()));
+        }
+        if let Err(error) = write_frame(socket, channel, DATA, part) {
+            // Some of it may have left: the paste may sit unsent in the input box.
+            return (Typed::Unsure, Err(error));
+        }
     }
-    if bytes.len() > MAX_FRAME {
-        return Err(Error::Capacity);
-    }
-    socket.write_all(&frame_header(channel, kind, bytes.len()))?;
-    for piece in bytes.chunks(WRITE_PIECE) {
-        socket.write_all(piece)?;
-        moved();
-    }
-    Ok(())
+    (Typed::Written, Ok(()))
 }
-/// The most one write of a large request takes before the link counts as moving.
-const WRITE_PIECE: usize = 16 * 1024;
 fn frame_header(channel: u32, kind: u8, len: usize) -> [u8; 9] {
     let mut header = [0; 9];
     header[..4].copy_from_slice(&channel.to_le_bytes());
@@ -197,6 +248,9 @@ struct Connection<'a> {
     painted: bool,
     /// The link probe's own lane (see [`Ping`]).
     ping: Ping,
+    /// While an action or a file put runs: the input epoch it was asked in,
+    /// which each of its requests checks before it goes.
+    admitting: Option<crate::remote::Ticket>,
 }
 
 /// The link probe's lane: one cheap call (`server.status`) beside the RPC
@@ -206,17 +260,66 @@ struct Connection<'a> {
 /// doubt began), and every [`PING_EVERY`] while the session is on screen, so
 /// that bytes arrive at least that often on a live link however long a slow
 /// call (a transcript read, a command on the machine) keeps the slot.
+///
+/// A held message's receipt is a ping too: sent right after its bytes on the
+/// same stream, its reply says herdr-core read them all.
+///
+/// The lane is the one exception to the single in-flight API request: a
+/// ping is read-only (`server.status`), answered beside a call, correlated by
+/// its own id range, and bounded (a heartbeat a second, a probe per ask, a
+/// receipt per held message, each given up after [`PING_LOST`]). It cannot
+/// interleave with a frame being written: while one large request is
+/// blocked in its write, the link's silence is judged on reads alone, and
+/// [`WRITE_DEADLINE`] bounds the write.
 struct Ping {
-    /// The ping in flight: its id, the probe it answers (0 for none) and when it went.
-    out: Option<(u64, u64, Instant)>,
+    /// Pings in flight, oldest first: id, what its reply settles, when it went.
+    out: VecDeque<(u64, Awaits, Instant)>,
     /// When the last ping went.
     sent_at: Instant,
     /// Pings sent so far; ids are [`PING_IDS`] plus this.
     serial: u64,
 }
+/// What a ping's reply settles.
+enum Awaits {
+    /// Nothing but the bytes it brings: a heartbeat.
+    Beat,
+    /// The phone's probe of this number.
+    Probe(u64),
+    /// A held message's write: told `Written` at the reply, `Unsure` if none comes.
+    Receipt(mpsc::SyncSender<crate::remote::Typed>),
+}
 impl Ping {
     fn new() -> Self {
-        Self { out: None, sent_at: Instant::now(), serial: 0 }
+        Self { out: VecDeque::new(), sent_at: Instant::now(), serial: 0 }
+    }
+    /// The newest probe a ping in flight answers, 0 for none.
+    fn probing(&self) -> u64 {
+        self.out
+            .iter()
+            .filter_map(|(_, awaits, _)| match awaits {
+                Awaits::Probe(probe) => Some(*probe),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    /// Gives up pings unanswered for [`PING_LOST`]: a receipt is told `Unsure`.
+    fn expire(&mut self) {
+        while self.out.front().is_some_and(|(_, _, at)| at.elapsed() >= PING_LOST) {
+            if let Some((_, Awaits::Receipt(reply), _)) = self.out.pop_front() {
+                let _ = reply.send(crate::remote::Typed::Unsure);
+            }
+        }
+    }
+}
+impl Drop for Ping {
+    /// The session ended with receipts unanswered: their bytes may or may not have arrived.
+    fn drop(&mut self) {
+        for (_, awaits, _) in self.out.drain(..) {
+            if let Awaits::Receipt(reply) = awaits {
+                let _ = reply.send(crate::remote::Typed::Unsure);
+            }
+        }
     }
 }
 /// Ping ids start here, far above any call's: a reply on the lane is never
@@ -224,7 +327,7 @@ impl Ping {
 const PING_IDS: u64 = 1 << 48;
 /// A session on screen pings at least this often.
 const PING_EVERY: Duration = Duration::from_secs(1);
-/// A ping unanswered this long is given up and the next one sent.
+/// A ping unanswered this long is given up (a receipt then says `Unsure`).
 const PING_LOST: Duration = Duration::from_secs(5);
 
 /// Item 71, latest-touched device wins: with a core whose hello offers
@@ -307,37 +410,45 @@ impl Connection<'_> {
     /// one in flight, or the session is on screen and the last ping is a
     /// [`PING_EVERY`] old (or lost).
     fn ping_if_due(&mut self) -> Result<()> {
-        let out = self.ping.out;
-        let probe = self
-            .owner
-            .heard
-            .probe_due()
-            .filter(|asked| out.is_none_or(|(_, answers, _)| answers < *asked));
-        let heartbeat = self.wants_visible()
-            && self.ping.sent_at.elapsed() >= PING_EVERY
-            && out.is_none_or(|(_, _, at)| at.elapsed() >= PING_LOST);
-        if probe.is_none() && !heartbeat {
-            return Ok(());
+        self.ping.expire();
+        let probing = self.ping.probing();
+        if let Some(probe) = self.owner.heard.probe_due().filter(|asked| *asked > probing) {
+            return self.ping(Awaits::Probe(probe));
         }
+        // Heartbeats do not wait for each other: on a slow path each reply still
+        // brings bytes a second after the last.
+        if self.wants_visible() && self.ping.sent_at.elapsed() >= PING_EVERY {
+            return self.ping(Awaits::Beat);
+        }
+        Ok(())
+    }
+    /// Sends one ping on the lane, for `awaits`.
+    fn ping(&mut self, awaits: Awaits) -> Result<()> {
         self.ping.serial += 1;
         let id = PING_IDS + self.ping.serial;
         let request = json!({"jsonrpc":"2.0","id":id,"method":"server.status","params":{}});
-        write_frame(&mut self.socket, 0, 0, &serde_json::to_vec(&request)?)?;
+        let written = write_frame(&mut self.socket, 0, 0, &serde_json::to_vec(&request)?);
         let now = Instant::now();
-        self.ping.out = Some((id, probe.unwrap_or(0), now));
+        // Kept even when the write failed: a receipt is then told Unsure as the session ends.
+        self.ping.out.push_back((id, awaits, now));
         self.ping.sent_at = now;
-        Ok(())
+        written
     }
-    /// Takes a reply on the ping's lane (true), proving its probe; an older
-    /// ping's late reply is dropped. False for an RPC's reply.
+    /// Takes a reply on the ping's lane (true): it proves its probe, or tells
+    /// its receipt `Written`; one given up on is dropped. False for an RPC's reply.
     fn ping_reply(&mut self, reply: &Value) -> bool {
         let Some(id) = reply["id"].as_u64().filter(|id| *id > PING_IDS) else {
             return false;
         };
-        if let Some((_, probe, _)) = self.ping.out.filter(|(out, _, _)| *out == id) {
-            self.ping.out = None;
-            if probe > 0 {
-                self.owner.heard.probe_answered(probe);
+        if let Some(at) = self.ping.out.iter().position(|(out, _, _)| *out == id)
+            && let Some((_, awaits, _)) = self.ping.out.remove(at)
+        {
+            match awaits {
+                Awaits::Beat => {}
+                Awaits::Probe(probe) => self.owner.heard.probe_answered(probe),
+                Awaits::Receipt(reply) => {
+                    let _ = reply.send(crate::remote::Typed::Written);
+                }
             }
         }
         true
@@ -523,15 +634,19 @@ impl Connection<'_> {
         wait: Duration,
         commands: Option<&mpsc::Receiver<Operation>>,
     ) -> Result<Value> {
+        // An action or a file put asked in an input epoch now over sends nothing more.
+        if let Some(ticket) = self.admitting
+            && !self.owner.admits(ticket)
+        {
+            return Err(Error::InputClosed);
+        }
         self.serial += 1;
         let id = self.serial;
-        let owner = self.owner;
-        write_frame_moving(
+        write_frame(
             &mut self.socket,
             0,
             0,
             &serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?,
-            || owner.heard.mark(),
         )?;
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
@@ -588,11 +703,10 @@ impl Connection<'_> {
                 Operation::Frame(channel, kind, bytes)
                     if channel == self.channel && channel != 0 && kind != RESIZE =>
                 {
-                    // Keys typed while the link was live and written after the phone
-                    // closed its input (in doubt, parked) are dropped.
-                    if kind != DATA || self.owner.takes_input() {
-                        write_frame(&mut self.socket, channel, kind, &bytes)?
-                    }
+                    write_frame(&mut self.socket, channel, kind, &bytes)?
+                }
+                Operation::Input(channel, ticket, bytes) if channel == self.channel && channel != 0 => {
+                    self.type_keys(channel, ticket, &bytes)?
                 }
                 Operation::Compose(compose, reply) => self.compose(compose, &reply)?,
                 other => self.held = Some(other),
@@ -858,28 +972,28 @@ impl Connection<'_> {
         reply: &mpsc::SyncSender<crate::remote::Typed>,
     ) -> Result<()> {
         use crate::remote::Typed;
-        let current = self.channel != 0 && self.output.is_some() && self.painted && {
-            let state = lock(&self.owner.state);
-            // The phone's input gate, read under the lock and just before the write: a
-            // message or press queued while the link was live, and run once the phone
-            // closed its input (in doubt, parked), writes nothing.
-            self.owner.takes_input()
-                && state.render_id == compose.attach
-                && compose.only_if.is_none_or(|intent| intent.holds(&state.view, Instant::now()))
-        };
-        if !current {
+        // Its caller is about to stop waiting: never started now, so never written unheard.
+        if self.channel == 0 || self.output.is_none() || !self.painted || Instant::now() >= compose.start_by {
             let _ = reply.send(Typed::Unwritten);
             return Ok(());
         }
-        for part in &compose.parts {
-            if let Err(error) = write_frame(&mut self.socket, self.channel, DATA, part) {
-                // Some of it may have left: the paste may sit unsent in the input box.
-                let _ = reply.send(Typed::Unsure);
-                return Err(error);
-            }
+        // Each part (the paste, then the submit key) only while it still holds.
+        let owner = self.owner;
+        let holds = || compose_holds(owner, &compose);
+        let (typed, written) = write_parts(&mut self.socket, self.channel, &compose.parts, holds);
+        if typed != Typed::Written {
+            let _ = reply.send(typed);
+            return written;
         }
-        let _ = reply.send(Typed::Written);
-        Ok(())
+        // Written to the stream: a ping after it says when herdr-core has read it all.
+        self.ping(Awaits::Receipt(reply.clone()))
+    }
+    /// Keys typed in `ticket`'s epoch, written as DATA only while it holds.
+    fn type_keys(&mut self, channel: u32, ticket: crate::remote::Ticket, bytes: &[u8]) -> Result<()> {
+        if !self.owner.admits(ticket) {
+            return Ok(());
+        }
+        write_frame(&mut self.socket, channel, DATA, bytes)
     }
     /// One bounded transcript read (see `remote::read_transcript`). Never on a
     /// core without `read-bounded` and `incarnation`: its read formats the
@@ -1531,18 +1645,15 @@ impl Connection<'_> {
         let input = StreamWrite {
             commands: commands.clone(),
             channel,
-            kind: DATA,
+            to: StreamTo::Typed(self.owner.input.clone()),
         };
         // Answers the core left to this viewer (a cursor report, device
-        // attributes): AUTOMATIC_INPUT where the core knows it, else DATA as before.
+        // attributes): AUTOMATIC_INPUT where the core knows it, else DATA as
+        // before. Not typed input: no gate holds them.
         let answers = StreamWrite {
             commands: commands.clone(),
             channel,
-            kind: if self.automatic_input {
-                AUTOMATIC_INPUT
-            } else {
-                DATA
-            },
+            to: StreamTo::Answers(if self.automatic_input { AUTOMATIC_INPUT } else { DATA }),
         };
         let session_slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead {
@@ -2376,13 +2487,27 @@ impl Read for StreamRead {
 struct StreamWrite {
     commands: mpsc::SyncSender<Operation>,
     channel: u32,
-    /// DATA, or AUTOMATIC_INPUT for the terminal's own answers.
-    kind: u8,
+    to: StreamTo,
+}
+/// What a terminal's writes are.
+enum StreamTo {
+    /// What is typed into it: admitted by this gate, with its epoch.
+    Typed(Arc<crate::remote::InputGate>),
+    /// Its own answers to the program's queries, as frames of this kind.
+    Answers(u8),
 }
 impl Write for StreamWrite {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let operation = match &self.to {
+            StreamTo::Typed(gate) => match gate.ticket() {
+                Some(ticket) => Operation::Input(self.channel, ticket, bytes.to_vec()),
+                // Typed with input closed: nothing goes, now or later.
+                None => return Ok(bytes.len()),
+            },
+            StreamTo::Answers(kind) => Operation::Frame(self.channel, *kind, bytes.to_vec()),
+        };
         self.commands
-            .try_send(Operation::Frame(self.channel, self.kind, bytes.to_vec()))
+            .try_send(operation)
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         Ok(bytes.len())
     }
@@ -2411,7 +2536,7 @@ pub(crate) fn run(
     commands: mpsc::Receiver<Operation>,
 ) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(50)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    socket.set_write_timeout(Some(WRITE_DEADLINE))?;
     socket.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"generation\":1,\"framed\":true}}\n")?;
     // Preserve bytes read past the plain-mode newline in the framed decoder.
     let mut hello = Vec::new();
@@ -2487,6 +2612,7 @@ pub(crate) fn run(
         },
         painted: false,
         ping: Ping::new(),
+        admitting: None,
     };
     let result = serve(&mut connection, cols, rows, active, &commands);
     connection.release();
@@ -2543,24 +2669,28 @@ fn serve(
                 Ok(Operation::Discover(reply)) => {
                     let _ = reply.send(connection.discover());
                 }
-                Ok(Operation::Action(action, reply, until)) => {
+                Ok(Operation::Action(action, reply, until, ticket)) => {
                     // Its caller gave up (and was told Busy): never run it late, so a retry
                     // cannot start a second shell or Deacon.
                     if until.is_some_and(|until| Instant::now() >= until) {
                         let _ = reply.send(Err(Error::Busy));
-                    } else if !owner.takes_input() {
-                        // Asked while the link was live, run after the phone closed its input.
-                        let _ = reply.send(Err(Error::InputClosed));
                     } else {
-                        let _ = reply.send(connection.action(&action, until, cols, rows));
+                        // Asked while the link was live: none of its requests goes once the
+                        // phone closed its input since (in doubt, parked).
+                        connection.admitting = Some(ticket);
+                        let done = connection.action(&action, until, cols, rows);
+                        connection.admitting = None;
+                        answer(&reply, done)?;
                     }
                 }
-                Ok(Operation::Put(file, reply)) => {
-                    let _ = reply.send(if owner.takes_input() {
-                        connection.put(&file)
-                    } else {
-                        Err(Error::InputClosed)
-                    });
+                Ok(Operation::Put(file, reply, ticket)) => {
+                    connection.admitting = Some(ticket);
+                    let done = connection.put(&file);
+                    connection.admitting = None;
+                    answer(&reply, done)?;
+                }
+                Ok(Operation::Input(channel, ticket, bytes)) if channel == connection.channel => {
+                    connection.type_keys(channel, ticket, &bytes)?
                 }
                 Ok(Operation::Compose(compose, reply)) => connection.compose(compose, &reply)?,
                 Ok(Operation::Read(request, reply)) => {
@@ -2580,11 +2710,6 @@ fn serve(
                             continue;
                         }
                         connection.claim.measured = true;
-                    }
-                    // Keys typed while the link was live and written after the phone
-                    // closed its input (in doubt, parked) are dropped.
-                    if kind == DATA && !owner.takes_input() {
-                        continue;
                     }
                     write_frame(&mut connection.socket, channel, kind, &bytes)?
                 }
@@ -3803,7 +3928,7 @@ mod connection_tests {
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
 
-            input: std::sync::atomic::AtomicBool::new(true),
+            input: Arc::new(crate::remote::InputGate::open()),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -3895,6 +4020,8 @@ mod connection_tests {
         owner: Arc<Session>,
         paint: mpsc::SyncSender<&'static [u8]>,
         typed: mpsc::Receiver<(Instant, Vec<u8>)>,
+        /// While set, the core reads the phone's pings and never answers them.
+        mute: Arc<std::sync::atomic::AtomicBool>,
         runtime: std::thread::JoinHandle<Result<()>>,
         peer: std::thread::JoinHandle<()>,
     }
@@ -3915,13 +4042,15 @@ mod connection_tests {
                 focus: Mutex::new(None),
                 heard: crate::remote::Heard::default(),
                 visible: std::sync::atomic::AtomicBool::new(true),
-                input: std::sync::atomic::AtomicBool::new(true),
+                input: Arc::new(crate::remote::InputGate::open()),
                 uses: Box::leak(Box::new(crate::remote::LastUse::new())),
             });
             let worker = owner.clone();
             let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, true, rx));
             let (paint, paint_rx) = mpsc::sync_channel::<&'static [u8]>(4);
             let (typed, typed_rx) = mpsc::sync_channel(8);
+            let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let muted = mute.clone();
             let peer = std::thread::spawn(move || {
                 let mut hello = String::new();
                 read_hello(&core, &mut hello);
@@ -3966,6 +4095,11 @@ mod connection_tests {
                     while let Some(frame) = decoder.next().unwrap() {
                         if frame.channel == 2 && frame.kind == DATA {
                             typed.send((Instant::now(), frame.bytes)).unwrap();
+                        } else if frame.channel == 0 && !muted.load(Ordering::SeqCst) {
+                            // A ping (a heartbeat, or a held message's receipt): read, answered.
+                            let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
+                            let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{}});
+                            write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
                         }
                     }
                 }
@@ -3975,7 +4109,7 @@ mod connection_tests {
                 assert!(Instant::now() < until, "never attached");
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Self { owner, paint, typed: typed_rx, runtime, peer }
+            Self { owner, paint, typed: typed_rx, mute, runtime, peer }
         }
         fn attach(&self) -> u64 {
             lock(&self.owner.state).render_id
@@ -4003,7 +4137,8 @@ mod connection_tests {
         fn finish(self) {
             assert!(self.typed.recv_timeout(Duration::from_millis(300)).is_err());
             self.owner.cancel.cancel();
-            assert!(self.runtime.join().unwrap().is_ok());
+            let ended = self.runtime.join().unwrap();
+            assert!(ended.is_ok(), "{ended:?}");
             self.peer.join().unwrap();
         }
     }
@@ -4114,6 +4249,8 @@ mod connection_tests {
             rx.recv_timeout(wait).unwrap()
         };
         let key = || vec![b"\x1bm".to_vec()];
+        let ticket = owner.input.ticket().unwrap();
+        let soon = || Instant::now() + wait;
         let set = |field: &str, value: Value| {
             let mut state = lock(&owner.state);
             match field {
@@ -4122,17 +4259,19 @@ mod connection_tests {
             }
         };
         set("status", json!("idle"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()) }), Typed::Unwritten, "the turn ended");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "the turn ended");
         set("status", json!("working"));
         set("provider", json!("claude-code"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()) }), Typed::Unwritten, "another agent now");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "another agent now");
         set("provider", json!("antigravity"));
         set("pane_id", json!("t9"));
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()) }), Typed::Unwritten, "another pane focused");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "another pane focused");
         set("pane_id", json!("t1"));
-        assert_eq!(write(Compose { attach: attach + 1, parts: key(), only_if: Some(agy()) }), Typed::Unwritten, "attach switched");
+        assert_eq!(write(Compose { attach: attach + 1, parts: key(), only_if: Some(agy()), ticket, start_by: soon() }), Typed::Unwritten, "attach switched");
         let expired = SendNow { provider: Provider::Antigravity, until: Instant::now() };
-        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(expired) }), Typed::Unwritten, "expired in the queue");
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(expired), ticket, start_by: soon() }), Typed::Unwritten, "expired in the queue");
+        let late = Instant::now();
+        assert_eq!(write(Compose { attach, parts: key(), only_if: Some(agy()), ticket, start_by: late }), Typed::Unwritten, "its caller stopped waiting");
         // Under the kitty keyboard protocol: CSI 109;3u.
         fixture.paint(AGY_INSERT_KITTY, "again");
         assert_eq!(press_on(&owner, attach, Key::AltM, agy(), wait), Typed::Written);
@@ -4140,32 +4279,107 @@ mod connection_tests {
         // Nothing else reached the terminal: each key exactly once.
         fixture.finish();
     }
-    /// Review of PR #135: the session thread reads the phone's input gate at
-    /// the write. A send-now press, a held message, keys and an action queued
-    /// as when the link was live write nothing once the phone closed its
-    /// input (the link in doubt, or parked); opened again, input goes.
+    /// Review of PR #135: input carries the input epoch it was admitted in.
+    /// A send-now press, a held message, keys and an action admitted while
+    /// the link was live, and run after the phone closed its input (the link
+    /// in doubt, or parked), write nothing, even once the phone opened it
+    /// again; nothing new is admitted while it is closed.
     #[test]
-    fn nothing_queued_while_live_is_written_after_the_phone_closes_input() {
+    fn input_admitted_before_a_close_never_runs_even_after_a_reopen() {
         use crate::provider::{Key, Provider};
-        use crate::remote::{SendNow, Typed, compose_on, press_on};
+        use crate::remote::{Compose, SendNow, Typed, compose_on, press_on};
         let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"working"}}));
         let owner = fixture.owner.clone();
         let attach = fixture.attach();
         let wait = Duration::from_secs(5);
         fixture.paint(AGY_NORMAL, "Idle.");
+        let before = owner.input.ticket().unwrap();
+        owner.set_input_for_test(false);
         let agy = SendNow { provider: Provider::Antigravity, until: Instant::now() + Duration::from_secs(5) };
-        // The Java side's checks passed (live); the gate closes before the session thread writes.
-        owner.input.store(false, Ordering::SeqCst);
         assert_eq!(press_on(&owner, attach, Key::AltM, agy, wait), Typed::Unwritten);
         assert_eq!(compose_on(&owner, attach, "hello", wait), Typed::Unwritten);
-        owner.commands.try_send(Operation::Frame(2, DATA, b"typed".to_vec())).unwrap();
+        assert!(owner.input.ticket().is_none(), "nothing is admitted while closed");
+        owner.set_input_for_test(true);
+        assert_ne!(owner.input.ticket(), Some(before), "the reopen is a new epoch");
+        // Admitted before the close, run after the reopen.
         let (tx, rx) = mpsc::sync_channel(1);
-        owner.commands.try_send(Operation::Action("tab.new".into(), tx, None)).unwrap();
+        let start_by = Instant::now() + wait;
+        let held = Compose { attach, parts: vec![b"hello".to_vec(), b"\r".to_vec()], only_if: None, ticket: before, start_by };
+        owner.commands.try_send(Operation::Compose(held, tx)).unwrap();
+        assert_eq!(rx.recv_timeout(wait).unwrap(), Typed::Unwritten);
+        owner.commands.try_send(Operation::Input(2, before, b"typed".to_vec())).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        owner.commands.try_send(Operation::Action("tab.new".into(), tx, None, before)).unwrap();
         assert!(matches!(rx.recv_timeout(wait).unwrap(), Err(Error::InputClosed)));
-        // Opened again: the next key goes, and nothing queued while closed.
-        owner.input.store(true, Ordering::SeqCst);
-        owner.commands.try_send(Operation::Frame(2, DATA, b"after".to_vec())).unwrap();
+        // This epoch's input goes, and only it.
+        owner.commands.try_send(Operation::Input(2, owner.input.ticket().unwrap(), b"after".to_vec())).unwrap();
         assert_eq!(fixture.next().1, b"after");
+        fixture.finish();
+    }
+    /// Review of PR #135: the gate is read before each part of a held
+    /// message. Closed while the paste is being written, the submit key never
+    /// goes, and the message is Unsure (the paste may sit in the input box),
+    /// never Written; closed before the paste, nothing goes and it is Unwritten.
+    #[test]
+    fn a_close_between_the_paste_and_the_submit_stops_the_submit_and_is_unsure() {
+        use crate::remote::{Compose, Typed};
+        /// A stream that closes the phone's input as it takes each write.
+        struct Closing<'a> {
+            owner: &'a Session,
+            taken: Vec<u8>,
+        }
+        impl Write for Closing<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.taken.extend_from_slice(bytes);
+                self.owner.set_input_for_test(false);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (commands, _rx) = mpsc::sync_channel(1);
+        let owner = operation_owner(commands);
+        lock(&owner.state).render_id = 7;
+        let compose = Compose {
+            attach: 7,
+            parts: vec![b"paste".to_vec(), b"\r".to_vec()],
+            only_if: None,
+            ticket: owner.input.ticket().unwrap(),
+            start_by: Instant::now() + Duration::from_secs(5),
+        };
+        let mut stream = Closing { owner: &owner, taken: Vec::new() };
+        let (typed, written) = write_parts(&mut stream, 2, &compose.parts, || compose_holds(&owner, &compose));
+        assert!(written.is_ok());
+        assert_eq!(typed, Typed::Unsure);
+        let mut decoder = Decoder { bytes: stream.taken };
+        assert_eq!(decoder.next().unwrap().unwrap().bytes, b"paste");
+        assert!(decoder.next().unwrap().is_none(), "the submit went after the close");
+        // Opened again, the same message is still of the closed epoch: nothing goes.
+        owner.set_input_for_test(true);
+        let mut stream = Closing { owner: &owner, taken: Vec::new() };
+        let (typed, written) = write_parts(&mut stream, 2, &compose.parts, || compose_holds(&owner, &compose));
+        assert!(written.is_ok());
+        assert_eq!(typed, Typed::Unwritten);
+        assert!(stream.taken.is_empty());
+    }
+    /// A held message is Written only once herdr-core has read it: the ping
+    /// sent after its bytes came back. Bytes the phone's buffers took and no
+    /// answer to are Unsure, never Written.
+    #[test]
+    fn a_held_message_is_written_only_once_the_core_answers_the_ping_after_it() {
+        use crate::remote::{Typed, compose_on};
+        let fixture = HeldFixture::start(json!({"agent.kind":"claude"}));
+        let attach = fixture.attach();
+        fixture.paint(AGY_INSERT, "-- INSERT --");
+        fixture.mute.store(true, Ordering::SeqCst);
+        assert_eq!(compose_on(&fixture.owner, attach, "one", Duration::from_secs(2)), Typed::Unsure);
+        assert_eq!(fixture.next().1, b"\x1b[200~one\x1b[201~");
+        assert_eq!(fixture.next().1, b"\r");
+        fixture.mute.store(false, Ordering::SeqCst);
+        assert_eq!(compose_on(&fixture.owner, attach, "two", Duration::from_secs(5)), Typed::Written);
+        assert_eq!(fixture.next().1, b"\x1b[200~two\x1b[201~");
+        assert_eq!(fixture.next().1, b"\r");
         fixture.finish();
     }
     /// The same screen in another agent's pane: paste and Enter, never Escape.
@@ -4196,7 +4410,7 @@ mod connection_tests {
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
 
-            input: std::sync::atomic::AtomicBool::new(true),
+            input: Arc::new(crate::remote::InputGate::open()),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -4291,7 +4505,7 @@ mod connection_tests {
         action: &str,
         answer: impl Fn(&str, &Value, usize) -> std::result::Result<Value, &'static str> + Send + 'static,
     ) -> (Result<String>, Vec<(String, Value)>) {
-        operation_against(|tx| Operation::Action(action.into(), tx, None), answer)
+        operation_against(|tx| Operation::Action(action.into(), tx, None, open_ticket()), answer)
     }
 
     /// Audit A4: an action whose caller already gave up (and was told Busy) never runs, so a
@@ -4306,11 +4520,11 @@ mod connection_tests {
             })
         };
         let past = Instant::now() - Duration::from_millis(1);
-        let (result, seen) = operation_against(|tx| Operation::Action("tab.new".into(), tx, Some(past)), answer);
+        let (result, seen) = operation_against(|tx| Operation::Action("tab.new".into(), tx, Some(past), open_ticket()), answer);
         assert!(matches!(result, Err(Error::Busy)), "{result:?}");
         assert!(seen.iter().all(|(method, _)| method != "terminal.run"), "{seen:?}");
         let soon = Instant::now() + Duration::from_secs(30);
-        let (result, seen) = operation_against(|tx| Operation::Action("tab.new".into(), tx, Some(soon)), answer);
+        let (result, seen) = operation_against(|tx| Operation::Action("tab.new".into(), tx, Some(soon), open_ticket()), answer);
         assert!(result.is_ok(), "{result:?}");
         assert!(seen.iter().any(|(method, _)| method == "terminal.run"), "{seen:?}");
     }
@@ -4334,6 +4548,11 @@ mod connection_tests {
     }
 
     /// A session for [`operation_on`], fed by `commands`.
+    /// Input admitted on a session's gate as it starts: open, in its first epoch.
+    fn open_ticket() -> crate::remote::Ticket {
+        crate::remote::InputGate::open().ticket().unwrap()
+    }
+
     fn operation_owner(commands: mpsc::SyncSender<Operation>) -> Arc<Session> {
         Arc::new(Session {
             id: 0,
@@ -4344,7 +4563,7 @@ mod connection_tests {
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
 
-            input: std::sync::atomic::AtomicBool::new(true),
+            input: Arc::new(crate::remote::InputGate::open()),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }
@@ -4425,14 +4644,19 @@ mod connection_tests {
         true
     }
 
+    /// Each call a test core saw: its method, when it came, and when it was answered.
+    type CallLog = Arc<Mutex<Vec<(String, Instant, Option<Instant>)>>>;
+
     /// A core that answers side by side, as herdr-core does: each call after
     /// `delay(method)`, on its own thread. Logs each request's method with
-    /// when it arrived and when its reply went.
-    #[allow(clippy::type_complexity)]
+    /// when it arrived and when its reply went. While `stall` is set, it
+    /// stops reading at the start of a large request (a file put): the path
+    /// stops taking bytes mid-frame.
     fn side_by_side_core(
         core: UnixStream,
         delay: fn(&str) -> Duration,
-        log: Arc<Mutex<Vec<(String, Instant, Option<Instant>)>>>,
+        log: CallLog,
+        stall: Arc<std::sync::atomic::AtomicBool>,
     ) {
         let mut reader = core.try_clone().unwrap();
         let writer = Arc::new(Mutex::new(core));
@@ -4446,6 +4670,13 @@ mod connection_tests {
         let mut replies = Vec::new();
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
+            let large = decoder.bytes.get(5..9).is_some_and(|len| {
+                u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize > 64 * 1024
+            });
+            if large && stall.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             let mut bytes = [0; 4096];
             match reader.read(&mut bytes) {
                 Ok(0) => break,
@@ -4482,11 +4713,18 @@ mod connection_tests {
 
     /// A session with no pane attached against [`side_by_side_core`], whose
     /// document reads take `delay`: its log, and how to stop it.
-    #[allow(clippy::type_complexity)]
     fn pinging_session(
         visible: bool,
         delay: fn(&str) -> Duration,
-    ) -> (Arc<Session>, Arc<Mutex<Vec<(String, Instant, Option<Instant>)>>>, impl FnOnce()) {
+    ) -> (Arc<Session>, CallLog, impl FnOnce()) {
+        pinging_session_with(visible, delay, Arc::default())
+    }
+    /// As [`pinging_session`], with a core that stalls on a large request while `stall` is set.
+    fn pinging_session_with(
+        visible: bool,
+        delay: fn(&str) -> Duration,
+        stall: Arc<std::sync::atomic::AtomicBool>,
+    ) -> (Arc<Session>, CallLog, impl FnOnce()) {
         let (commands, rx) = mpsc::sync_channel(256);
         let owner = operation_owner(commands);
         owner.visible.store(visible, Ordering::Relaxed);
@@ -4497,7 +4735,7 @@ mod connection_tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let peer = {
             let log = log.clone();
-            std::thread::spawn(move || side_by_side_core(core, delay, log))
+            std::thread::spawn(move || side_by_side_core(core, delay, log, stall))
         };
         let stop = {
             let owner = owner.clone();
@@ -4574,31 +4812,30 @@ mod connection_tests {
         stop();
     }
 
-    /// A large request (a file put) moves the link piece by piece as the path
-    /// takes it; a small one moves nothing (taking it proves nothing).
+    /// Review of PR #135: liveness is bytes read, never bytes taken. A large
+    /// put into a path that takes nothing more (the core reads nothing)
+    /// blocks inside one frame, where no ping can go; the link stays silent
+    /// on reads, and the write gives up at [`WRITE_DEADLINE`], ending the
+    /// session, so the phone drops it on time.
     #[test]
-    fn a_large_requests_write_moves_the_link_piece_by_piece() {
-        struct Slow(Vec<u8>);
-        impl Write for Slow {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                let n = bytes.len().min(1000);
-                self.0.extend_from_slice(&bytes[..n]);
-                Ok(n)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut moves = 0;
-        let mut slow = Slow(Vec::new());
-        let big = vec![7; WRITE_PIECE * 3 + 5];
-        write_frame_moving(&mut slow, 0, 0, &big, || moves += 1).unwrap();
-        assert_eq!(moves, 4);
-        let mut decoder = Decoder { bytes: slow.0 };
-        assert_eq!(decoder.next().unwrap().unwrap().bytes, big, "one frame, whole");
-        let mut small = Slow(Vec::new());
-        write_frame_moving(&mut small, 0, 0, b"{}", || moves += 1).unwrap();
-        assert_eq!(moves, 4);
+    fn a_write_the_path_never_takes_ends_the_session_at_the_write_deadline() {
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (owner, log, stop) = pinging_session_with(true, |_| Duration::ZERO, stall.clone());
+        assert!(within(Duration::from_secs(5), || lock(&log).iter().any(|(m, _, done)| m == "doc.get" && done.is_some())));
+        let file = crate::remote::PutFile::new("t1", "big.bin", vec![7; 4 * 1024 * 1024]).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let asked = Instant::now();
+        owner.commands.try_send(Operation::Put(file, tx, owner.input.ticket().unwrap())).unwrap();
+        let put = rx.recv_timeout(WRITE_DEADLINE + Duration::from_secs(3)).expect("the put never ended");
+        let took = asked.elapsed();
+        assert!(matches!(put, Err(Error::Closed)), "{put:?}");
+        assert!(took >= WRITE_DEADLINE - Duration::from_millis(300), "gave up early: {took:?}");
+        assert!(took < WRITE_DEADLINE + Duration::from_secs(2), "gave up late: {took:?}");
+        let quiet = Duration::from_millis(owner.heard.quiet_ms());
+        assert!(quiet >= WRITE_DEADLINE - Duration::from_millis(500), "bytes taken counted as heard: {quiet:?}");
+        // The core reads again, to the phone's closed end.
+        stall.store(false, Ordering::SeqCst);
+        stop();
     }
 
     /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).
@@ -4637,7 +4874,7 @@ mod connection_tests {
     ) -> (Value, Vec<(String, Value)>) {
         let action = r#"{"op":"pane.send","terminal":"t1","text":"go on"}"#;
         let (result, seen) = operation_against(
-            |tx| Operation::Action(action.into(), tx, Some(until)),
+            |tx| Operation::Action(action.into(), tx, Some(until), open_ticket()),
             move |method, _, _| {
                 answer(method).unwrap_or_else(|| match method {
                     "terminal.list" => {
@@ -4842,7 +5079,7 @@ mod connection_tests {
         let bytes = b"\x89PNG fixture".to_vec();
         let file = crate::remote::PutFile::new("server/t7", "herdr-paste-5.png", bytes.clone()).unwrap();
         let (result, seen) = operation_against(
-            |tx| Operation::Put(file, tx),
+            |tx| Operation::Put(file, tx, open_ticket()),
             |method, _, _| match method {
                 "terminal.put" => Ok(json!({"path":"/run/herdr/t7/herdr-paste-5.png","bytes":13})),
                 m => Ok(base_answer(m)),
@@ -4864,7 +5101,7 @@ mod connection_tests {
         for kind in ["needs_update", "unknown_method", "not_found", "io"] {
             let file = crate::remote::PutFile::new("t7", "a.png", vec![1, 2, 3]).unwrap();
             let (result, _) = operation_against(
-                |tx| Operation::Put(file, tx),
+                |tx| Operation::Put(file, tx, open_ticket()),
                 move |method, _, _| match method {
                     "terminal.put" => Err(kind),
                     m => Ok(base_answer(m)),
@@ -4982,7 +5219,7 @@ mod connection_tests {
     #[test]
     fn a_held_frame_waits_for_the_adopted_renders_first_output_and_ignores_a_stale_generation() {
         let held = grid_with("kept while offline");
-        crate::remote::hold(held);
+        crate::remote::hold(3, held);
         let mut mailbox = crate::model::Mailbox::default();
         mailbox.hold(5);
         mailbox.set_shell(5, 3, Some(crate::model::FrameTarget::new("h", "t1")));
@@ -5008,6 +5245,56 @@ mod connection_tests {
         assert_eq!(mailbox.state().shell, 9);
     }
 
+    /// Review of PR #135: holding the frame captures the renderer on screen,
+    /// under the mailbox lock, whether its session's close (off the UI
+    /// thread) lands after the hold or before it. A render that has drawn
+    /// nothing never replaces it, and a close landing after a live pane
+    /// released it holds nothing again.
+    #[test]
+    fn holding_the_frame_captures_the_renderer_on_screen_whenever_its_session_closes() {
+        // The closed slot is shared with the departed-pane tests.
+        let _serial = crate::remote::departed_test_lock();
+        let target = || Some(crate::model::FrameTarget::new("h", "t1"));
+        for close_first in [false, true] {
+            let shown = written((20, 4), (20, 4), 30);
+            let (commands, _rx) = mpsc::sync_channel(1);
+            let owner = operation_owner(commands);
+            {
+                let mut state = lock(&owner.state);
+                state.render_id = 3;
+                state.terminal = Some(shown.clone());
+            }
+            owner.heard.show();
+            let id = 9_000_001;
+            crate::remote::register_for_test(id, owner);
+            let mut mailbox = crate::model::Mailbox::default();
+            mailbox.hold(4);
+            mailbox.set_shell(4, 3, target());
+            mailbox.set_active(4, true);
+            if close_first {
+                crate::remote::close(id);
+            }
+            let captured = crate::remote::hold_frame_in(&mut mailbox, 5);
+            assert_eq!(captured, Some(3));
+            crate::remote::fill_held(3);
+            // The adopted render is ready with nothing drawn: the frame stays.
+            crate::remote::publish(&mut mailbox, 5, 8, false, target()).unwrap();
+            assert_eq!(mailbox.state().shell, 3, "close first: {close_first}");
+            // The held grid is the one on screen: it scrolls.
+            let step: Value = serde_json::from_str(&crate::remote::scroll_held(1, false)).unwrap();
+            assert_eq!(step["local_offset"], 1, "close first: {close_first}");
+            assert_eq!(shown.grid().lock().display_offset(), 1);
+            // Its first output: drawn, the held grid let go.
+            crate::remote::publish(&mut mailbox, 5, 8, true, target()).unwrap();
+            assert!(!crate::remote::held_for_test());
+            // The old session's close, late: nothing is held again.
+            crate::remote::close(id);
+            assert!(!crate::remote::held_for_test(), "close first: {close_first}");
+            crate::remote::publish(&mut mailbox, 5, 9, false, target()).unwrap();
+            assert_eq!(mailbox.state().shell, 9, "nothing held: a pane switch draws at once");
+        }
+    }
+
     #[test]
     fn a_held_frame_scrolls_its_own_history_with_no_link_and_lets_go_on_attach() {
         // The closed slot is shared with the departed-pane test.
@@ -5016,7 +5303,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), 20, 4).unwrap();
         *lock(&slot) = Arc::downgrade(&session);
         let lines: String = (0..30).map(|n| format!("line {n}\r\n")).collect();
@@ -5028,7 +5315,7 @@ mod connection_tests {
         }
         // The link is gone: the stream ends, the grid stays.
         drop(tx);
-        crate::remote::hold(session.clone());
+        crate::remote::hold(1, session.clone());
         let offset = |reply: String| serde_json::from_str::<Value>(&reply).unwrap()["local_offset"].as_u64().unwrap();
         assert_eq!(offset(crate::remote::scroll_held(5, false)), 5);
         assert_eq!(offset(crate::remote::scroll_held(-2, false)), 3);
@@ -5063,7 +5350,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), 20, 4).unwrap();
         *lock(&slot) = Arc::downgrade(&session);
         tx.send(Chunk::Data(text.as_bytes().to_vec())).unwrap();
@@ -5085,7 +5372,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), start.0, start.1).unwrap();
         *lock(&slot) = Arc::downgrade(&session);
         session.set_grid(grid.0, grid.1);
@@ -5210,7 +5497,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), cols, rows).unwrap();
         *lock(&slot) = Arc::downgrade(&session);
         for chunk in chunks {
@@ -5270,7 +5557,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(4096);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let pane = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), cols, rows).unwrap();
         *lock(&slot) = Arc::downgrade(&pane);
         pane.set_grid(cols, rows);
@@ -5556,7 +5843,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), 20, 4).unwrap();
         assert!(session.set_grid(20, 4));
         *lock(&slot) = Arc::downgrade(&session);
@@ -5585,7 +5872,7 @@ mod connection_tests {
         let (commands, _credits) = mpsc::sync_channel(64);
         let slot = Arc::new(Mutex::new(Weak::new()));
         let output = StreamRead { rx, chunks: VecDeque::new(), commands: commands.clone(), channel: 9, session: slot.clone() };
-        let input = StreamWrite { commands, channel: 9, kind: DATA };
+        let input = StreamWrite { commands, channel: 9, to: StreamTo::Answers(DATA) };
         let session = gpui_rio::Session::start(output, input, |_, _| {}, crate::shell::theme(&crate::model::palette()), 20, 4).unwrap();
         assert!(session.set_grid(20, 4));
         // As attach does: the slot is set before the stream's first item.
@@ -5729,7 +6016,7 @@ mod claim_tests {
                 heard: crate::remote::Heard::default(),
                 visible: AtomicBool::new(visible),
 
-                input: AtomicBool::new(true),
+                input: Arc::new(crate::remote::InputGate::open()),
                 uses,
             });
             let worker = owner.clone();
@@ -6524,7 +6811,7 @@ mod claim_tests {
         core.push.send((3, 2, Vec::new())).unwrap();
         reviewer_wait(|| lock(&core.owner.state).terminal.is_none());
         let (tx, rx) = mpsc::sync_channel(1);
-        core.owner.commands.send(Operation::Action("pane.close".into(), tx, None)).unwrap();
+        core.owner.commands.send(Operation::Action("pane.close".into(), tx, None, core.owner.input.ticket().unwrap())).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
         // Current code still attempts the pending attach, but the owner's
         // finished/missing rejection must leave the pane ended. No run/start
@@ -6713,7 +7000,7 @@ mod focus_review_tests {
             heard: Heard::default(),
             visible: AtomicBool::new(true),
 
-            input: AtomicBool::new(true),
+            input: Arc::new(crate::remote::InputGate::open()),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }
@@ -6758,6 +7045,7 @@ mod focus_review_tests {
             },
             painted: false,
             ping: Ping::new(),
+        admitting: None,
         };
         (connection, peer)
     }
@@ -6791,7 +7079,7 @@ mod focus_review_tests {
         assert!(sent.iter().any(|(channel, kind, bytes)| (*channel, *kind) == (2, 0) && bytes == b"typed"), "{sent:?}");
         // An operation that needs the RPC slot waits for the reply instead of going out.
         let (reply, _) = mpsc::sync_channel(1);
-        tx.send(Operation::Action("tab.new".into(), reply, None)).unwrap();
+        tx.send(Operation::Action("tab.new".into(), reply, None, owner.input.ticket().unwrap())).unwrap();
         let _ = connection.call_pumping("machine.exec", json!({"argv":["true"]}), short, commands);
         assert!(matches!(connection.held, Some(Operation::Action(..))));
     }

@@ -1379,6 +1379,11 @@ impl Mailbox {
         self.generation
     }
 
+    /// The render (or raw shell) the frame draws, 0 for none.
+    pub fn shell(&self) -> u64 {
+        self.shell
+    }
+
     pub fn set_active(&mut self, generation: i64, active: bool) -> bool {
         if generation <= 0 || generation < self.generation {
             return false;
