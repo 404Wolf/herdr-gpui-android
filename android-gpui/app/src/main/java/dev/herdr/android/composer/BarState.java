@@ -10,9 +10,10 @@ package dev.herdr.android.composer;
  * picked runs ahead of the core's attach, and an agent's label is cleared and set again around
  * its sessions. So typing in the composer always keeps the quick buttons, an unproven kind
  * keeps the last proven one for the same pane, and only proof on the pane the core attached,
- * from this connection's own list, ends typing: of a shell on the pane typing began on, or of
- * anything but an agent on another pane (typing does not follow a switch to one that is not
- * known to be an agent).
+ * from this connection's own list, ends typing: of a shell on the pane typing began on, or,
+ * on another pane, a row that is not an agent's (typing does not follow a switch to a pane
+ * whose row says it is not known to be an agent). An attach whose row has not arrived yet
+ * ends nothing: the row decides when it comes.
  */
 public final class BarState {
     /**
@@ -75,10 +76,11 @@ public final class BarState {
         kind = seen.confirmed || seen.kind != PaneKind.SHELL ? seen.kind : PaneKind.UNLABELLED;
         if (!seen.confirmed) return false;
         if (seen.kind == PaneKind.AGENT || seen.kind == PaneKind.SHELL) proven = seen.kind;
-        // Switched to while typing, and attached: unless it is an agent, the draft is not for it.
-        boolean ends = seen.kind == PaneKind.SHELL || (!typedHere && seen.kind != PaneKind.AGENT);
+        // Switched to while typing, and attached: a row that is not an agent's says the draft is
+        // not for it. No row yet says nothing; the row decides when it comes.
+        boolean ends = seen.kind == PaneKind.SHELL || (!typedHere && seen.kind == PaneKind.UNLABELLED);
         if (ends) return stopTyping();
-        typedHere = typing;
+        if (seen.kind == PaneKind.AGENT && typing) typedHere = true;
         return false;
     }
 

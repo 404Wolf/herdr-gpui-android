@@ -180,6 +180,30 @@ public final class BarStateScenarioTest {
         assertEquals("a pane never seen as an agent keeps the keys it always had", SHELL_KEYS, cluster());
     }
 
+    @Test public void anAttachBeforeItsRowArrivesEndsNothingAndTheRowDecides() throws Exception {
+        Link link = new Link("t1");
+        link.rows.put("t1", row("claude", "claude"));
+        link.look();
+        assertTrue(bar.startTyping());
+        // The core attaches t2 before its list names it.
+        link.pickPane("t2");
+        link.full("t2");
+        assertFalse("no row: the keyboard stays", link.look());
+        assertTrue(bar.typing());
+        link.rows.put("t2", row("codex", "node"));
+        assertFalse("an agent's row: typing goes on", link.look());
+        assertTrue(bar.typing());
+        assertEquals(QUICK, cluster());
+        // The same with a pane whose row, when it comes, is an unlabelled one.
+        link.pickPane("t3");
+        link.full("t3");
+        assertFalse(link.look());
+        assertTrue(bar.typing());
+        link.rows.put("t3", row("", null));
+        assertTrue("the keyboard is put away", link.look());
+        assertFalse(bar.typing());
+    }
+
     @Test public void aShellLabelProvesAShellOnACoreThatDoesNotReportPrograms() throws Exception {
         confirmed("t1", row("claude", null));
         bar.startTyping();
