@@ -45,13 +45,15 @@ seen() {
     echo "quick=$q ctrl=$c keyboard=$k"
 }
 
-# owns_draft MARK: the keyboard up is the composer's: MARK typed now lands in the draft (the
-# program's own keyboard would send it to the terminal, which is not in the UI tree).
+# owns_draft MARK: the keyboard up is the composer's: MARK typed now grows the draft by its
+# length in the app's own layout hint (the draft-cell probe; the editor itself is invisible
+# to UIAutomator). The program's own keyboard would send it to the terminal instead.
 owns_draft() {
+    local before
+    before=$(draft_cells)
+    [[ "$before" =~ ^[0-9]+$ ]] || return 1
     a shell input text "$1"
-    quiet 2
-    dump > /dev/null 2>&1 || true
-    [[ -s "$EMU_OUT/ui.xml" ]] && $ui find "$EMU_OUT/ui.xml" "$1" > /dev/null 2>&1
+    wait_draft_at_least $((before + ${#1})) 10
 }
 
 # look NAME WANT: a shot and the controls on screen, PASS when they are WANT; while typing, the
