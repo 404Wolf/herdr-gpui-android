@@ -10,7 +10,9 @@ import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Locale;
 import org.junit.Assume;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /**
  * The phone's fallback engine for real, off-device: the host build of libherdr_whisper (the
@@ -19,6 +21,8 @@ import org.junit.Test;
  * HERDR_WHISPER_SAMPLE (scripts/test-whisper.sh sets them); skipped without them.
  */
 public class LocalWhisperTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     private static File need(String env) {
         String v = System.getenv(env);
         Assume.assumeTrue(env + " not set: the real transcription test is skipped", v != null && !v.isEmpty());
@@ -34,8 +38,7 @@ public class LocalWhisperTest {
         byte[] wav = Files.readAllBytes(need("HERDR_WHISPER_SAMPLE").toPath());
         // A 16 kHz mono PCM16 WAV: the samples after its 44-byte header, as the app's clips are.
         byte[] pcm = Arrays.copyOfRange(wav, 44, wav.length);
-        File clip = File.createTempFile("clip", ".pcm");
-        clip.deleteOnExit();
+        File clip = tmp.newFile("clip.pcm");
         Files.write(clip.toPath(), pcm);
 
         try (LocalWhisper whisper = LocalWhisper.open(model, 4)) {
@@ -100,8 +103,7 @@ public class LocalWhisperTest {
     public void noModelMeansNoEngine() throws Exception {
         System.setProperty("herdr.whisper.lib", need("HERDR_WHISPER_LIB").getAbsolutePath());
         assertNull(LocalWhisper.open(new File("/nonexistent/ggml-base.en.bin"), 4));
-        File bogus = File.createTempFile("model", ".bin");
-        bogus.deleteOnExit();
+        File bogus = tmp.newFile("model.bin");
         Files.write(bogus.toPath(), new byte[] {1, 2, 3});
         assertNull("a file that is not a model is refused", LocalWhisper.open(bogus, 4));
     }

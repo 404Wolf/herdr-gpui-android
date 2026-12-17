@@ -33,6 +33,19 @@ test:
     cargo test --locked --workspace
     cargo test --locked --workspace --all-features
 
+# The phone app's JVM and Rust tests (android-gpui/TESTING.md); needs JDK 17 and ANDROID_HOME.
+phone-test: phone-test-jvm phone-test-rust
+
+# The phone app's JVM unit tests; pass Gradle filters, e.g. --tests '*OutboxTest'.
+[positional-arguments]
+phone-test-jvm *args:
+    cd android-gpui && ./gradlew --no-daemon :app:testDebugUnitTest "$@"
+
+# The phone app's native Rust crate, with the features its release builds use.
+[positional-arguments]
+phone-test-rust *args:
+    cargo test --locked --manifest-path android-gpui/rust/Cargo.toml --workspace --features remote "$@"
+
 # Explicit opt-in: launches and cleans up its own isolated daemon only.
 test-live binary:
     HERDR_TEST_BINARY="{{binary}}" cargo test --locked -p herdr-client --test live -- --ignored --nocapture
