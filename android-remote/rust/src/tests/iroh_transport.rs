@@ -201,6 +201,31 @@ async fn iroh_bridge_preserves_binary_bytes_and_closes_on_drop() {
 }
 
 #[tokio::test]
+async fn an_iroh_bridge_answers_a_probe_and_hears_of_network_changes() {
+    let fixture = IrohFixture::new().await;
+    let (socket, guard) = fixture
+        .session()
+        .await
+        .into_bridge("echo")
+        .await
+        .unwrap()
+        .into_parts();
+    let pulse = guard.pulse();
+    assert!(pulse.beats() > 0, "the QUIC handshake's datagrams count");
+    a_probe_moves(&pulse).await;
+    let network = guard.network().expect("an Iroh bridge is told of network changes");
+    tokio::time::timeout(Duration::from_secs(2), network.changed())
+        .await
+        .expect("a network change is taken at once");
+    drop(socket);
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
+        .await
+        .unwrap();
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn iroh_limits_and_cancellation_close_without_reconnecting() {
     for command in ["overflow", "stderr-overflow", "hang"] {
         let fixture = IrohFixture::new().await;
@@ -224,7 +249,7 @@ async fn iroh_limits_and_cancellation_close_without_reconnecting() {
         } else {
             assert!(matches!(result, Err(Error::OutputLimit { .. })));
         }
-        assert!(session.guard.0.is_cancelled());
+        assert!(session.guard.token.is_cancelled());
         drop(session);
         tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
             .await

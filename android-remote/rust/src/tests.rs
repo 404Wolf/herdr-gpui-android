@@ -363,7 +363,7 @@ async fn oversized_streams_cancel_session() {
         assert!(
             matches!(result, Err(Error::OutputLimit { stream: actual, limit: 16 }) if actual == stream)
         );
-        assert!(session.guard.0.is_cancelled());
+        assert!(session.guard.token.is_cancelled());
         drop(session);
         fixture.finish().await;
     }
@@ -429,6 +429,7 @@ async fn bridge_forwards_binary_bytes_and_guard_drop_disconnects() {
     let fixture = Fixture::new().await;
     let bridge = fixture.session().await.into_bridge("echo").await.unwrap();
     let (socket, guard) = bridge.into_parts();
+    assert!(guard.network().is_none(), "only Iroh is told of network changes");
     socket.set_nonblocking(true).unwrap();
     let mut socket = tokio::net::UnixStream::from_std(socket).unwrap();
     let payload = [0, 255, 1, 13, 10, 0, 127];
@@ -552,7 +553,7 @@ async fn shell_without_a_pty_is_refused_and_closes_the_session() {
     let fixture = Fixture::new().await;
     let session = fixture.session().await;
     // A bare shell request (no PTY) is what this server refuses.
-    let refused = bounded(&session.guard.0, CHANNEL_TIMEOUT, async {
+    let refused = bounded(&session.guard.token, CHANNEL_TIMEOUT, async {
         let mut channel = session.handle.channel_open_session().await?;
         channel.request_shell(true).await?;
         expect_success(&mut channel).await
@@ -759,4 +760,141 @@ fn generated_identity_is_an_openssh_ed25519_key_matching_its_public_line() {
     assert!(public.starts_with("ssh-ed25519 AAAA") && public.ends_with(" phone"));
     let (other, _) = generate_ed25519("phone").expect("generate");
     assert_ne!(*private, *other, "every key gets a fresh seed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_never_answers_is_overtaken_by_the_next_one() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let won = race(&TCP_DIAL_STAGGER, move || {
+        let n = counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            if n == 0 {
+                // A SYN lost in a tunnel: the first dial never hears back.
+                std::future::pending::<()>().await;
+            }
+            Ok(n)
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(won, 1);
+    assert_eq!(started.elapsed(), TCP_DIAL_STAGGER[1]);
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "nothing more once one connected");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_dial_still_wins_when_it_answers_first() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let won = race(&TCP_DIAL_STAGGER, move || {
+        let n = counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            // The first answers at 600 ms; the second, begun at 400 ms, would take a second.
+            let takes = if n == 0 { 600 } else { 1_000 };
+            tokio::time::sleep(Duration::from_millis(takes)).await;
+            Ok(n)
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(won, 0);
+    assert_eq!(started.elapsed(), Duration::from_millis(600));
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dials_refused_at_once_go_out_back_to_back_and_the_last_error_is_kept() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let error = race(&TCP_DIAL_STAGGER, move || {
+        let n = counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Err::<(), _>(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                format!("refused {n}"),
+            ))
+        }
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    assert_eq!(error.to_string(), "refused 2");
+    assert_eq!(tries.load(Ordering::SeqCst), TCP_DIAL_STAGGER.len());
+    assert_eq!(started.elapsed(), Duration::ZERO, "no wait between dials that fail outright");
+}
+
+
+#[tokio::test]
+async fn a_counted_stream_records_bytes_read_and_bytes_taken() {
+    let (near, mut far) = tokio::io::duplex(64);
+    let pulse = Pulse::default();
+    let mut counted = Counted {
+        stream: near,
+        pulse: pulse.clone(),
+    };
+    counted.write_all(b"hello").await.unwrap();
+    assert_eq!(pulse.beats(), 5, "bytes taken to send");
+    far.write_all(b"abc").await.unwrap();
+    let mut read = [0; 3];
+    counted.read_exact(&mut read).await.unwrap();
+    assert_eq!(pulse.beats(), 8, "and bytes read");
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+#[tokio::test]
+async fn a_dialed_stream_ends_a_dead_path_and_bounds_what_it_holds_unsent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    tune(&stream).unwrap();
+    let socket = socket2::SockRef::from(&stream);
+    assert_eq!(socket.tcp_user_timeout().unwrap(), Some(TCP_USER_TIMEOUT));
+    assert_eq!(socket.tcp_notsent_lowat().unwrap(), TCP_UNSENT_MAX);
+    assert!(stream.nodelay().unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bridge_answers_a_probe_with_evidence_from_a_quiet_path() {
+    let fixture = Fixture::new().await;
+    let (socket, guard) = fixture
+        .session()
+        .await
+        .into_bridge("echo")
+        .await
+        .unwrap()
+        .into_parts();
+    let pulse = guard.pulse();
+    assert!(pulse.beats() > 0, "the handshake went over the path");
+    a_probe_moves(&pulse).await;
+    drop(socket);
+    drop(guard);
+    fixture.finish().await;
+}
+
+/// Waits for the path under `pulse` to go quiet (two readings a beat apart
+/// agree), then asks it for evidence, which must come within a bound.
+async fn a_probe_moves(pulse: &Pulse) {
+    let mut quiet = pulse.beats();
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = pulse.beats();
+        if now == quiet {
+            break;
+        }
+        quiet = now;
+    }
+    pulse.probe();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while pulse.beats() == quiet {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a probe moves bytes on a quiet path");
 }

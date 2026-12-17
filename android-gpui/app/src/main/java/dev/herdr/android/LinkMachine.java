@@ -135,6 +135,11 @@ final class LinkMachine {
         /** Ask session {@code handle} for proof {@code probe}; report PROVED. */
         PROBE,
         /**
+         * Tell every session the phone's path changed: an Iroh one moves its endpoint to the new
+         * path (Android tells Java alone of network changes). Before any probe that follows.
+         */
+        NETWORK_CHANGED,
+        /**
          * Session {@code handle} takes input: it is the live session on screen. The session
          * thread reads this at each write (RemoteNative.setInputAllowed).
          */
@@ -345,6 +350,8 @@ final class LinkMachine {
         static Effect closeParked(long handle) { return new Effect(EffectKind.CLOSE_PARKED, 0, handle, 0, null, 0, 0); }
 
         static Effect probe(long handle, long probe) { return new Effect(EffectKind.PROBE, 0, handle, probe, null, 0, 0); }
+
+        static Effect networkChanged() { return new Effect(EffectKind.NETWORK_CHANGED, 0, 0, 0, null, 0, 0); }
 
         static Effect openInput(long handle) { return new Effect(EffectKind.OPEN_INPUT, 0, handle, 0, null, 0, 0); }
 
@@ -607,6 +614,8 @@ final class LinkMachine {
             dialOrWait(now, out);
             return;
         }
+        // Networks that came and went off screen were never told to the parked session.
+        if (changed && network()) out.add(Effect.networkChanged());
         // Back on screen after any gap, the session proves itself before it takes input.
         out.add(Effect.unpark(owner));
         if (!network()) {
@@ -700,6 +709,7 @@ final class LinkMachine {
 
     /** A real network change, with a network present. */
     private void networkEvent(long now, List<Effect> out) {
+        out.add(Effect.networkChanged());
         ladder.reset();
         switch (phase) {
             case PARKED:

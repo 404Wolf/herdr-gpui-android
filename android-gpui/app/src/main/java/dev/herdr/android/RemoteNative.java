@@ -64,6 +64,8 @@ final class RemoteNative {
      * trip has completed. A closed session ignores it.
      */
     static native void probe(long handle, long probe);
+    /** The phone's network changed: every Iroh session moves its endpoint to the new path. Cheap. */
+    static native void networkChanged();
     /** Paints the native body and returns metadata only; zero tokens refresh frame/navigation. */
     static native String pollTerminal(long handle, long sinceRevision, long sinceChromeRevision,
             long generation, String hostId, String shortcuts);

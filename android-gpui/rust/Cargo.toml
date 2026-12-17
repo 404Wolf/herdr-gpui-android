@@ -29,7 +29,7 @@ gpui-rio = { path = "vendor/gpui-rio" }
 # Vendored for Android and to refuse file/shared-memory graphics, without the
 # default `pty` feature: nothing here spawns a local process.
 rio-vt = { path = "vendor/rio-vt", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync"] }
 zeroize = { version = "1.9", features = ["serde"] }
 ndk-context = "0.1"
 

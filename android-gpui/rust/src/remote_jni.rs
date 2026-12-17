@@ -638,6 +638,16 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_probe(
     let _ = remote::probe(handle as u64, probe.max(0) as u64);
 }
 
+/// The phone's network changed: see [`remote::network_changed`]. Cheap: a wake per session.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_networkChanged(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    remote::network_changed();
+}
+
 /// Wolf used the phone (item 71): see [`remote::used`]. Cheap: an atomic store.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

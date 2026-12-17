@@ -1094,6 +1094,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             case UNPARK: unparkLink(effect.handle); return;
             case CLOSE_PARKED: closeParkedLink(effect.handle); return;
             case PROBE: RemoteNative.probe(effect.handle, effect.probe); return;
+            case NETWORK_CHANGED: RemoteNative.networkChanged(); return;
             case OPEN_INPUT: RemoteNative.setInputAllowed(effect.handle, true); return;
             case CLOSE_INPUT: RemoteNative.setInputAllowed(effect.handle, false); return;
             case ARM: {
