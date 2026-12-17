@@ -55,12 +55,13 @@ app/src/test/java/dev/herdr/android/
   held/         offline: held frames, scrolling while held, the link badge
   home/         Home's navigation
   outbox/       held messages: the outbox, the courier, send hand-off, machine bindings
-  panel/        the work panel and the screen's layout: cover page, edge strip, split
+  panel/        the work panel and its place on screen: cover page, edge strip, its width
   remote/       connections: transport, host picks, focus, error words, timing
   terminal/     the terminal screen: renderer touches, selection, toolbar, pinch
   usage/        the usage sheet
   testing/      shared fakes and builders
-  *.java        classes not yet sorted, owned by open work on the composer and the bar
+  *.java        classes not yet sorted: the composer's and the bar's (some owned by open
+                work), the split screen and fold posture, gestures, and the source rules
 ```
 
 Pick the folder of the feature the class serves. The folder does not set the package: a test

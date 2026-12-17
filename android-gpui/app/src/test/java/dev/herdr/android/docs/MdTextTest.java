@@ -94,7 +94,12 @@ public final class MdTextTest {
         assertTrue(panel.contains("view.setText(spans(md, hostId), TextView.BufferType.SPANNABLE);"));
         assertTrue(panel.contains("private CharSequence spans(MdText md, String source) {"));
         assertTrue(panel.contains("s.setSpan(link(st, source), a, b, flags);"));
-        assertTrue(panel.contains("MdText.tap(st, source, linkTaps);"));
+        // The click does nothing but hand the link to MdText.tap with the machine captured when the
+        // text was drawn: no fallback to the machine on screen before or after it.
+        String click = SourceText.section(SourceText.section(panel, "private ClickableSpan link(MdText.Style st, String source) {",
+                "@Override public void updateDrawState("), "@Override public void onClick(View widget) {", "}");
+        assertEquals("MdText.tap(st, source, linkTaps);",
+                SourceText.code(click.substring(click.indexOf('{') + 1)).trim());
         String taps = SourceText.section(panel, "private final MdText.Taps linkTaps = new MdText.Taps() {", "};");
         assertTrue(taps.contains("public void bead(String id) { openBead(id); }"));
         assertTrue(taps.contains("public void file(String hostId, String path) { host.openFile(hostId, path); }"));
