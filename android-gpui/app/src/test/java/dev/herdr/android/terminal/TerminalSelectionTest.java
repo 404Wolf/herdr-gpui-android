@@ -63,7 +63,7 @@ public final class TerminalSelectionTest {
         assertNull(TerminalSelection.Places.parse("not json"));
     }
 
-    // Source-text pin: docs/source-pins.md, "terminal".
+    // Source-text pin: docs/source-pins.md, "terminal". Wiring, needs a device test.
     @Test public void theActivityAsksSelectionFirstAndNeverForwardsItsTouches() throws Exception {
         String gta = SourceText.of("GpuiTerminalActivity");
         int dispatch = gta.indexOf("private boolean dispatchTerminalTouch(MotionEvent event, int masked) {");

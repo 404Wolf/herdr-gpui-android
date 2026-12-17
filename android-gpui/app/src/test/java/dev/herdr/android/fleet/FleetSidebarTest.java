@@ -385,17 +385,17 @@ public final class FleetSidebarTest {
         assertEquals("≡1 1~", project(first, "beta").countsLabel());
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow() throws IOException {
         for (String name : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
             String source = name.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(name);
             assertTrue(name, source.contains("pm.countsLabel()"));
-            assertTrue(name, source.contains("repo.label("));
+            assertTrue(name, source.contains("section.meta(folded"));
             assertTrue(name, source.contains("repo.idle"));
             assertTrue(name, source.contains("repo.loose"));
             assertTrue(name, source.contains("repo.catalogs"));
-            assertTrue(name, source.contains("\"Outside git\""));
-            assertTrue(name, source.contains("\"Other agents\""));
+            assertTrue(name, source.contains("case OUTSIDE:"));
+            assertTrue(name, source.contains("tree.outsideLoose"));
             assertFalse(name, source.contains("group:others"));
             assertFalse(name, source.contains("tree.otherCatalogs"));
         }

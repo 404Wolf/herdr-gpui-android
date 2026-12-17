@@ -2674,15 +2674,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     void switchHost(SavedRemoteHost host, String pane, boolean picked) {
         if (host == null) return;
-        if (switchingHost) {
+        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), !host.expectedFingerprint.isEmpty());
+        if (now == HostPick.Now.WAIT) {
             // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.
             hostPicks.keep(new HostPick(host.id, pane, picked, null));
             note(HostPick.note(hostName(switchingTo), host.name));
             return;
         }
-        if (host.id.equals(currentHostId)) return;
+        if (now == HostPick.Now.HERE) return;
         pendingShell.clear();
-        if (host.expectedFingerprint.isEmpty()) {
+        if (now == HostPick.Now.TRUST_FIRST) {
             note("Trust " + host.name + " from Remote hosts first");
             return;
         }
@@ -2755,16 +2756,23 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 runOnUiThread(() -> {
                     switchingHost = false;
                     switchingTo = null;
-                    if (destroyed || !hostResumed || hostEpoch.stale(epoch)) { runWaitingPick(); return; }
-                    if (failure instanceof HostLanding.Refused) {
-                        // It answered and said no: not offline, so no cached view; stay here.
-                        note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
+                    // However it ends, the pick that waited on this switch runs next.
+                    try {
+                        switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {
+                            case DROPPED:
+                                break;
+                            case REFUSED:
+                                // It answered and said no: not offline, so no cached view; stay here.
+                                note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
+                                break;
+                            case OFFLINE:
+                                // Unreachable: show it from the cache; the monitor keeps trying it.
+                                switchHostOffline(host, forcedPane, picked);
+                                break;
+                        }
+                    } finally {
                         runWaitingPick();
-                        return;
                     }
-                    // Unreachable: show it from the cache; the monitor keeps trying it.
-                    switchHostOffline(host, forcedPane, picked);
-                    runWaitingPick();
                 });
             }
         });
@@ -5650,18 +5658,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             int width = terminalSurface == null ? 0 : terminalSurface.getWidth();
             // Never over a gesture that already has an owner: a scroll in progress (a text
             // selection and the file viewer take their touches before this).
-            if (!edgeClaimed && !sidebarOpen && !scrolling && !panning && width > 0 && touchDownX < width / 2f) {
-                float dx = event.getX() - edgeStartX;
-                float dy = Math.abs(event.getY() - touchDownY);
-                // From the edge strip (where Back does not take it: buttons
-                // navigation, a swipe just inside the edge) a short pull opens it.
-                float needed = touchDownX < dp(40) ? dp(24) : dp(60);
-                if (dx > needed && dx > dy * 1.5f) {
-                    edgeClaimed = true;
-                    claimRendererTouch();
-                    showRailOverlay();
-                    return true;
-                }
+            if (EdgeStrip.opensRail(edgeClaimed || sidebarOpen || scrolling || panning, width, touchDownX,
+                    event.getX() - edgeStartX, Math.abs(event.getY() - touchDownY), this::dp)) {
+                edgeClaimed = true;
+                claimRendererTouch();
+                showRailOverlay();
+                return true;
             }
             if (edgeClaimed) return true;
             // The axis is decided once, where GPUI decides it: a drag it locked

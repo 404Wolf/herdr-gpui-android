@@ -48,6 +48,10 @@ A pin is retired in one of three ways:
 | `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) `FileRead.through` makes every `file.read` (the terminal's, the prefetch's, another machine's) and turns a session's failure into a reply by kind. `FileReadTest` throws a closed, a busy and a plain failure through it. |
 | `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom` | (a) `MdText.tap` sends a tapped link to Tasks (a bead), to the file on the machine the text came from (a path), or to the browser; `MdTextTest` taps each kind. Call site still pinned, wiring, needs a device test: the panel renders with the text's machine and its taps reach `openBead`, `openFile` and `openLink` unchanged (`MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`). |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`, the dismiss claim | (a) `WorkPanelLayout.coverPageClaims`: rightward past the slop, clearly sideways, nothing selected (asked last); `CoverPageTest.thePageClaimsOnlyAClearlySidewaysRightwardDragWithNothingSelected`. The call site stays in the same pin. |
+| `OpTimingTest.theUsageLookIsTimed` | (a) `UsageFeed.asked` makes one look and answers by kind, timed from the queue, keeping only a reply with accounts; `UsageFeedTest` asks it with a fake look and clock (data, no accounts, switched, busy, unreachable, a missing library) and checks the timing line never carries the reply. Call site still pinned, wiring, needs a device test: `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`. |
+| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`, the rail's pull | (a) `EdgeStrip.opensRail`: from the left half, no other owner, clearly sideways, 24 dp from the strip or 60 dp from further in. `EdgeStripTest` (+3). The call site, with what owns the gesture, stays in the same pin. |
+| `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, the pick's and the failure's decisions | (a) `HostPick.now` (a switch in flight holds every pick, then the machine on screen, then trust, and only then is the network asked) and `HostPick.failed` (dropped, refused, or shown from the cache); `HostPickTest` (+2). The calls and every end's waiting pick stay in the same pin. |
+| `FleetTreeTest.theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories` | (a) `FleetTree.sections`: named groups, repositories, then Outside git and Other agents when they hold anything, with their headings, counts ("!" for a blocked one) and folds; `FleetTreeTest` (+2). Call site still pinned: `FleetTreeTest.theRailDrawsTheSectionsAfterTheDeacon` (the sections after the Deacon). `FleetReposTest` and `FleetSidebarTest` keep their names and now pin both views' use of `sections`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
@@ -100,7 +104,7 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `HostSamplingTest.thePollUsesTheCadenceAndOnlyAShownListRebuildsTheRail`: the poll's deadline from `HostSampling.nextPoll` and the one invalidation, behind `rebuildsRail` | Wiring, needs a device test (the call site of `HostSampling`). |
-| `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`, `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`, `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `FleetTreeTest.theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | (a) One row list (as data) built from `FleetTree` and used by both `RailController` and `HomeActivity`. Then test the rows. |
+| `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`: each view's section loop starts verbatim with its heading keyed, folded and counted by the section's own `fold` and `foldKind()` (Home's with `sections(tree, false)`, the rail's with `true`), sets them once, names no fold kind but the idle row's, and draws a repo's PMs and the Other agents' trees; `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`; `FleetTreeTest.theRailDrawsTheSectionsAfterTheDeacon`: the loop after the Deacon, and the focused group revealed by its `group/` key; `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | Wiring, needs a device test. The sections' order, headings, counts and folds are `FleetTree.sections`', tested in `FleetTreeTest`. |
 | `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer`: the activity owns one `RailController`, and the rail's renderer and state (`refreshSidebar`, `addHostRows`, `showMachinePicker`, `createRailHostRow`, pins, the Deacon flow) live there, not in the activity | Keep while the rail is drawn by views: no behaviour test can say where code lives. Goes away with the row list below, when `RailController` renders rows it is given. |
 | `FleetSidebarTest.theActiveAgentsPathUnfoldsWhenTheRailOpensAndItsRowShows`, `RailControllerTest.aTapSelectsAndRevealsButTheRailStaysOpen` | (a) The rail's open, reveal and close as a reducer, in the style of the fold-split `SplitScreen`. |
 | `HostSamplingTest.theRailsSignatureSkipsMachinesItDoesNotShow`, `RailArrivalTest.theRailsSwitchesGoThroughTheWaitingTap`: wiring, needs a device test | What is left of the two pins below after their decisions moved out: the rail's signature loop and the calls into `RailArrival.Waiting`. |
@@ -114,7 +118,7 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`: the strip, the page's touch handling and the activity's offset | Wiring, needs a device test. What the page claims is `WorkPanelLayout.coverPageClaims`, tested beside it. |
-| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner` | (a) with the terminal's touch routing (selection, link row, edge, renderer) as one decision. |
+| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`: no Work button, the strip's place, and the activity's one call to `EdgeStrip.opensRail` with what owns the gesture, after the selection, as the condition of the `if` that claims the gesture and opens the rail | Wiring, needs a device test. The pull itself is `EdgeStrip.opensRail`'s, tested beside it. |
 | `HiddenPanelTest` (2): the menu offers the panel unfolded too; the restoring strip's gravity | Wiring, needs a device test; the menu entry follows a `MoreMenu` model once the bar work lands. |
 | `PanelClearanceTest.theActivityHandsTheClusterItselfToThePanel`, `ScreenLayoutTest.everyChangeRecomputesTheOneLayout`, `WorkPanelLayoutTest` (3) | Wiring, needs a device test. The layouts are `ScreenLayoutTest`'s, `WorkPanelLayoutTest`'s and `SplitScreenTest`'s behaviour tests. |
 | `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's reads wait for typing and never redraw under a selection | (a) the panel's read gate (in flight, paused, typing) as a pure decision; the rest is wiring, needs a device test. |
@@ -124,14 +128,14 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `HeldScrollEntryTest.theActivityForwardsTheDragsAndTheFlingsStepsUnchanged`: `requestScroll` only forwards to `HeldScroll.entry`, the screen's three sinks, the drag's and the fling's calls | Wiring, needs a device test (the call site of `HeldScroll.entry`). |
-| `CachedSwitchTest.theCachedPaneIsShownBeforeTheConnectionIsOpened`, `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2) | (a) A switch's steps (offline path, cached frame, connect on the connector, the waiting pick at every end) as a plan the activity carries out, tested like `HostLandingTest`. |
+| `CachedSwitchTest.theCachedPaneIsShownBeforeTheConnectionIsOpened`: the cached frame is shown before the connect | Wiring, needs a device test: the order of the switch's steps. |
 | `OfflineNeverDimsTest` (5): the indicator lives in the tab row, a raw shell's end, no focus wash, the indicator's touches, the collapse timing | Wiring, needs a device test (layout, focus, touch dispatch). The decisions are already in `LinkActionsTest`, `LinkBadgeTest` and `HeldScrollTest`. These pins only check that the activity follows them. |
 
 ### home
 
 | Pins | Replace with |
 | --- | --- |
-| `HomeNavigationTest.homeChoicesAdvanceTheEpochAndAsyncOpensShareOneCompletionGate` | (a) Send Home's handlers through one `navigate(action)` on `HomeNavigation`, and test which actions begin a navigation. |
+| `HomeNavigationTest.homeChoicesAdvanceTheEpochAndAsyncOpensShareOneCompletionGate`: each of Home's choices begins a navigation, and each asynchronous open completes through the one gate | Wiring, needs a device test. The gate's logic is `HomeNavigation`'s, tested in the same class (a newer pick wins, an old session finishes nothing, both stages share the intent). A `navigate(action)` table would only restate which handlers call `beginNavigation`. |
 
 ### remote
 
@@ -139,13 +143,13 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Wiring, needs a device test: Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind` | Goes away with the fleet row list above. |
-| `OpTimingTest.theUsageLookIsTimed` | (a) A test of `UsageFeed` with a fake look. |
+| `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2): `switchHost`'s head verbatim (the `HostPick.now` call and its arms, the pending shell cleared before the network is asked), the failure callback's `HostPick.failed` arms inside a `try` whose `finally` runs the waiting pick, three calls of `runWaitingPick` in all, a pin's pick; a switch and a reconnect connect on the connector and pump on the worker, and a switch's waits are bounded together through `HostLanding` | Wiring, needs a device test: the order of the switch's steps and the threads they run on. What a pick does and how a failed switch ends are `HostPick`'s, tested in `HostPickTest`. |
 
 ### terminal
 
 | Pins | Replace with |
 | --- | --- |
-| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | (a) Touch routing as one decision (selection, link row, renderer), in the style of `RendererTouchTest`. The clipboard flags: wiring, needs a device test. |
+| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | Wiring, needs a device test: the order of the touch handlers in `dispatchTerminalTouch` and the clipboard flags. The decisions inside it are tested where they live (`TerminalSelectionTest`, `RendererTouchTest`, `EdgeStrip.opensRail`). |
 | `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes` | (a) A menu model, from the planned `MoreMenuModel`. |
 | `PinchFloorTest.theHeadersAgeIsCentredWithThePinAndItsTabsNeverWrap` | Wiring, needs a device test: header padding and single-line tabs. |
 
@@ -153,7 +157,8 @@ there is an emulator test that CI runs.
 
 | Pins | Replace with |
 | --- | --- |
-| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | (a) `UsageFeed`'s answers (kept, switched) are testable now. The menu entry follows `MoreMenuModel`. |
+| `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`: the usage thread's call of `UsageFeed.asked`, its one log call (the timing line and outcome), and no `log(reply` or `+ reply` in `UsageFeed` or `UsageView` | Wiring, needs a device test (the call site of `asked`). |
+| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | Wiring, needs a device test: the sheet's views, the pause watch and the feed's thread. A look's answers are `UsageFeedTest`'s. The menu entry follows a `MoreMenu` model, after #129. |
 
 ### Not yet migrated
 

@@ -711,13 +711,13 @@ public final class FleetTreeTest {
         assertEquals("web · 2", FleetTree.groupName("web · 2"));
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
-    @Test public void theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories() throws Exception {
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void theRailDrawsTheSectionsAfterTheDeacon() throws Exception {
+        // The order of the sections is FleetTree.sections' (tested above); the rail draws them after the Deacon.
         String rail = SourceText.terminal();
         int deacon = rail.indexOf("FleetTree.Member deacon = fleet.deacon;");
-        int groups = rail.indexOf("for (FleetTree.RepoRow group : tree.groups) {\n            String key = railFold(railKey(host, \"group/\" + group.key), FleetTree.Fold.GROUP);");
-        int repos = rail.indexOf("String key = railFold(railKey(host, \"repo/\" + repo.key), FleetTree.Fold.REPO);");
-        assertTrue(deacon > 0 && groups > deacon && repos > groups);
+        int sections = rail.indexOf("for (FleetTree.Section section : FleetTree.sections(tree, true)) {");
+        assertTrue(deacon > 0 && sections > deacon);
         // The focused agent's group opens, as its repository would.
         assertTrue(rail.contains("if (pm.project == focusedProject) revealRepos.add(railKey(host, \"group/\" + group.key));"));
     }
@@ -765,6 +765,46 @@ public final class FleetTreeTest {
         assertEquals(Arrays.asList("t8"), ids(tree.repos.get(0).loose.get(0).members));
         assertEquals(Arrays.asList("t9"), ids(tree.outsideLoose.get(0).members));
         assertFalse(tree.othersBlocked());
+    }
+
+    private static List<String> sections(FleetTree.PmTree tree, boolean groups, boolean folded) {
+        List<String> out = new ArrayList<>();
+        for (FleetTree.Section s : FleetTree.sections(tree, groups)) {
+            out.add(s.kind + " " + s.title + " [" + s.meta(folded) + "] " + s.fold + " " + s.foldKind()
+                    + " " + FleetTree.foldedByDefault(s.foldKind()));
+        }
+        return out;
+    }
+
+    @Test public void theSectionsRunGroupsThenRepositoriesThenTheNonemptyFootGroups() {
+        FleetTree.Member deacon = label(m("t3", "d", "deacon", 0, 0, "/h", "idle"), "deacon", "");
+        FleetTree.Member hm = label(m("t67", "hm", "home-manager", 1, 0, "/c/hm", "working"), "pm", "home-manager");
+        FleetTree.Member factory = label(m("t2", "f", "factory", 2, 0, "/c/f", "idle"), "pm", "factory");
+        factory.group = FleetTree.groupName("herdr");
+        FleetTree.Member shell = m("t30", "sl", "scratch", 3, 0, "/tmp/x", ""); // a shell outside git
+        FleetTree.Member stray = m("t40", "", "", 9, 0, "/x", "blocked"); // an agent with no place
+        FleetTree.GitLook git = FleetTree.parseGitLook(look(new String[][] {
+                {"/c/hm", "/c/hm/.git", "/c/hm", "main"}, {"/c/f"}, {"/tmp/x"}},
+                "/c/hm/.git", "/c/hm=main"), 200);
+        FleetTree.PmTree tree = FleetTree.pmTree(FleetTree.build(Arrays.asList(deacon, hm, factory, shell, stray), git));
+        assertEquals(Arrays.asList(
+                "GROUP herdr [1 project] group/herdr GROUP false",
+                "REPO hm [1 project] repo/" + tree.repos.get(0).key + " REPO false",
+                "OUTSIDE Outside git [1] outside OUTSIDE true",
+                "OTHERS Other agents [! 1] other-agents OTHERS true"), sections(tree, true, false));
+        // Home leaves the named groups out (today); everything else is the rail's list.
+        assertEquals(sections(tree, true, false).subList(1, 4), sections(tree, false, false));
+        // Folded, a repository shows its totals beside its count, as its label does.
+        assertEquals(tree.repos.get(0).label(true), FleetTree.sections(tree, false).get(0).meta(true));
+    }
+
+    @Test public void emptyFootGroupsAreLeftOut() {
+        FleetTree.Member pm = label(m("t1", "a", "app", 0, 0, "/w/app", "idle"), "pm", "app");
+        FleetTree.GitLook git = FleetTree.parseGitLook(look(new String[][] {{"/w/app", "/w/app/.git", "/w/app", "main"}},
+                "/w/app/.git", "/w/app=main"), 200);
+        List<FleetTree.Section> only = FleetTree.sections(FleetTree.pmTree(FleetTree.build(Arrays.asList(pm), git)), true);
+        assertEquals(1, only.size());
+        assertEquals(FleetTree.Section.Kind.REPO, only.get(0).kind);
     }
 
     @Test public void blockedWorkBubblesToItsPmAndTheDeacon() {

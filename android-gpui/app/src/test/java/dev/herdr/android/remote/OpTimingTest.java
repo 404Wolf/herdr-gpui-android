@@ -4,8 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.FakeClock;
-import dev.herdr.android.testing.SourceText;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -23,14 +21,6 @@ public final class OpTimingTest {
         } catch (IllegalStateException expected) { }
         assertEquals("beads.stores 900 ms (slow: input waited)", log.get(1));
         for (String line : log) assertTrue(!line.contains("secret"));
-    }
-
-    // Source-text pin: docs/source-pins.md, "remote".
-    @Test public void theUsageLookIsTimed() throws IOException {
-        // Split into where its time went (UsageTiming), never with the reply itself.
-        String usage = SourceText.of("UsageView") + SourceText.of("UsageFeed");
-        assertTrue(usage.contains("UsageTiming.of("));
-        assertTrue(!usage.contains("log(reply") && !usage.contains("+ reply"));
     }
 
     @Test public void aFailedLookSaysWhatHappenedByItsKindNeverItsText() {
