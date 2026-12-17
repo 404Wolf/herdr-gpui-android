@@ -43,8 +43,8 @@ public final class BarStateScenarioTest {
     /**
      * A ready connection to host h as the activity polls it: the pane shown (a pick moves it at
      * once), the {@link PanePick} reconciling it with the core's replies, and the core's own
-     * list. {@link #look} is the composer's refresh: input goes where the pick says, and the
-     * sighting is proof only of the pane the core attached.
+     * list. {@link #look} is the composer's refresh: the pane shown, proof only once the core
+     * attached it.
      */
     private final class Link {
         final PanePick pick = new PanePick();
@@ -74,9 +74,8 @@ public final class BarStateScenarioTest {
 
         /** The composer's refresh; true: the keyboard is put away. */
         boolean look() {
-            PanePick.Target target = pick.target(shown);
-            return bar.pane("h", "r1", target.pane,
-                    new BarState.Seen(PaneKind.of(rows.get(target.pane)), BOOT, target.attached));
+            return bar.pane("h", "r1", shown,
+                    new BarState.Seen(PaneKind.of(rows.get(shown)), BOOT, shown.equals(pick.attached())));
         }
     }
 
@@ -124,7 +123,7 @@ public final class BarStateScenarioTest {
         assertFalse("no draft where no composer shows", bar.startTyping());
     }
 
-    @Test public void aRefusedPickLapsesOnQuietRepliesAndInputStaysOnTheAttachedAgent() throws Exception {
+    @Test public void aRefusedPickLapsesOnQuietRepliesAndTypingGoesOn() throws Exception {
         Link link = new Link("t1");
         link.rows.put("t1", row("claude", "claude"));
         link.rows.put("t2", row("", "zsh"));
@@ -132,7 +131,6 @@ public final class BarStateScenarioTest {
         assertTrue(bar.startTyping());
         link.pickPane("t2");
         assertFalse("picked, not attached: the keyboard stays", link.look());
-        assertEquals("input stays on the pane still drawn", "t1", link.pick.target(link.shown).pane);
         assertTrue(bar.typing());
         assertEquals(QUICK, cluster());
         // The core refuses: it stays on t1 and its replies say nothing moved.

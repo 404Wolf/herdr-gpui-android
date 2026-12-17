@@ -38,7 +38,6 @@ import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
 import dev.herdr.android.composer.BarState;
-import dev.herdr.android.composer.InputOwner;
 import dev.herdr.android.composer.PanePick;
 import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.core.ClientException;
@@ -2157,8 +2156,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     private TextView latestButton;
-    /** The pane last checked for a waiting agent; touched on the poll thread only. */
-    /** The connection and pane ("generation/pane") the blocked-agent keyboard was last considered for. */
+    /**
+     * The connection and pane ("generation/pane") last checked for a waiting agent; touched on
+     * the poll thread only.
+     */
     private volatile String autoKeyboardTarget = "";
 
     /**
@@ -3273,22 +3274,19 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A touch from now on carries this pane's stamp with its down.
         terminalTap.show(current == null ? "" : current.generation + ":" + current.paneId);
         if (composer != null) {
-            // One snapshot under the poll's lock: where input goes (the attached pane while a pick
-            // waits), its row and what proves it, so a poll between reads cannot mix two panes.
-            String onHost, revision, inputPane;
+            // One snapshot under the poll's lock: the pane on screen, its row and what proves it,
+            // so a poll between reads cannot stamp one pane's row as proof for another.
+            String onHost, revision, paneId;
             JSONObject row;
             BarState.Seen seen;
-            long generation;
             synchronized (stateLock) {
-                generation = current == null ? 0 : current.generation;
-                PanePick.Target target = current == null ? null : current.pick.target(current.paneId);
                 onHost = current == null ? "" : current.hostId;
                 revision = current == null ? null : current.connectionRevision;
-                inputPane = target == null ? "" : target.pane;
-                row = current == null || shellMode() ? null : PinsRail.paneOf(current.panes, inputPane);
-                seen = barSeen(current, target, row);
+                paneId = current == null ? "" : current.paneId;
+                row = current == null || shellMode() ? null : PinsRail.paneOf(current.panes, paneId);
+                seen = barSeen(current, paneId, row);
             }
-            composer.setPane(onHost, revision, inputPane, agentKindOf(row), seen, generation);
+            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen);
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -4275,24 +4273,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return new ComposerBar.Host() {
             @Override public boolean queue(String commandJson) { return queueComposerInput(commandJson); }
 
-            @Override public boolean send(String text) {
-                return sendComposerMessage(text, java.util.UUID.randomUUID().toString(), null);
-            }
+            @Override public boolean send(String text) { return sendComposerMessage(text, java.util.UUID.randomUUID().toString()); }
 
-            @Override public boolean send(String text, String id) { return sendComposerMessage(text, id, null); }
-
-            @Override public boolean send(String text, String id, InputOwner owner) {
-                return sendComposerMessage(text, id, owner);
-            }
+            @Override public boolean send(String text, String id) { return sendComposerMessage(text, id); }
 
             @Override public void typed() { markUsed(); }
 
             @Override public void enterKey() {
                 queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}");
-            }
-
-            @Override public void enterKey(InputOwner owner) {
-                queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}", owner);
             }
 
             @Override public boolean flushHeld() {
@@ -4890,38 +4878,33 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private Here here() {
         synchronized (stateLock) {
             Connection c = connection;
-            // Input goes to the attached pane while a pick waits (it is the one drawn).
-            return here(c, c == null ? "" : c.pick.target(c.paneId).pane);
+            String host = c == null ? currentHostId : c.hostId;
+            String pane = c == null ? "" : c.paneId;
+            MachineKey machine = c == null ? null : c.machine;
+            String refused = c == null ? null : c.refusedBy;
+            if (machine == null && refused == null && c != null && c.hostId != null && bindings != null) {
+                // Offline: the revision's binding from an earlier hello, never a guess.
+                machine = bindings.machine(c.hostId, c.connectionRevision);
+                MachineBindings.Binding binding = bindings.binding(c.hostId, c.connectionRevision);
+                if (binding != null && !binding.bound()) refused = binding.refusedBy;
+            }
+            long attach = c == null ? 0 : c.attach;
+            boolean live = c != null && c.machine != null && c.ready && !c.isClosed() && !c.offline
+                    && c.painted && attach > 0 && c.remoteHandle > 0 && pane.equals(c.chromePane);
+            Long created = null;
+            String label = "", status = "";
+            JSONArray panes = c == null ? null : c.panes;
+            for (int i = 0; panes != null && i < panes.length(); i++) {
+                JSONObject item = panes.optJSONObject(i);
+                if (item == null || !pane.equals(item.optString("id"))) continue;
+                long ms = item.optLong("created_ms", 0);
+                created = ms > 0 ? ms : null;
+                label = HomeActivity.cleanTitle(item.optString("title", ""), pane);
+                status = item.optString("status", "");
+            }
+            return new Here(c, host, pane, machine, live, refused, created, label, status,
+                    c == null ? 0 : c.remoteHandle, attach, c == null ? "" : c.session);
         }
-    }
-
-    /** {@link #here()} for {@code pane} on connection {@code c}. Under stateLock. */
-    private Here here(Connection c, String pane) {
-        String host = c == null ? currentHostId : c.hostId;
-        MachineKey machine = c == null ? null : c.machine;
-        String refused = c == null ? null : c.refusedBy;
-        if (machine == null && refused == null && c != null && c.hostId != null && bindings != null) {
-            // Offline: the revision's binding from an earlier hello, never a guess.
-            machine = bindings.machine(c.hostId, c.connectionRevision);
-            MachineBindings.Binding binding = bindings.binding(c.hostId, c.connectionRevision);
-            if (binding != null && !binding.bound()) refused = binding.refusedBy;
-        }
-        long attach = c == null ? 0 : c.attach;
-        boolean live = c != null && c.machine != null && c.ready && !c.isClosed() && !c.offline
-                && c.painted && attach > 0 && c.remoteHandle > 0 && pane.equals(c.chromePane);
-        Long created = null;
-        String label = "", status = "";
-        JSONArray panes = c == null ? null : c.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject item = panes.optJSONObject(i);
-            if (item == null || !pane.equals(item.optString("id"))) continue;
-            long ms = item.optLong("created_ms", 0);
-            created = ms > 0 ? ms : null;
-            label = HomeActivity.cleanTitle(item.optString("title", ""), pane);
-            status = item.optString("status", "");
-        }
-        return new Here(c, host, pane, machine, live, refused, created, label, status,
-                c == null ? 0 : c.remoteHandle, attach, c == null ? "" : c.session);
     }
 
     /** The phone's boot count, so an age survives no reboot; -1 when it cannot be read. */
@@ -4941,17 +4924,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * proven machine, a refused one, or a relayed pane works live only and holds nothing. False
      * keeps the draft.
      */
-    private boolean sendComposerMessage(String text, String id, InputOwner owner) {
-        Here here;
-        synchronized (stateLock) {
-            Connection c = connection;
-            if (owner != null && (c == null || !owner.sameComputer(c.hostId))) {
-                note("The computer changed before it was sent; the draft is kept");
-                return false;
-            }
-            // The draft's own pane, never whichever is attached by now: its lane holds it.
-            here = owner == null ? here() : here(c, owner.pane);
-        }
+    private boolean sendComposerMessage(String text, String id) {
+        Here here = here();
         boolean awaits = DictationToken.in(text);
         if (here.machine == null || here.relayed) {
             boolean liveHere;
@@ -4959,7 +4933,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 Connection c = here.connection;
                 liveHere = c != null && c.ready && !c.isClosed() && !c.offline;
             }
-            if (liveHere && !awaits) return typeLiveOnly(text, owner);
+            if (liveHere && !awaits) return typeLiveOnly(text);
             note(here.relayed ? "Open that computer directly to hold messages for it; the draft is kept"
                     : here.refusedBy != null ? "This computer reports the same Herdr as " + here.refusedBy
                             + "; it works live only. The draft is kept. ⋮ › Re-confirm this computer"
@@ -5039,7 +5013,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /** A live-only pane: typed at once through the input queue, as before stage 1; nothing held. */
-    private boolean typeLiveOnly(String text, InputOwner owner) {
+    private boolean typeLiveOnly(String text) {
         String command;
         try {
             command = GpuiTerminalProtocol.composeCommand(text);
@@ -5047,7 +5021,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             note("Message is too long to send in one piece");
             return false;
         }
-        return queueComposerInput(command, owner);
+        return queueComposerInput(command);
     }
 
     /**
@@ -5558,16 +5532,6 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** False leaves the composer's draft in place: unlike a key, it is never lost. */
     private boolean queueComposerInput(String commandJson) {
-        return queueComposerInput(commandJson, null);
-    }
-
-    /**
-     * {@link #queueComposerInput(String)} for {@code owner}'s pane (null: the pane input goes
-     * to now). Over a remote session it is written only while that pane is still the one
-     * attached on the same connection, checked here and again at the write; refused here, the
-     * draft stays.
-     */
-    private boolean queueComposerInput(String commandJson, InputOwner owner) {
         if (displayDialog != null && displayDialog.isShowing()) return false;
         clearControl();
         synchronized (stateLock) {
@@ -5588,16 +5552,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 return false;
             }
             if (compositionBlocksInput(target)) return false;
-            if (owner != null && target.remoteHandle != 0) {
-                if (!owner.mayWrite(target.generation, target.pick.attached())) {
-                    note("The pane changed before it was sent; the draft is kept");
-                    return false;
-                }
-                if (target.composerInputs.size() < COMPOSER_INPUTS) {
-                    target.composerInputs.add(new ComposerInput(commandJson, owner));
-                    return true;
-                }
-            } else if (nativeSendCommand(target.generation, commandJson)) return true;
+            if (nativeSendCommand(target.generation, commandJson)) return true;
             publish(target, "Input queue is full; the draft is kept");
             return false;
         }
@@ -6836,37 +6791,21 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * What the composer's bar may take from the pane on screen ({@link BarState#pane}). Proof
      * comes only from this connection's own list, of the pane the core attached: a pick still
      * queued, a list inherited from the last connection and an offline stand-in's cached one
-     * are not proof. A raw shell connection is a shell. Under stateLock, with {@code row} read
-     * from the same snapshot.
+     * are not proof. A raw shell connection is a shell. Under stateLock, with {@code paneId} and
+     * {@code row} read in the same snapshot.
      */
-    private BarState.Seen barSeen(Connection current, PanePick.Target target, JSONObject row) {
+    private BarState.Seen barSeen(Connection current, String paneId, JSONObject row) {
         if (current == null) return new BarState.Seen(PaneKind.UNKNOWN, "", false);
         if (shellMode()) return new BarState.Seen(PaneKind.SHELL, current.remoteBoot, true);
         boolean confirmed = current.ready && !current.offline && current.ownList && current.remoteBoot != null
-                && target.attached;
+                && !paneId.isEmpty() && paneId.equals(current.pick.attached());
         return new BarState.Seen(PaneKind.of(row), current.remoteBoot, confirmed);
-    }
-
-    /** At most this many composer inputs wait for the worker; more are refused, the draft kept. */
-    private static final int COMPOSER_INPUTS = 8;
-
-    /** One composer input for a remote session, and the pane it was typed for. */
-    private static final class ComposerInput {
-        final String raw;
-        final InputOwner owner;
-
-        ComposerInput(String raw, InputOwner owner) {
-            this.raw = raw;
-            this.owner = owner;
-        }
     }
 
     private void pumpRemote(Connection current) {
         boolean mutation = false;
         try {
-            ComposerInput typed;
-            synchronized (stateLock) { typed = current.composerInputs.poll(); }
-            String raw = typed != null ? typed.raw : nativeTakeCommand(current.generation);
+            String raw = nativeTakeCommand(current.generation);
             if (raw != null) {
                 GpuiTerminalProtocol.Command command = GpuiTerminalProtocol.command(raw);
                 if ("close".equals(command.type)) {
@@ -6887,28 +6826,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
                     return;
                 }
-                // Keys go to the pane input goes to (the attached one while a pick waits): the core
-                // takes input only for the pane it has attached. The composer's go only to their own.
-                String pane;
-                synchronized (stateLock) {
-                    pane = current.pick.target(current.paneId).pane;
-                    if (typed != null && !typed.owner.mayWrite(current.generation, current.pick.attached())) {
-                        main.post(() -> note("Not sent: another pane was attached before it was written"));
-                        return;
-                    }
-                }
                 mutation = true;
                 keyboardRaisedByApp = false;   // typed: the keyboard is in use
                 raw = doubleEnter(current, command, raw);
-                String result;
-                try {
-                    result = RemoteNative.input(current.remoteHandle, pane, raw);
-                } catch (RemoteError stale) {
-                    // The core attached another pane since the last poll: nothing was written.
-                    if (!RemoteError.INVALID.equals(stale.kind)) throw stale;
-                    main.post(() -> note("Not sent: another pane was attached before it was written"));
-                    return;
-                }
+                String result = RemoteNative.input(current.remoteHandle, current.paneId, raw);
                 if (!new JSONObject(result).optBoolean("queued", false)) throw new IOException("Input was not queued");
                 // Keep full-speed polling briefly after typing so echo stays immediate.
                 current.fastUntil = SystemClock.uptimeMillis() + 1500;
@@ -7867,8 +7788,6 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         volatile String paneId = launch.paneId;
         /** A pane switch asked for and not yet confirmed by the daemon, and the pane it attached. Under stateLock. */
         final PanePick pick = new PanePick();
-        /** The composer's live input, each with its pane, written before the toolbar's keys. Under stateLock. */
-        final java.util.ArrayDeque<ComposerInput> composerInputs = new java.util.ArrayDeque<>();
         volatile long remoteRevision;
         volatile long chromeRevision;
         volatile String remotePhase = "";

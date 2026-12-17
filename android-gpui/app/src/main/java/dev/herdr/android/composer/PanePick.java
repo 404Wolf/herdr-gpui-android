@@ -2,28 +2,15 @@ package dev.herdr.android.composer;
 
 /**
  * A pane pick queued with the core, and the pane the core has attached. The pick is what the
- * app shows and navigates to at once; input goes to the attached pane until the core reaches
- * the pick, since that one is still drawn and is the one keys reach. A pick the core refuses
- * lapses after {@link #WAIT_MS} and the core's own pane is shown again, also when the core's
- * reply says nothing changed ({@link #due}).
+ * app shows at once; the composer's bar takes proof only from the attached pane. A pick the
+ * core refuses lapses after {@link #WAIT_MS} and the core's own pane is shown again, also when
+ * the core's reply says nothing changed ({@link #due}).
  *
- * <p>Not thread-safe: the connection's lock guards it, and {@link #target} is read under that
- * lock with the pane list it goes with.
+ * <p>Not thread-safe: the connection's lock guards it.
  */
 public final class PanePick {
     /** How long a pick waits for the core before its own pane wins again. */
     public static final long WAIT_MS = 4000;
-
-    /** Where input goes now: a pane, and whether it is the one the core attached. */
-    public static final class Target {
-        public final String pane;
-        public final boolean attached;
-
-        Target(String pane, boolean attached) {
-            this.pane = pane;
-            this.attached = attached;
-        }
-    }
 
     private String pending = "";
     private long until;
@@ -61,12 +48,6 @@ public final class PanePick {
             pending = "";
         }
         return core.isEmpty() ? shown : core;
-    }
-
-    /** Where input goes, with {@code shown} the pane on screen: the attached one while a pick waits. */
-    public Target target(String shown) {
-        String pane = !pending.isEmpty() && !attached.isEmpty() ? attached : shown == null ? "" : shown;
-        return new Target(pane, !pane.isEmpty() && pane.equals(attached));
     }
 
     /** The pane the core last attached; "" before the first ready reply. */
