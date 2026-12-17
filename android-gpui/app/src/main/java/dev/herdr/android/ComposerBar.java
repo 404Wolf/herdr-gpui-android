@@ -24,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.InputOwner;
 import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
@@ -67,6 +68,11 @@ final class ComposerBar {
          */
         default boolean send(String text, String id) { return send(text); }
         /**
+         * {@link #send(String, String)} for the draft's own pane, read when Send was tapped:
+         * the message is held in that pane's lane whatever was picked or attached since.
+         */
+        default boolean send(String text, String id, InputOwner owner) { return send(text, id); }
+        /**
          * Step 4 of the Send handoff: message {@code id}, held by {@link #send(String, String)},
          * may now be acted on (typed at once when its pane is live): its draft's clear is on disk.
          */
@@ -77,6 +83,8 @@ final class ComposerBar {
         default boolean queuedKnown(String id) { return queuedText(id) != null; }
         /** Sends Enter as a terminal key, with the toolbar's usual Enter behaviour. */
         void enterKey();
+        /** Enter for the draft's own pane: written only while that pane is still the one attached. */
+        default void enterKey(InputOwner owner) { enterKey(); }
         /** Types this pane's held messages now, oldest first, each once; false when none is held here. */
         default boolean flushHeld() { return false; }
         /** Hides the on-screen keyboard, whichever view owns it. */
@@ -568,6 +576,8 @@ final class ComposerBar {
 
     /** A Send that had not finished when the app last stopped; settled once the outbox is read. */
     private SendHandoff.Record handoff;
+    /** The pane the draft shown belongs to, and the connection it was read on ({@link #setPane}). */
+    private InputOwner owner = new InputOwner("", "", 0);
 
     /**
      * Settles a Send the app stopped in the middle of (§3.2): its message held, the draft that
@@ -736,7 +746,9 @@ final class ComposerBar {
      * program's kind ("claude", "codex", another agent's), or "" for a shell;
      * {@code seen} is what the pane list proves it runs ({@link BarState#pane}).
      */
-    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen) {
+    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen,
+            long generation) {
+        owner = new InputOwner(hostId, paneId, generation);
         String previous = drafts.pane();
         String previousOwner = drafts.owner();
         String onHost = hostId == null ? "" : hostId;
@@ -1885,6 +1897,9 @@ final class ComposerBar {
             if (input != null && field.hasFocus()) input.restartInput(field);
             drafts.edit(field.getText().toString());
         }
+        // The draft's own pane, as the last snapshot had it: a pick attached from now on cannot
+        // take what was typed for it.
+        InputOwner to = owner;
         String outgoing = composing ? drafts.outgoing() : null;
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
@@ -1893,7 +1908,7 @@ final class ComposerBar {
             // prompt, sends them at once). Nothing held: Enter as before, which is that same
             // send-now key for Claude's own queue and does nothing on an empty Codex prompt.
             if (composing && host.flushHeld()) return;
-            host.enterKey();
+            host.enterKey(to);
             return;
         }
         // The durable handoff (§3.2): the exact text is on disk as a draft or as a held
@@ -1908,7 +1923,7 @@ final class ComposerBar {
             }
 
             @Override public boolean holdMessage(SendHandoff.Record r) {
-                return host.send(r.text, r.id);
+                return host.send(r.text, r.id, to);
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
