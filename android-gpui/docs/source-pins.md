@@ -110,7 +110,9 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `AgentNamesTest.noIdIsDrawnInTheRailOrHome`: none of nine old spellings that drew an id or a role badge is back; `updateCrumb` takes `AgentNames.crumbTitle`, and a rail row sets `AgentNames.rowMark` and `rowDescription` | Wiring, needs a device test. The bans are old spellings, not a rule a lint could state; the names and words are `AgentNames`', tested beside it. |
 | `HostSamplingTest.thePollUsesTheCadenceAndOnlyAShownListRebuildsTheRail`: the poll's deadline from `HostSampling.nextPoll` and the one invalidation, behind `rebuildsRail` | Wiring, needs a device test (the call site of `HostSampling`). |
-| `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`: each view's section loop starts verbatim with its heading keyed, folded and counted by the section's own `fold` and `foldKind()` (Home's with `sections(tree, false)`, the rail's with `true`), sets them once, names no fold kind but the idle row's, and draws a repo's PMs and the Other agents' trees; `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`; `FleetTreeTest.theRailDrawsTheSectionsAfterTheDeacon`: the loop after the Deacon, and the focused group revealed by its `group/` key; `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | Wiring, needs a device test. The sections' order, headings, counts and folds are `FleetTree.sections`', tested in `FleetTreeTest`. |
+| `FleetTreeTest.homeDrawsAGroupsPmsAsTheRailDoes`: each view's section loop draws a group's PMs; Home's loop has no `continue`, names no `Kind.GROUP`, tests no `section.kind ==`, and ends with one unconditional `rows.add(group)`; the rail's only `continue` is its folded one; the rail keys and reads a section's fold as on `main` (`railFold(railKey(...))`, the `:open` rule), and Home starts it by `section.foldedAtRestOnHome()` | Wiring, needs a device test: there is no JVM renderer for either view's rows. That a grouped PM is in a section is `FleetTreeTest.aGroupedPmIsInTheSectionsHomeAndTheRailBothDraw`'s; the fold rule is `aStoredFoldKeyEndingInOpenKeepsItsMeaningOnEachView`'. |
+| `FleetTreeTest.homeRedrawsWhenAPlacementChanges`: Home's redraw key includes each member's `placement()` | Wiring, needs a device test. A label's effect is `aLabelAloneChangesWhatPlacesAMemberAndAnEmptiedGroupGoes`'s. |
+| `FleetReposTest.homeAndRailUseTheSameRepoProjectionAndCounts`: each view's section loop starts verbatim with its heading keyed, folded and counted by the section's own fold (the rail's with `sections(tree, true)` and its `:open` rule, as on `main`; Home's, also with `true`, by `foldedAtRestOnHome()`), sets them once, names no fold kind but the idle row's, and draws a repo's PMs and the Other agents' trees; `FleetSidebarTest.bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow`; `FleetTreeTest.theRailDrawsTheSectionsAfterTheDeacon`: the loop after the Deacon, and the focused group revealed by its `group/` key; `FleetGitCountsTest.bothWorkerRenderersReadTheirOwnFolderNumbers`, `DeaconFlowTest.homeAndTheRailDriveTheSameSharedFlow` | Wiring, needs a device test. The sections' order, headings, counts and folds are `FleetTree.sections`', tested in `FleetTreeTest`. |
 | `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer`: the activity owns one `RailController`, and the rail's renderer and state (`refreshSidebar`, `addHostRows`, `showMachinePicker`, `createRailHostRow`, pins, the Deacon flow) live there, not in the activity | Keep while the rail is drawn by views: no behaviour test can say where code lives. Goes away with the row list below, when `RailController` renders rows it is given. |
 | `FleetSidebarTest.theActiveAgentsPathUnfoldsWhenTheRailOpensAndItsRowShows`, `RailControllerTest.aTapSelectsAndRevealsButTheRailStaysOpen` | (a) The rail's open, reveal and close as a reducer, in the style of the fold-split `SplitScreen`. |
 | `HostSamplingTest.theRailsSignatureSkipsMachinesItDoesNotShow`, `RailArrivalTest.theRailsSwitchesGoThroughTheWaitingTap`: wiring, needs a device test | What is left of the two pins below after their decisions moved out: the rail's signature loop and the calls into `RailArrival.Waiting`. |
@@ -166,6 +168,23 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`: the usage thread's call of `UsageFeed.asked`, its one log call (the timing line and outcome), and no `log(reply` or `+ reply` in `UsageFeed` or `UsageView` | Wiring, needs a device test (the call site of `asked`). |
 | `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch; the Usage entry asks the machine on screen | Wiring, needs a device test: the sheet's views, the pause watch and the feed's thread. A look's answers are `UsageFeedTest`'s; when the menu offers Usage is `MoreMenuTest`'s. |
+
+### Known issues found on the way
+
+- A group or repository whose own name ends in `:open` reads, on the rail, as one that starts
+  folded: the rail's fold set (`rail_collapsed`) marks a row folded at rest by that suffix on its
+  key (`FleetTree.foldedAtRest`). It predates the groups on Home. Home's group headings, new
+  there, follow the rail's rule so the two agree; Home's repositories and foot sections keep
+  Home's own defaults and keys, as before. Fixing it needs the stored keys moved to a form a
+  name can't collide with, so no stored bit changes meaning
+  (`aStoredFoldKeyEndingInOpenKeepsItsMeaningOnEachView`).
+- Home ignores the saved project order (`projects.order`): on `main` for repositories and their
+  PMs, now also for the named groups, which Home draws in the model's default order (groups by
+  name, PMs by birth) while the rail draws Wolf's. Whoever fixes it: key each view's order by the
+  profile's connection revision and by the core's id (the poll's `boot_id`), so a different core
+  behind the same profile starts without the old order; keep the last non-null order across a
+  listed poll without one; and hand a mirror's order to the rail without losing a non-null one to
+  a later null reply or letting an obsolete revision clear a current slot (#134's reviews 3 and 4).
 
 ### Not yet migrated
 

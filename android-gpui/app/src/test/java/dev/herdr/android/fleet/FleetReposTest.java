@@ -182,13 +182,13 @@ public final class FleetReposTest {
         // Both draw FleetTree.sections (FleetTreeTest): each heading keyed, folded and counted by its
         // own section's fold and fold kind, set once; only a section's idle row has a fold of its own.
         String home = SourceText.of("HomeActivity");
-        int at = home.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, false)) {\n");
-        assertTrue("Home leaves named groups to the rail", at > 0);
+        int at = home.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n");
+        assertTrue("Home draws the named groups too", at > 0);
         String homeLoop = SourceText.code(home.substring(at, home.indexOf("        return rows;", at)));
-        assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, false)) {\n"
+        assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n"
                 + "            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));\n"
                 + "            group.fold = m + \"/\" + section.fold;\n"
-                + "            group.foldedByDefault = FleetTree.foldedByDefault(section.foldKind());\n"
+                + "            group.foldedByDefault = section.foldedAtRestOnHome();\n"
                 + "            switch (section.kind) {\n"));
         assertEquals(1, count(homeLoop, "group.fold ="));
         assertEquals(1, count(homeLoop, "group.foldedByDefault ="));

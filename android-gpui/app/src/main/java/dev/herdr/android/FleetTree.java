@@ -39,6 +39,15 @@ final class FleetTree {
         String group = "";
         /** Its older group= label, which a drop never clears ("" none). */
         String oldGroup = "";
+
+        /**
+         * What places it in the tree: role, project, parent, folder and group. A view keyed on
+         * what it draws includes this, so a change to any of them (a label alone) redraws.
+         */
+        String placement() {
+            return role + '\t' + project + '\t' + parent + '\t' + cwd + '\t' + group;
+        }
+
         /** Tells it from another agent here with the same name: its folder, or "2" (AgentNames.disambiguate). */
         String nameNote = "";
         /** The foreground program's name, when the core says ("" when unknown). */
@@ -828,6 +837,14 @@ final class FleetTree {
         return fold != Fold.AGENT && fold != Fold.REPO && fold != Fold.GROUP;
     }
 
+    /**
+     * The rail's stored-fold rule (RailController.railFolded, as old as its fold set): a key
+     * ending in ":open" names a row that starts folded, which the key's presence opens.
+     */
+    static boolean foldedAtRest(String railKey) {
+        return railKey.endsWith(":open");
+    }
+
     // A step deeper than the 16dp it was: rows inside a group or a repo read as inside it (Wolf, factory-r8f.8).
     static final int RAIL_DEPTH_DP = 20;
     /** The Deacon's and a PM's fold column ({@link RailDisclosure}): a 48dp touch target. */
@@ -1302,6 +1319,24 @@ final class FleetTree {
                 case OUTSIDE: return Fold.OUTSIDE;
                 default: return Fold.OTHERS;
             }
+        }
+
+        /**
+         * Its key in the rail's fold set, under the machine's, as the rail builds it: {@link #fold},
+         * marked ":open" when its kind starts folded. A group or repository whose own name ends in
+         * ":open" reads as marked too; fixing that needs the stored keys moved, so it stays.
+         */
+        String railFold() {
+            return foldedByDefault(foldKind()) ? fold + ":open" : fold;
+        }
+
+        /**
+         * Whether it starts folded on Home. A group heading, new to Home, starts as the rail's does
+         * (by the rail's rule for its key), so both agree; a repository and the foot sections keep
+         * Home's own default for their kind, as on main (its stored folds mean what they meant).
+         */
+        boolean foldedAtRestOnHome() {
+            return kind == Kind.GROUP ? foldedAtRest(railFold()) : foldedByDefault(foldKind());
         }
 
         /** Beside the heading: a group's or repository's counts (their totals while folded); else a count. */
