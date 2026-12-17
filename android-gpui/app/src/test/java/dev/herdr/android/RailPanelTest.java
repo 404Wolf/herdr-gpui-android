@@ -136,9 +136,7 @@ public final class RailPanelTest {
 
     @Test public void theTerminalTakesTheFreedWidthAndTheBadgeStaysInSight() throws IOException {
         String ui = source("GpuiTerminalActivity");
-        String width = section(ui, "private void applySidebarWidth(", "private void updateRailToggle(");
-        // Closed: no width; minimized: the strip's; the terminal column (weight 1) takes the rest.
-        assertTrue(width.contains("strip ? dp(RailPanel.STRIP_DP) : 0"));
+        // Closed: no width; minimized: the strip's (SplitScreenTest); the terminal column (weight 1) takes the rest.
         assertTrue(ui.contains("railColumns.addView(column, new LinearLayout.LayoutParams(0, -1, 1));"));
         String badge = section(ui, "private void updateRailBadge(", "private void applySidebarWidth(");
         assertTrue(badge.contains("railStripBadge") && badge.contains("sidebarBadge"));
@@ -158,8 +156,6 @@ public final class RailPanelTest {
                 .contains(".toggled(open, railCompact())"));
         assertTrue(section(ui, "private void setRailPanel(", "private void railKey(")
                 .contains("RailPanel.Shown.docked(next)"));
-        assertTrue(section(ui, "private void applySidebarWidth(", "private void updateRailToggle(")
-                .contains("railShown().strip(railCompact())"));
         // The three fields change in one place only.
         for (String field : new String[] {"railOverlay = ", "railMinimized = ", "sidebarOpen = "}) {
             assertEquals(field, 1, count(ui, field));

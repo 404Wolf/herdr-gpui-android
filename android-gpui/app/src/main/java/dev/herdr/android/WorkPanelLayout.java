@@ -12,8 +12,9 @@ package dev.herdr.android;
  * finger the whole way ({@link #live}), down to zero; released under
  * {@link #HIDE_BELOW_DP} it is hidden, else it stays exactly where it was
  * let go. Hidden, a drag in from the right edge grows it from zero with the
- * finger and, let go, lands on the saved width (half when none was saved;
- * Wolf, 12-16). The rail beside it is {@link SplitScreen}'s. On the cover there is no
+ * finger; let go on the unfolded split it lands on the saved width (half
+ * when none was saved; Wolf, 12-16), wider it stays where it was let go.
+ * The rail beside it is {@link SplitScreen}'s. On the cover there is no
  * split: a pull in from the right edge brings the page in under the finger
  * and it settles full or gone ({@link #coverOpens}); a drag or fling back
  * toward the right sends it away. Pure: sizes in dp in, a layout out.
@@ -117,16 +118,20 @@ final class WorkPanelLayout {
 
     /** At {@code widthDp}; {@code open}: the cover's panel was opened; {@code choice}: the divider's. */
     static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice) {
-        return of(widthDp, shell, open, choice, 0);
+        return of(widthDp, shell, open, choice, widthDp, 0);
     }
 
-    /** As {@link #of(int, boolean, boolean, Choice)} beside a docked rail {@code railDp} wide. */
-    static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice, int railDp) {
+    /**
+     * As {@link #of(int, boolean, boolean, Choice)}, its share of {@code contentDp}
+     * (the width inside the bars' and cutout's padding) beside a docked rail
+     * {@code railDp} wide; {@code widthDp} still decides the mode.
+     */
+    static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice, int contentDp, int railDp) {
         if (shell) return new WorkPanelLayout(false, false, false, 0, false, false);
         if (widthDp < COVER_DP) return new WorkPanelLayout(open, true, true, 1, false, false);
         Choice c = choice == null ? Choice.DEFAULT : choice;
         float fallback = widthDp <= SPLIT_DP ? 0.5f : 0.3f;
-        float share = clamp(c.share > 0 ? c.share : fallback, widthDp, railDp);
+        float share = clamp(c.share > 0 ? c.share : fallback, contentDp, railDp);
         return new WorkPanelLayout(!c.hidden, false, false, share, true, c.hidden);
     }
 
@@ -189,12 +194,17 @@ final class WorkPanelLayout {
      * {@code before}, the share it had), else at the dragged share, clamped.
      */
     static Choice released(float dividerXDp, int widthDp, float before) {
+        return released(dividerXDp, widthDp, before, 0);
+    }
+
+    /** As {@link #released(float, int, float)} beside a docked rail {@code railDp} wide: kept as it was shown. */
+    static Choice released(float dividerXDp, int widthDp, float before, int railDp) {
         if (widthDp - dividerXDp < HIDE_BELOW_DP) return new Choice(before, true);
-        return new Choice(clamp(dragged(dividerXDp, widthDp), widthDp), false);
+        return new Choice(clamp(dragged(dividerXDp, widthDp), widthDp, railDp), false);
     }
 
     /**
-     * A reveal from the right edge let go with the divider at {@code dividerXDp}:
+     * A reveal from the right edge on the unfolded split, let go with the divider at {@code dividerXDp}:
      * still hidden when it is narrower than {@link #HIDE_BELOW_DP}, else shown
      * at {@code before}, the saved share (Wolf, 12-16: the release snaps to
      * it; with none saved, 0, the default: half the unfolded split).

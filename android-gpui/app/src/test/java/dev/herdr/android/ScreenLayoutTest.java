@@ -32,13 +32,13 @@ public final class ScreenLayoutTest {
             ScreenLayout s = ScreenLayout.of(null, dp, false, true, SHOWN, false);
             assertEquals("the panel's page and the folded mode agree at " + dp, s.cover, s.panel.overlay);
             assertTrue("folded means no docked rail at " + dp,
-                    !s.cover || SplitScreen.State.of(dp, false, SHOWN, RailPanel.DEFAULT).railCompact());
+                    !s.cover || SplitScreen.State.of(SplitScreen.Window.of(dp), false, SHOWN, RailPanel.DEFAULT).railCompact());
         }
         // Between the old 600 and 640 the page covered the terminal while Back and the toolbar
         // treated the window as unfolded: now that window is folded throughout.
         ScreenLayout between = ScreenLayout.of(null, 620, false, true, SHOWN, false);
         assertTrue(between.cover);
-        assertTrue(SplitScreen.State.of(620, false, SHOWN, RailPanel.DEFAULT).railCompact());
+        assertTrue(SplitScreen.State.of(SplitScreen.Window.of(620), false, SHOWN, RailPanel.DEFAULT).railCompact());
         assertTrue(between.panel.overlay);
         assertFalse(ScreenLayout.of(null, INNER, false, false, SHOWN, false).cover);
     }

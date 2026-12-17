@@ -101,7 +101,6 @@ public final class PanelModelTest {
 
     @Test public void theActivityPlacesThePanelAndRoutesBackTypingAndQuotes() throws IOException {
         String gta = TerminalSource.text();
-        assertTrue(gta.contains("return railShown().drawer(railCompact());"));
         assertTrue(gta.contains("if (workPanelBack()) return;"));
         assertTrue(gta.contains("@Override public boolean typing() { return imeShown || (composer != null && composer.busy() != null); }"));
         assertTrue(gta.contains("private void quoteToDraft(String header, String text)"));

@@ -106,7 +106,7 @@ public final class WorkPanelLayoutTest {
     @Test public void theSplitIsKeptPerOrientationAndTheEdgeIsOutOfBacksWay() throws IOException {
         // What follows the finger and what is kept is SplitScreenTest's; these are the activity's own.
         String divider = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/PanelDivider.java")), StandardCharsets.UTF_8);
-        assertTrue(divider.contains("divider.postOnAnimation("));
+        assertTrue(divider.contains(".postOnAnimation("));
         // The right edge's strip is excluded from Android's Back gesture.
         assertTrue(divider.contains("setSystemGestureExclusionRects"));
         String gta = TerminalSource.text();
