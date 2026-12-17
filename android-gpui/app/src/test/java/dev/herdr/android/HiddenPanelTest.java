@@ -39,7 +39,6 @@ public final class HiddenPanelTest {
         int at = gta.indexOf("menu.getMenu().add(0, 9, MoreMenu.USAGE,");
         String offer = gta.substring(gta.lastIndexOf("if (", at), at);
         assertFalse("not cover-only any more", offer.contains("compactWindow()"));
-        assertTrue(gta.contains("else choosePanel(WorkPanelLayout.toggled(panelChoice()));"));
         assertTrue(gta.contains("boolean panelShown = cover ? workPanelOpen : !panelChoice().hidden;"));
     }
 
