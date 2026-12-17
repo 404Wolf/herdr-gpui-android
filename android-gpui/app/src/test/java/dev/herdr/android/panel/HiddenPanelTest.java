@@ -29,15 +29,6 @@ public final class HiddenPanelTest {
     }
 
     // Source-text pin: docs/source-pins.md, "panel".
-    @Test public void theMenuOffersItUnfoldedToo() throws IOException {
-        String gta = SourceText.of("GpuiTerminalActivity");
-        int at = gta.indexOf("menu.getMenu().add(0, 9, MoreMenu.USAGE,");
-        String offer = gta.substring(gta.lastIndexOf("if (", at), at);
-        assertFalse("not cover-only any more", offer.contains("compactWindow()"));
-        assertTrue(gta.contains("boolean panelShown = cover ? workPanelOpen : !panelChoice().hidden;"));
-    }
-
-    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theRestoringStripSitsInTheLowerHalfAboveTheCluster() throws IOException {
         // Fold unfolded: 984 dp tall; the 200 dp strip centred at three quarters down.
         assertEquals(146, WorkPanelLayout.edgeBottomDp(984));

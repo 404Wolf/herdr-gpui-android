@@ -102,4 +102,36 @@ final class AgentNames {
         if (status == null || status.isEmpty() || "unknown".equals(status)) return "state unknown";
         return status;
     }
+
+    /**
+     * The terminal's crumb names the pane on screen as its rail row does: a named agent's short
+     * name, never its id or a role badge; else {@code paneTitle}, the pane's own title.
+     */
+    static String crumbTitle(String paneTitle, Iterable<? extends FleetTree.Member> members, String paneId) {
+        String title = paneTitle;
+        for (FleetTree.Member m : members) {
+            if (m.id.equals(paneId) && !unnamed(m)) title = FleetPanes.displayTitle(m);
+        }
+        return title;
+    }
+
+    /**
+     * A rail row's mark beside its dot. The dot is the state (Wolf: "the dot is enough"), so no
+     * state word; a red "!" stays only on a PM's or the Deacon's row while blocked work is folded
+     * under it ({@code bubbled}), where no dot shows it.
+     */
+    static String rowMark(boolean bubbled) {
+        return bubbled ? "!" : "";
+    }
+
+    /**
+     * What TalkBack says for a rail row. A row description overrides its children, so the state
+     * the dot shows is said here in words, with {@code sub} (the row's second line, "" none).
+     */
+    static String rowDescription(String title, CharSequence sub, String status, boolean bubbled, boolean folds) {
+        return "Focus pane " + title + (sub.length() == 0 ? "" : ", " + sub)
+                + ", " + stateWords(status, "question".equals(status) ? "question" : "")
+                + (bubbled ? ", something under it needs you" : "")
+                + (folds ? ", long press for more" : "");
+    }
 }
