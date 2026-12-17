@@ -13,7 +13,9 @@ Commands below run from the repository root unless they say otherwise.
 | VM runtime tests | `vm-tests/` | The real APK on an emulator: the activity starts, JNI loads, frames paint, keys arrive | [`vm-tests/README.md`](vm-tests/README.md); needs a disposable emulator |
 | On a phone | by hand | Fonts, touch, the keyboard, folding | Device notes in [`TITAN-2-ELITE.md`](TITAN-2-ELITE.md) and the release notes |
 
-`just phone-test` runs the first two. CI runs all but the last on every change to the app.
+`just phone-test` runs the first two. CI runs the first three on every pull request and only
+compiles the VM runtime tests (`:app:compileVmTests`); running them on an emulator is a
+separate, manual step.
 
 Most new tests belong in the first layer. Logic that only an emulator can check (Android's
 view and event dispatch, clipboard flags) belongs in `vm-tests/`.
@@ -60,12 +62,17 @@ app/src/test/java/dev/herdr/android/
   *.java        classes not yet sorted, owned by open work on the panels and the bar
 ```
 
-Pick the folder of the feature the class serves. A file's package line is
-`package dev.herdr.android;` whatever its folder. In `testing/`, helpers that know nothing of
-the app (`FakeClock`, `FakeScheduler`, `InMemoryPrefs`, `Goldens`, `SourceText`) are public
-classes in their own package, `dev.herdr.android.testing`; the builders of app types
-(`Machines`, `Targets`, `Messages`) stay in `dev.herdr.android` because those types are
-package-private.
+Pick the folder of the feature the class serves. The folder does not set the package: a test
+takes the package of the production class it tests, so it can reach package-private members.
+Most app classes are in `dev.herdr.android`, so most tests say `package dev.herdr.android;`
+whatever their folder. Classes in a subpackage keep theirs: the tests of
+`dev.herdr.android.dictation` are in `dictation/` with that package, beside tests of
+`dev.herdr.android` classes in the same folder. Follow the package of the files next to yours.
+
+In `testing/`, helpers that know nothing of the app (`FakeClock`, `FakeScheduler`,
+`InMemoryPrefs`, `Goldens`, `SourceText`) are public classes in their own package,
+`dev.herdr.android.testing`; the builders of app types (`Machines`, `Targets`, `Messages`)
+stay in `dev.herdr.android` because those types are package-private.
 
 ## Shared support
 
@@ -112,6 +119,10 @@ Dictation has its own rig in `dictation/`: `Rig`, `FakeRecognizer`, `FakeServer`
 - No `Round`, `Fix` or `Regression` in names, and no prefixes naming who asked. The
   behaviour is the name.
 
+These rules apply to every new class and method. Some older names in files that other open
+work owns (at the folder root, and `composer/NativeInputTest`) still carry request or round
+prefixes; rename them when that work lands, not in passing.
+
 ## Adding a test
 
 1. Find the class that makes the decision. If the decision is inside an activity or a view,
@@ -137,8 +148,10 @@ Older tests read the app's `.java` source and check that some text is there. The
 spelling of code, not what it does. No new ones: write a behaviour test (above) instead.
 
 The ones left are listed in [`docs/source-pins.md`](docs/source-pins.md) by theme, with the
-behaviour test that should replace each. Each reads source through `testing/SourceText` and
-carries a comment pointing to its entry, so `grep -rn 'SourceText\.' app/src/test` finds them.
+behaviour test that should replace each. The migrated ones read source through
+`testing/SourceText` and carry a comment pointing to their entry, so
+`grep -rn 'SourceText\.' app/src/test` finds them. Pins in files that other open work owns
+still use `TerminalSource` or their own readers; the ledger's last section lists those files.
 Remove a pin together with its ledger entry once its replacement lands.
 
 Rules that hold for every line of the app, such as the minimum API level or "no toasts", are

@@ -654,7 +654,7 @@ public final class FleetTreeTest {
         assertFalse(FleetTree.foldedByDefault(FleetTree.Fold.GROUP));
     }
 
-    @Test public void wolfsOrderPlacesTheGroupsTheirPmsAndTheReposPmsByBirthOtherwise() throws Exception {
+    @Test public void aSavedOrderPlacesTheGroupsTheirPmsAndTheReposPmsByBirthOtherwise() throws Exception {
         FleetTree.Member factory = label(m("t2", "f", "factory", 1, 0, "/c/f", "idle"), "pm", "factory");
         FleetTree.Member aswap = label(m("t6", "a", "aswap", 2, 0, "/c/a", "idle"), "pm", "aswap");
         FleetTree.Member newpm = label(m("t5", "n", "newpm", 3, 0, "/c/n", "idle"), "pm", "newpm");
