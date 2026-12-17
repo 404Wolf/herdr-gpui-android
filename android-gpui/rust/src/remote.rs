@@ -432,6 +432,8 @@ pub(crate) struct Heard {
     /// The newest probe whose round trip completed: asked before the refresh
     /// began, so its answer crossed the link after the phone asked.
     probe_answered: AtomicU64,
+    /// A terminal polled this session as the one it shows (an adopted one, not a candidate).
+    shown: AtomicBool,
 }
 impl Default for Heard {
     fn default() -> Self {
@@ -442,6 +444,7 @@ impl Default for Heard {
             busy: AtomicBool::new(false),
             probe_asked: AtomicU64::new(0),
             probe_answered: AtomicU64::new(0),
+            shown: AtomicBool::new(false),
         }
     }
 }
@@ -473,6 +476,15 @@ impl Heard {
     /// The round trip begun for `probe` completed.
     pub(crate) fn probe_answered(&self, probe: u64) {
         self.probe_answered.fetch_max(probe, Ordering::Relaxed);
+    }
+    /// A terminal shows this session (it polled it as its own).
+    #[cfg(any(test, feature = "android-ui"))]
+    pub(crate) fn show(&self) {
+        self.shown.store(true, Ordering::Relaxed);
+    }
+    /// Whether a terminal ever showed this session.
+    pub(crate) fn shown(&self) -> bool {
+        self.shown.load(Ordering::Relaxed)
     }
     /// The newest probe answered, 0 for none.
     pub(crate) fn proved(&self) -> u64 {
@@ -768,8 +780,12 @@ pub fn close(id: u64) {
     };
     owner.cancel.cancel();
     // The phone keeps this terminal's last frame on screen while it reconnects
-    // (Mailbox::hold): keep its grid too, so the conversation still scrolls.
+    // (Mailbox::hold): keep its grid too, so the conversation still scrolls. A
+    // reconnect candidate never shown keeps nothing: its grid was never on screen.
     let mut state = lock(&owner.state);
+    if !owner.heard.shown() {
+        return;
+    }
     if let Some(terminal) = state.terminal.take() {
         let pane = state.view["pane_id"].as_str().unwrap_or("").to_owned();
         // This grid is newer than any copy of the same pane kept on a switch.
@@ -1022,6 +1038,7 @@ pub fn poll_terminal(
         return Err(Error::StaleTarget);
     }
     let owner = session(id)?;
+    owner.heard.show();
     let state = lock(&owner.state);
     {
         let mut mailbox = model::mailbox();
