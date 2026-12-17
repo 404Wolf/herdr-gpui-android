@@ -1071,15 +1071,19 @@ final class WorkPanel {
         return s;
     }
 
+    private final MdText.Taps linkTaps = new MdText.Taps() {
+        @Override public void bead(String id) { openBead(id); }
+
+        @Override public void file(String hostId, String path) { host.openFile(hostId, path); }
+
+        @Override public void web(String url) { host.openLink(url); }
+    };
+
     private ClickableSpan link(MdText.Style st, String source) {
         return new ClickableSpan() {
             @Override public void onClick(View widget) {
-                switch (st.kind) {
-                    case BEAD: openBead(st.value); break;
-                    // The doc's (or bead's) own machine, as it was asked for, never the one on screen now.
-                    case LOCAL: host.openFile(source, st.value); break;
-                    default: host.openLink(st.value); break;
-                }
+                // The doc's (or bead's) own machine, as it was asked for, never the one on screen now.
+                MdText.tap(st, source, linkTaps);
             }
 
             @Override public void updateDrawState(TextPaint paint) {

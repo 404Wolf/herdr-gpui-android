@@ -45,6 +45,7 @@ A pin is retired in one of three ways:
 | `HostSamplingTest.aHiddenMachinesChangeNeverRebuildsTheRail`, the poll part | (a) `HostSampling.Reply` reads a mirror's poll (unchanged, closed, empty, a new list with its revision) and says whether it rebuilds the rail; `HostSampling.nextPoll` times the next read. `sampleHost` switches on the reply. Tested in `HostSamplingTest`. |
 | `RailArrivalTest.cachedRowsNeverForceTheirIdOnASwitch`, the decision | (a) `RailArrival.Waiting` takes a rail tap (a live row switches with its id; a cached one switches without it and waits) and hands the waiting tap back once, to its own machine's first list. Tested in `RailArrivalTest`. |
 | `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) `FileRead.through` makes every `file.read` (the terminal's, the prefetch's, another machine's) and turns a session's failure into a reply by kind. `FileReadTest` throws a closed, a busy and a plain failure through it. |
+| `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom`, the dispatch | (a) `MdText.tap` sends a tapped link to Tasks (a bead), to the file on the machine the text came from (a path), or to the browser. `MdTextTest` taps each kind. |
 | `HeldScrollEntryTest` (5), which compiled the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler and loaded them by reflection; and `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame`, which pinned that `requestScroll` branches on nothing before `HeldScroll` | (a) `HeldScroll.entry` reads the pane on screen through `HeldScroll.Screen` and routes each signed step; `requestScroll` is `return HeldScroll.entry(scrollScreen, lines);` and the activity's `Screen` is one plain read or call per method. `HeldScrollEntryTest` (8) runs drags and flings through `entry` for every pane state, a pane that changes mid-fling, and a step nothing takes. Turning its doubt and step into `false, -lines` fails all 8. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
@@ -70,7 +71,7 @@ there is an emulator test that CI runs.
 | `FilePagerDismissTest.itMovesVerticallyAndTheCoversPanelComesBackAsItWas`: the page's vertical slide, and the cover's panel stepping aside for a file | Wiring, needs a device test: view animation and panel visibility. |
 | `FolderListingTest.systemBackStepsOutOfAFoldersEntryFirst`: Back and the edge's Back ask the file page before leaving | (a) with the rest of the terminal's Back order, when it becomes one decision. |
 | `BeadsLinkTest.theRailShowsNoBeads` | Wiring, needs a device test, or (b) if it should hold for the whole app. |
-| `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom` | (a) The link tap (bead, file on the text's own machine, web) as a pure dispatch on `MdText`. |
+| `MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`: the panel renders with the text's machine and taps through `MdText.tap`. Wiring, needs a device test | What is left after the tap's dispatch moved to `MdText`. |
 | `TasksLookTest` (4) | Wiring, needs a device test, apart from the skeleton's read order, which can move to `BeadsModel`. |
 
 ### elicitation
@@ -134,4 +135,4 @@ entry above as their theme is worked on.
 - Free to migrate: `ActionBarTest`, `ControlLineTest`, `CoverPageTest`, `EdgeStripTest`,
   `HiddenPanelTest`, `PaletteRolesTest`, `PanelClearanceTest`, `PanelModelTest`,
   `RailClicksTest`, `RailDragTest`, `RailPanelTest`, `ScreenLayoutTest`, `WorkPanelLayoutTest`,
-  `docs/MdTextTest`, `docs/TasksLookTest`, `terminal/PinchFloorTest`.
+  `docs/TasksLookTest`, `terminal/PinchFloorTest`.

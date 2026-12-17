@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -55,13 +56,43 @@ public final class MdTextTest {
         assertTrue(styled(MdText.of("[/etc/hosts](https://example.com/h)", null), MdText.Style.Kind.LOCAL).isEmpty());
     }
 
-    @Test public void thePanelOpensAFileOnTheMachineItsTextCameFrom() throws java.io.IOException {
-        String panel = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/WorkPanel.java")), java.nio.charset.StandardCharsets.UTF_8);
-        assertTrue(panel.contains("void openFile(String hostId, String path);"));
+    @Test public void aTappedPathOpensOnTheMachineTheTextCameFrom() {
+        MdText md = MdText.of("See [plan](/w/PLAN.md) and [site](https://example.com).", null);
+        List<String> went = new ArrayList<>();
+        MdText.Taps taps = new MdText.Taps() {
+            @Override public void bead(String id) { went.add("bead " + id); }
+
+            @Override public void file(String hostId, String path) { went.add("file " + hostId + " " + path); }
+
+            @Override public void web(String url) { went.add("web " + url); }
+        };
+        for (MdText.Style st : md.styles) {
+            if (st.kind == MdText.Style.Kind.LOCAL || st.kind == MdText.Style.Kind.LINK) MdText.tap(st, "laptop", taps);
+        }
+        assertEquals(List.of("file laptop /w/PLAN.md", "web https://example.com"), went);
+    }
+
+    @Test public void aTappedBeadOpensInTasks() {
+        MdText md = MdText.of("Blocked on factory-setup.21.", "factory-setup.21"::equals);
+        List<String> went = new ArrayList<>();
+        for (MdText.Style st : md.styles) {
+            if (st.kind != MdText.Style.Kind.BEAD) continue;
+            MdText.tap(st, "laptop", new MdText.Taps() {
+                @Override public void bead(String id) { went.add(id); }
+
+                @Override public void file(String hostId, String path) { throw new AssertionError(path); }
+
+                @Override public void web(String url) { throw new AssertionError(url); }
+            });
+        }
+        assertEquals(List.of("factory-setup.21"), went);
+    }
+
+    // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
+    @Test public void thePanelsLinksCarryTheMachineTheTextCameFrom() {
+        String panel = SourceText.of("WorkPanel");
         assertTrue(panel.contains("view.setText(spans(md, hostId), TextView.BufferType.SPANNABLE);"));
-        assertTrue(panel.contains("case LOCAL: host.openFile(source, st.value); break;"));
-        assertFalse(panel.contains("openPath("));
+        assertTrue(panel.contains("MdText.tap(st, source, linkTaps);"));
     }
 
     @Test public void codeFencesSketchesAndTablesAreVerbatimMonospace() {
