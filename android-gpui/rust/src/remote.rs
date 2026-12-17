@@ -468,14 +468,19 @@ impl InputGate {
 }
 
 /// The last time bytes arrived, lock-free: the socket loop marks it on every
-/// read (and as a large request's write drains), and the phone's poll asks how
-/// long the link has been quiet. A session on screen pings its core every
+/// read, and the phone's poll asks how long the link has been quiet: listening
+/// and hearing nothing, so time the session spent writing (when it cannot
+/// read) is left out (`deaf`). A session on screen pings its core every
 /// second on a lane of its own, answered beside any slow call, so a silence of
 /// two seconds means the path is dead (a subway tunnel), which TCP alone would
 /// report only after many seconds.
 pub(crate) struct Heard {
     born: Instant,
     at_ms: AtomicU64,
+    /// Milliseconds spent in finished writes since the last read.
+    deaf_ms: AtomicU64,
+    /// When the write in progress began, plus one; 0 when none is.
+    deaf_since: AtomicU64,
     /// Bytes of pane output received so far (every pane this session showed):
     /// the phone checkpoints the pane on screen only while this moves.
     output: AtomicU64,
@@ -493,6 +498,8 @@ impl Default for Heard {
         Self {
             born: Instant::now(),
             at_ms: AtomicU64::new(0),
+            deaf_ms: AtomicU64::new(0),
+            deaf_since: AtomicU64::new(0),
             output: AtomicU64::new(0),
             probe_asked: AtomicU64::new(0),
             probe_answered: AtomicU64::new(0),
@@ -535,14 +542,48 @@ impl Heard {
     pub(crate) fn output(&self) -> u64 {
         self.output.load(Ordering::Relaxed)
     }
-    pub(crate) fn mark(&self) {
-        let now = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.at_ms.store(now, Ordering::Relaxed);
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
-    /// Milliseconds since the last byte (or since the session began).
+    /// Bytes were read. Only the session thread reads and writes.
+    ///
+    /// Each update is ordered so that a poll reading it halfway sees the link
+    /// quieter than it is, never louder: a racing poll must not call a link
+    /// silent that was not.
+    pub(crate) fn mark(&self) {
+        self.at_ms.store(self.now_ms(), Ordering::Relaxed);
+        self.deaf_ms.store(0, Ordering::Release);
+    }
+    /// The session is writing until the guard drops: it cannot read meanwhile.
+    pub(crate) fn deaf(&self) -> Deaf<'_> {
+        self.deaf_since.store(self.now_ms() + 1, Ordering::Relaxed);
+        Deaf(self)
+    }
+    /// Milliseconds since the last byte (or since the session began), less
+    /// the time spent writing since.
     pub(crate) fn quiet_ms(&self) -> u64 {
-        let now = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now = self.now_ms();
+        let writing = match self.deaf_since.load(Ordering::Acquire) {
+            0 => 0,
+            since => now.saturating_sub(since - 1),
+        };
+        let deaf = self.deaf_ms.load(Ordering::Acquire);
         now.saturating_sub(self.at_ms.load(Ordering::Relaxed))
+            .saturating_sub(deaf)
+            .saturating_sub(writing)
+    }
+}
+/// A write in progress (`Heard::deaf`); its time is added to the deaf time when it drops.
+pub(crate) struct Deaf<'a>(&'a Heard);
+impl Drop for Deaf<'_> {
+    fn drop(&mut self) {
+        let heard = self.0;
+        // Counted, then no longer in progress (see `Heard::mark`).
+        let since = heard.deaf_since.load(Ordering::Relaxed);
+        if since > 0 {
+            heard.deaf_ms.fetch_add(heard.now_ms().saturating_sub(since - 1), Ordering::Relaxed);
+        }
+        heard.deaf_since.store(0, Ordering::Release);
     }
 }
 pub(crate) enum Operation {

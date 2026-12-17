@@ -57,44 +57,82 @@ fn write_frame(socket: &mut impl Write, channel: u32, kind: u8, bytes: &[u8]) ->
     if bytes.len() > MAX_FRAME {
         return Err(Error::Capacity);
     }
-    write_moving(socket, &frame_header(channel, kind, bytes.len()))?;
-    write_moving(socket, bytes)?;
+    socket.write_all(&frame_header(channel, kind, bytes.len()))?;
+    socket.write_all(bytes)?;
     Ok(())
 }
-/// Writes all of `bytes` in pieces of at most [`WRITE_PIECE`], failing with
-/// `TimedOut` once one piece stays blocked to the socket's write timeout
-/// ([`WRITE_DEADLINE`]) with part of it left: the kernel returns what it took
-/// before giving up, and waiting again on a path that took nothing for that
-/// long would only double the deadline. A path too slow to take one piece in
-/// that time counts as dead (the transport's own timeout, R2, is finer).
-fn write_moving(socket: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let piece = &rest[..rest.len().min(WRITE_PIECE)];
-        let started = Instant::now();
-        match socket.write(piece) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) if n < piece.len() && started.elapsed() >= WRITE_DEADLINE => {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            Ok(n) => rest = &rest[n..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
+/// The session's end of its socket to the core.
+///
+/// Silence is judged on reads alone (`Heard`): bytes a local buffer took are
+/// never proof that the core is alive. While a frame is being written,
+/// though, the session cannot read, and no ping can go inside the frame, so
+/// its silence is no verdict then: the time spent in writes does not count
+/// as quiet (`Heard::deaf`). A write is judged on its own progress instead:
+/// one that takes no byte for [`WRITE_STALL`] fails with `TimedOut`, and
+/// each byte taken restarts that wait (taking bytes only suspends the
+/// verdict, it proves nothing). The socket's own write timeout is a short
+/// [`WRITE_SLICE`], so a stall is seen within a slice of its true length.
+///
+/// A failed write may have left part of a frame on the stream: the link is
+/// then torn, refuses every later write, and the session ends without its
+/// framed goodbye (`Connection::release`).
+struct Link<'a, S> {
+    stream: S,
+    heard: &'a crate::remote::Heard,
+    torn: bool,
+}
+impl<'a, S> Link<'a, S> {
+    fn new(stream: S, heard: &'a crate::remote::Heard) -> Self {
+        Self { stream, heard, torn: false }
     }
-    Ok(())
 }
-/// The most one write call is given: a piece the path takes within [`WRITE_DEADLINE`]
-/// unless it is all but dead.
-const WRITE_PIECE: usize = 16 * 1024;
-/// How long one write may wait for the path to take any byte before the
-/// link counts as dead: a silent link is in doubt after 2 s and dropped 2 s
-/// later (LinkMachine), and a write stuck that long is the same dead path.
-/// Bytes taken are never proof of life (local buffers take them on a dead
-/// path too): only bytes read are (`Heard`).
-pub(crate) const WRITE_DEADLINE: Duration = Duration::from_secs(4);
+impl<S: Read> Read for Link<'_, S> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(bytes)
+    }
+}
+impl<S: Write> Write for Link<'_, S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.torn {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let _deaf = self.heard.deaf();
+        let waiting = Instant::now();
+        let written = loop {
+            match self.stream.write(bytes) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    if waiting.elapsed() >= WRITE_STALL {
+                        break Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
+                done => break done,
+            }
+        };
+        self.torn = written.is_err();
+        written
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+/// How long a write may take no byte before the path counts as dead: a
+/// silent link is in doubt after 2 s and dropped 2 s later (LinkMachine), and
+/// a write stuck that long is the same dead path. A write that keeps moving,
+/// however slowly, is never cut by it.
+const WRITE_STALL: Duration = Duration::from_secs(4);
+/// The socket's write timeout: how often a blocked write looks at the clock.
+const WRITE_SLICE: Duration = Duration::from_millis(250);
 /// Answers an action or a file put. A transport failure during it (a write
-/// past [`WRITE_DEADLINE`], a read error) ends the session as well: a frame
+/// stalled past [`WRITE_STALL`], a read error) ends the session as well: a frame
 /// may be half written, so nothing more can go on this stream. Its caller is
 /// told the session closed.
 fn answer(reply: &mpsc::SyncSender<Result<String>>, done: Result<String>) -> Result<()> {
@@ -188,7 +226,7 @@ fn reply_order(reply: &Value, awaited: u64) -> ReplyOrder {
 }
 
 struct Connection<'a> {
-    socket: UnixStream,
+    socket: Link<'a, UnixStream>,
     /// Replies to calls this session had given up on, dropped (see `reply_order`).
     late_replies: u64,
     /// The session's queue, for slow RPCs to keep pumping what Wolf types (`call_slow`).
@@ -268,9 +306,9 @@ struct Connection<'a> {
 /// ping is read-only (`server.status`), answered beside a call, correlated by
 /// its own id range, and bounded (a heartbeat a second, a probe per ask, a
 /// receipt per held message, each given up after [`PING_LOST`]). It cannot
-/// interleave with a frame being written: while one large request is
-/// blocked in its write, the link's silence is judged on reads alone, and
-/// [`WRITE_DEADLINE`] bounds the write.
+/// interleave with a frame being written: while one large request is in its
+/// write, the link's silence is no verdict, and the write is judged on its
+/// own progress ([`Link`]).
 struct Ping {
     /// Pings in flight, oldest first: id, what its reply settles, when it went.
     out: VecDeque<(u64, Awaits, Instant)>,
@@ -2529,14 +2567,15 @@ fn display() -> Value {
 
 pub(crate) fn run(
     owner: &Arc<Session>,
-    mut socket: UnixStream,
+    socket: UnixStream,
     cols: u16,
     rows: u16,
     active: bool,
     commands: mpsc::Receiver<Operation>,
 ) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(50)))?;
-    socket.set_write_timeout(Some(WRITE_DEADLINE))?;
+    socket.set_write_timeout(Some(WRITE_SLICE))?;
+    let mut socket = Link::new(socket, &owner.heard);
     socket.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"generation\":1,\"framed\":true}}\n")?;
     // Preserve bytes read past the plain-mode newline in the framed decoder.
     let mut hello = Vec::new();
@@ -2615,7 +2654,12 @@ pub(crate) fn run(
         admitting: None,
     };
     let result = serve(&mut connection, cols, rows, active, &commands);
-    connection.release();
+    // A torn link may have half a frame on it: anything more would be read as
+    // that frame's rest, so the session ends without its framed goodbye, and
+    // dropping the socket aborts the transport.
+    if !connection.socket.torn {
+        connection.release();
+    }
     match result {
         // Cancelled while waiting on the socket: the phone closed the session,
         // which is how it ends normally, not a failure.
@@ -4812,13 +4856,13 @@ mod connection_tests {
         stop();
     }
 
-    /// Review of PR #135: liveness is bytes read, never bytes taken. A large
-    /// put into a path that takes nothing more (the core reads nothing)
-    /// blocks inside one frame, where no ping can go; the link stays silent
-    /// on reads, and the write gives up at [`WRITE_DEADLINE`], ending the
-    /// session, so the phone drops it on time.
+    /// Liveness is bytes read, never bytes taken, and a write is judged on
+    /// its own progress. A large put into a path that takes nothing more (the
+    /// core reads nothing) blocks inside one frame, where no ping can go: the
+    /// phone's poll never calls that silent, and the write gives up once it
+    /// has taken nothing for [`WRITE_STALL`], ending the session on time.
     #[test]
-    fn a_write_the_path_never_takes_ends_the_session_at_the_write_deadline() {
+    fn a_write_the_path_stops_taking_ends_the_session_at_the_stall() {
         let stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (owner, log, stop) = pinging_session_with(true, |_| Duration::ZERO, stall.clone());
         assert!(within(Duration::from_secs(5), || lock(&log).iter().any(|(m, _, done)| m == "doc.get" && done.is_some())));
@@ -4826,16 +4870,131 @@ mod connection_tests {
         let (tx, rx) = mpsc::sync_channel(1);
         let asked = Instant::now();
         owner.commands.try_send(Operation::Put(file, tx, owner.input.ticket().unwrap())).unwrap();
-        let put = rx.recv_timeout(WRITE_DEADLINE + Duration::from_secs(3)).expect("the put never ended");
+        let mut loudest = 0;
+        let put = loop {
+            loudest = loudest.max(owner.heard.quiet_ms());
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() < WRITE_STALL * 3 => {}
+                done => break done.expect("the put never ended"),
+            }
+        };
         let took = asked.elapsed();
         assert!(matches!(put, Err(Error::Closed)), "{put:?}");
-        assert!(took >= WRITE_DEADLINE - Duration::from_millis(300), "gave up early: {took:?}");
-        assert!(took < WRITE_DEADLINE + Duration::from_secs(2), "gave up late: {took:?}");
-        let quiet = Duration::from_millis(owner.heard.quiet_ms());
-        assert!(quiet >= WRITE_DEADLINE - Duration::from_millis(500), "bytes taken counted as heard: {quiet:?}");
+        assert!(took >= WRITE_STALL - Duration::from_millis(300), "gave up early: {took:?}");
+        assert!(took < WRITE_STALL + Duration::from_secs(2), "gave up late: {took:?}");
+        assert!(loudest < 2_000, "the poll saw a write in progress as silence: {loudest} ms");
         // The core reads again, to the phone's closed end.
         stall.store(false, Ordering::SeqCst);
         stop();
+    }
+
+    /// A path taking bytes at the pace `take` gives for the time since it
+    /// began (0: none now), looking at the clock every `slice`, as a socket
+    /// with that write timeout would.
+    struct Paced<F> {
+        began: Instant,
+        slice: Duration,
+        take: F,
+        taken: usize,
+        calls: usize,
+    }
+    impl<F: FnMut(Duration) -> usize> Write for Paced<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            std::thread::sleep(self.slice);
+            match (self.take)(self.began.elapsed()).min(bytes.len()) {
+                0 => Err(io::ErrorKind::WouldBlock.into()),
+                n => {
+                    self.taken += n;
+                    Ok(n)
+                }
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    fn paced<F: FnMut(Duration) -> usize>(take: F) -> Paced<F> {
+        Paced { began: Instant::now(), slice: Duration::from_millis(50), take, taken: 0, calls: 0 }
+    }
+    /// Writes a frame of `len` bytes through a link on `path`; the loudest
+    /// silence a poll saw meanwhile, and the result.
+    fn write_watched<F: FnMut(Duration) -> usize>(
+        path: Paced<F>,
+        len: usize,
+    ) -> (Link<'static, Paced<F>>, u64, Result<()>) {
+        let heard: &'static crate::remote::Heard = Box::leak(Box::default());
+        heard.mark();
+        let mut link = Link::new(path, heard);
+        let writing = std::sync::atomic::AtomicBool::new(true);
+        let (loudest, written) = std::thread::scope(|scope| {
+            let poll = scope.spawn(|| {
+                let mut loudest = 0;
+                while writing.load(Ordering::SeqCst) {
+                    loudest = loudest.max(heard.quiet_ms());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                loudest
+            });
+            let written = write_frame(&mut link, 2, DATA, &vec![1; len]);
+            writing.store(false, Ordering::SeqCst);
+            (poll.join().unwrap_or(u64::MAX), written)
+        });
+        (link, loudest, written)
+    }
+
+    /// The reviewer's case: a path that takes one byte just before the stall
+    /// and then nothing for nearly as long again, then drains. Each byte taken
+    /// restarts the wait, so the frame goes, though it took longer than
+    /// [`WRITE_STALL`]; meanwhile the poll never saw the link silent.
+    #[test]
+    fn a_write_that_takes_a_byte_just_before_the_stall_goes_on() {
+        let nearly = WRITE_STALL - Duration::from_millis(400);
+        let mut first = None;
+        let path = paced(move |at: Duration| {
+            if at < nearly {
+                return 0;
+            }
+            let first = *first.get_or_insert(at);
+            if at == first { 1 } else if at < first + nearly { 0 } else { usize::MAX }
+        });
+        let began = Instant::now();
+        let (link, loudest, written) = write_watched(path, 64 * 1024);
+        assert!(written.is_ok(), "{written:?}");
+        assert!(began.elapsed() > WRITE_STALL, "the wait never restarted at the byte");
+        assert_eq!(link.stream.taken, 9 + 64 * 1024);
+        assert!(!link.torn);
+        assert!(loudest < 2_000, "a write in progress counted as silence: {loudest} ms");
+    }
+
+    /// A slow but steady upload (2 KB/s, well below one stall's worth of
+    /// any buffer) stays live for longer than [`WRITE_STALL`].
+    #[test]
+    fn a_slow_but_steady_write_is_never_cut() {
+        let path = paced(|_| 100);
+        let began = Instant::now();
+        let (link, loudest, written) = write_watched(path, 10 * 1024);
+        assert!(written.is_ok(), "{written:?}");
+        assert!(began.elapsed() > WRITE_STALL + Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(!link.torn);
+        assert!(loudest < 2_000, "a moving write counted as silence: {loudest} ms");
+    }
+
+    /// A path that takes nothing fails the write at [`WRITE_STALL`] (not a
+    /// slice later than its true length), and the link is torn: nothing more
+    /// is written on it, not even the session's goodbye.
+    #[test]
+    fn a_write_that_takes_nothing_fails_at_the_stall_and_tears_the_link() {
+        let path = paced(|_| 0);
+        let began = Instant::now();
+        let (mut link, _, written) = write_watched(path, 1024);
+        let took = began.elapsed();
+        assert!(matches!(&written, Err(Error::Io(error)) if error.kind() == io::ErrorKind::TimedOut), "{written:?}");
+        assert!(took >= WRITE_STALL && took < WRITE_STALL + Duration::from_millis(400), "{took:?}");
+        assert!(link.torn);
+        let calls = link.stream.calls;
+        assert!(write_frame(&mut link, 2, DATA, b"more").is_err());
+        assert_eq!(link.stream.calls, calls, "a torn link wrote again");
     }
 
     /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).
@@ -7011,7 +7170,7 @@ mod focus_review_tests {
         let (socket, peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
         let connection = Connection {
-            socket,
+            socket: Link::new(socket, &owner.heard),
             late_replies: 0,
             commands: None,
             decoder: Decoder::default(),
@@ -7061,12 +7220,28 @@ mod focus_review_tests {
         assert_ne!(view["revision"], 3, "the view changed, so the phone reads it");
     }
 
+    /// A session whose link tore ends without its framed goodbye: focus,
+    /// visibility and detach frames would be read as the torn frame's rest.
+    #[test]
+    fn a_torn_link_says_no_goodbye() {
+        let owner = owner();
+        let (mut connection, mut peer) = awaiting_measurement(&owner);
+        connection.socket.torn = true;
+        connection.release();
+        let mut byte = [0];
+        assert!(matches!(peer.read(&mut byte), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+        // Untorn, the same release says goodbye.
+        connection.socket.torn = false;
+        connection.release();
+        assert!(!frames(&mut peer).is_empty());
+    }
+
     /// Audit A5: keys typed while a command runs on the machine go out before its reply.
     #[test]
     fn typing_flows_while_a_slow_call_waits() {
         let owner = owner();
         let (mut connection, mut peer) = awaiting_measurement(&owner);
-        connection.socket.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        connection.socket.stream.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
         let (tx, rx) = mpsc::sync_channel(8);
         connection.commands = Some(&rx);
         tx.send(Operation::Frame(2, 0, b"typed".to_vec())).unwrap();
@@ -7101,7 +7276,7 @@ mod focus_review_tests {
         assert_eq!(reply_order(&json!("4"), 4), ReplyOrder::Unknown);
         let owner = owner();
         let (mut connection, mut peer) = awaiting_measurement(&owner);
-        connection.socket.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        connection.socket.stream.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
         // The first call times out: a typed Timeout, never "uncorrelated" or Closed.
         let first = connection.call_within("machine.exec", json!({}), Duration::from_millis(60));
         assert!(matches!(&first, Err(Error::Timeout { method }) if method == "machine.exec"), "{first:?}");
