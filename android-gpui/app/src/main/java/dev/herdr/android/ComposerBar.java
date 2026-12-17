@@ -291,6 +291,8 @@ final class ComposerBar {
 
     /** The pane's program kind: "claude", "codex", another agent's, or "" for a shell. */
     private String kind = "";
+    /** Whose prompt the pane draws, from the native view (PaneProvider): "claude", "codex", "gemini" or "other". */
+    private String prompt = "other";
     private boolean agent;
     /** The keyboard was asked for: it types into {@link #field}. */
     private boolean typing;
@@ -719,9 +721,10 @@ final class ComposerBar {
 
     /**
      * The pane on screen changed, or what it runs did. {@code paneKind} is the
-     * program's kind ("claude", "codex", another agent's), or "" for a shell.
+     * program's kind ("claude", "codex", another agent's), or "" for a shell;
+     * {@code panePrompt} whose prompt it draws, for the ghost text (PaneProvider).
      */
-    void setPane(String hostId, String revision, String paneId, String paneKind) {
+    void setPane(String hostId, String revision, String paneId, String paneKind, String panePrompt) {
         String previous = drafts.pane();
         String previousOwner = drafts.owner();
         String onHost = hostId == null ? "" : hostId;
@@ -759,8 +762,10 @@ final class ComposerBar {
             showText(text);
         }
         String next = paneKind == null ? "" : paneKind;
-        if (next.equals(kind) && !switched) return;
+        String nextPrompt = panePrompt == null ? "other" : panePrompt;
+        if (next.equals(kind) && nextPrompt.equals(prompt) && !switched) return;
         kind = next;
+        prompt = nextPrompt;
         agent = isAgent(kind);
         if (!agent && typing) stopTyping();
         apply();
@@ -1565,7 +1570,7 @@ final class ComposerBar {
             // The controls are app buttons now (ActionBar, Wolf 11-22): the prompt keeps only the
             // draft and the queue's rows, never the old words.
             controls(loose);
-            json = GhostText.json(GhostText.kind(kind), draft, marks, drafts.cuts(), clipLengths, parkedIds(),
+            json = GhostText.json(prompt, draft, marks, drafts.cuts(), clipLengths, parkedIds(),
                     shownRows, queueOpen, selectedRow, cols, Collections.emptyList(), GhostText.Colors.of(chrome));
             QueueView.Row selected = queueOpen && selectedRow != null ? row(selectedRow) : null;
             // Its actions on the row itself: selecting one never changes the controls' line.

@@ -37,6 +37,7 @@ import android.widget.TextView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
+import dev.herdr.android.composer.PaneProvider;
 import dev.herdr.android.core.ClientException;
 import dev.herdr.android.core.CompanionClient;
 import dev.herdr.android.core.KeyChord;
@@ -3181,9 +3182,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         terminalTap.show(current == null ? "" : current.generation + ":" + current.paneId);
         if (composer != null) {
             String kind = current == null || shellMode() ? "" : agentKind(current);
+            PaneProvider provider = current == null || shellMode() ? PaneProvider.NONE
+                    : PaneProvider.of(current.panes, current.paneId);
             composer.setPane(current == null ? "" : current.hostId,
                     current == null ? null : current.connectionRevision,
-                    current == null ? "" : current.paneId, kind);
+                    current == null ? "" : current.paneId, kind, provider.prompt);
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -5008,10 +5011,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         Here here = here();
         Outbox.Message m = outbox == null ? null : outbox.outbox().offer(here.lane());
         if (m == null || sent >= HeldFlush.MAX || !here.mayType(tap, covered())) {
-            if (sent > 0 && HeldFlush.sendNowKey(paneKind(here))) {
-                // The pane is still the one tapped: Claude's own send-now for what it queued.
-                if (here.mayType(tap, covered())) queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}");
-            }
+            String sendNow = sent > 0 ? paneProvider(here).sendNowCommand() : null;
+            // The pane is still the one tapped: its agent's own send-now for what it queued.
+            if (sendNow != null && here.mayType(tap, covered())) queueComposerInput(sendNow);
             refreshOffer();
             return;
         }
@@ -5029,15 +5031,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }));
     }
 
-    /** The harness of the pane on screen ("claude", "codex", ...), "" when not an agent's. */
-    private String paneKind(Here here) {
+    /** The agent in the pane on screen, as the native view detects it. */
+    private PaneProvider paneProvider(Here here) {
         Connection c = here.connection;
-        JSONArray panes = c == null ? null : c.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject p = panes.optJSONObject(i);
-            if (p != null && here.pane.equals(p.optString("id"))) return p.optString("kind", "");
-        }
-        return "";
+        return PaneProvider.of(c == null ? null : c.panes, here.pane);
     }
 
     /** The one queue, every computer and pane. Main thread. */
@@ -5291,7 +5288,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         publishTranscriptProof(current, current.ready);
         boolean live = current.ready && pane.equals(current.paneId);
         String where = current.generation + "/" + pane + "/" + attach + "/" + live;
-        String status = live ? paneStatus(current) : null, kind = agentKind(current);
+        String status = live ? paneStatus(current) : null;
+        String kind = PaneProvider.of(current.panes, current.paneId).dialogKind();
         if (!(where + "/" + status + "/" + kind).equals(elicitationSignature)) {
             elicitationSignature = where + "/" + status + "/" + kind;
             main.post(() -> offerElicitation(current, where, pane, attach, status, kind));
@@ -6628,10 +6626,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /**
      * Enter twice in quick succession, with nothing typed between, sends a
-     * message Claude Code has queued while it works right away: its Ctrl+Enter
-     * ("ctrl+enter to send now", checked on Claude Code 2.1.319). Codex needs
-     * nothing: its Enter already sends while it works. Shells are untouched.
-     * The window is the "double_enter_ms" display preference (0 turns it off).
+     * message the agent queued while it works right away: its send-now key from
+     * the view (Claude Code's Ctrl+Enter, Antigravity's Alt+M; see
+     * {@link PaneProvider#sendNowWhile}). Codex needs nothing: its Enter already
+     * sends while it works. Shells are untouched. The window is the
+     * "double_enter_ms" display preference (0 turns it off).
      */
     private String doubleEnter(Connection current, GpuiTerminalProtocol.Command command, String raw) {
         boolean enter = "keys".equals(command.type) && command.keys.size() == 1
@@ -6643,15 +6642,15 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
         long window = getSharedPreferences("terminal-display", MODE_PRIVATE).getInt("double_enter_ms", 700);
         boolean second = window > 0 && lastEnterAt > 0 && now - lastEnterAt <= window
-                && current.paneId.equals(lastEnterPane) && "claude".equals(agentKind(current))
-                && "working".equals(paneStatus(current));
+                && current.paneId.equals(lastEnterPane);
+        String sendNow = second ? PaneProvider.of(current.panes, current.paneId).sendNowWhile(paneStatus(current)) : null;
         lastEnterPane = current.paneId;
-        if (!second) {
+        if (sendNow == null) {
             lastEnterAt = now;
             return raw;
         }
         lastEnterAt = 0;
-        return "{\"type\":\"keys\",\"keys\":[\"ctrl+enter\"]}";
+        return sendNow;
     }
 
     private static String paneStatus(Connection current) {

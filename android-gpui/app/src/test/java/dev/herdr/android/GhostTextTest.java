@@ -122,16 +122,6 @@ public final class GhostTextTest {
         assertEquals(2, controls.getJSONObject(1).getJSONArray("spans").length());
     }
 
-    @Test public void kindsTheRendererDoesNotKnowAreOther() {
-        assertEquals("claude", GhostText.kind("claude"));
-        assertEquals("codex", GhostText.kind("codex"));
-        assertEquals("gemini", GhostText.kind("gemini"));
-        assertEquals("Antigravity's prompt box is Claude's shape", "claude", GhostText.kind("agy"));
-        assertEquals("claude", GhostText.kind("antigravity"));
-        assertEquals("other", GhostText.kind("aider"));
-        assertEquals("other", GhostText.kind(null));
-    }
-
     @Test public void aParkedRecordingsChipReadsNotTranscribedYet() throws Exception {
         String token = DictationToken.of("c-2");
         Map<String, Long> lengths = new HashMap<>();
