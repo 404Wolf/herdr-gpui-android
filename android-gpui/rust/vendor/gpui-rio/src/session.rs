@@ -624,10 +624,13 @@ fn escape_bytes(kitty: bool) -> Vec<u8> {
 }
 
 /// Alt and one ASCII letter or digit, no other modifier, while the program
-/// has the kitty keyboard protocol on: the key's code point (a letter's
+/// asked the kitty keyboard protocol to disambiguate escape codes or to
+/// report all keys as escape codes (the flags that replace ESC-prefixed
+/// Alt keys; the others only add fields): the key's code point (a letter's
 /// lowercase one, as the protocol reports keys).
 fn kitty_alt(key: &KeyPress, mode: Mode) -> Option<u32> {
-    if !key.alt || key.control || key.shift || !mode.intersects(Mode::KITTY_KEYBOARD_PROTOCOL) {
+    let escaped = Mode::DISAMBIGUATE_ESC_CODES | Mode::REPORT_ALL_KEYS_AS_ESC;
+    if !key.alt || key.control || key.shift || !mode.intersects(escaped) {
         return None;
     }
     let [byte] = key.key.as_bytes() else {

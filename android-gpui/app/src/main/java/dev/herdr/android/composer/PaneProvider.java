@@ -5,8 +5,9 @@ import org.json.JSONObject;
 
 /**
  * The coding agent in a pane, as the native session detects it and writes into each pane of its
- * view: {@code provider}, the key that {@code submit}s to it, its {@code send_now} key and its
- * {@code prompt} kind. When the daemon's {@code status.app}, the foreground process, the
+ * view: {@code provider}, its {@code send_now} key and its {@code prompt} kind. The key that
+ * submits to it is chosen natively where it is written (the composer's Enter button is the
+ * {@code "enter"} command). When the daemon's {@code status.app}, the foreground process, the
  * {@code agent.kind} label and the launch argv disagree, the native side decides, in that order
  * (rust/src/provider.rs, {@code Provider::detect}); the phone reads only these fields.
  */
@@ -33,19 +34,16 @@ public final class PaneProvider {
     }
 
     /** A pane the view does not list, or one with no agent. */
-    public static final PaneProvider NONE = new PaneProvider(Name.SHELL, "enter", "", "other");
+    public static final PaneProvider NONE = new PaneProvider(Name.SHELL, "", "other");
 
     public final Name name;
-    /** The key that submits what its prompt holds, whatever its mode: "enter", or Antigravity's "ctrl+enter". */
-    public final String submit;
     /** The key ({@code "ctrl+enter"}, {@code "alt+m"}) that sends a message queued while it works at once; "" for none. */
     public final String sendNow;
     /** Whose prompt the screen shows, for the composer's ghost text: "claude", "codex", "gemini" or "other". */
     public final String prompt;
 
-    private PaneProvider(Name name, String submit, String sendNow, String prompt) {
+    private PaneProvider(Name name, String sendNow, String prompt) {
         this.name = name;
-        this.submit = submit;
         this.sendNow = sendNow;
         this.prompt = prompt;
     }
@@ -62,20 +60,13 @@ public final class PaneProvider {
     /** One pane row of the view; {@link #NONE} for none. */
     public static PaneProvider of(JSONObject pane) {
         if (pane == null) return NONE;
-        Name name = Name.of(pane.optString("provider", ""));
-        String submit = pane.optString("submit", "");
-        return new PaneProvider(name, submit.isEmpty() ? "enter" : submit, pane.optString("send_now", ""),
+        return new PaneProvider(Name.of(pane.optString("provider", "")), pane.optString("send_now", ""),
                 pane.optString("prompt", "other"));
     }
 
     /** Whether an agent runs in it, as far as the native side detects one. */
     public boolean isAgent() {
         return name != Name.SHELL;
-    }
-
-    /** The input command that presses {@link #submit}: the composer's Enter button. */
-    public String submitCommand() {
-        return keys(submit);
     }
 
     /** The input command that presses {@link #sendNow}, or null when this agent has none. */

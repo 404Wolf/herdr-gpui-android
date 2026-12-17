@@ -492,10 +492,33 @@ impl ReadRequest {
         Ok(Self { terminal: terminal.into(), lines, max_bytes })
     }
 }
-/// A held message's bytes (the paste, then Enter), bound to one attach.
+/// A held message's bytes (the paste, then its submit key), or a send-now
+/// key, bound to one attach and, for a send-now key, to its intent.
 pub(crate) struct Compose {
     pub(crate) attach: u64,
     pub(crate) parts: Vec<Vec<u8>>,
+    pub(crate) only_if: Option<SendNow>,
+}
+/// Why a send-now key is pressed: `provider`'s turn was working when the
+/// phone decided, and the key means "take what I queued now" only while it
+/// still is. Checked by the session thread right before it writes, against
+/// the newest view it projected; the key is dropped once that no longer
+/// holds or `until` passed. Only the daemon could say whose queue it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SendNow {
+    pub(crate) provider: Provider,
+    pub(crate) until: Instant,
+}
+impl SendNow {
+    /// Whether `view`'s focused pane still runs this agent, working, at `now`.
+    pub(crate) fn holds(&self, view: &Value, now: Instant) -> bool {
+        let focused = &view["pane_id"];
+        let working = view["panes"]
+            .as_array()
+            .and_then(|panes| panes.iter().find(|pane| !focused.is_null() && pane["id"] == *focused))
+            .is_some_and(|pane| pane["status"] == "working");
+        now < self.until && working && Provider::for_view(view) == self.provider
+    }
 }
 /// How far a held message got. The phone never learns more: the bytes go
 /// to a local SSH bridge, and the core may drop a retired viewer's input.
@@ -1021,7 +1044,11 @@ fn focus_group(id: u64, field: &str, value: &str) -> Result<String> {
     focus(id, &target)
 }
 pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
-    let owner = session(id)?;
+    input_on(&*session(id)?, terminal, raw)
+}
+/// [`input`] on a session already found. The composer's message and its
+/// Enter button take the submit key of the agent the view shows there.
+pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
     let state = lock(&owner.state);
     if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
         return Err(Error::StaleTarget);
@@ -1033,6 +1060,7 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
             let submit = Provider::for_view(&state.view).input().submit;
             crate::shell::compose(terminal, &text, submit)
         }
+        model::Command::Enter {} => terminal.key(&Provider::for_view(&state.view).input().submit.press()),
         command => crate::shell::send(terminal, &command),
     };
     Ok(json!({"queued":sent}).to_string())
@@ -1083,16 +1111,20 @@ pub fn compose(id: u64, attach: u64, text: &str) -> Result<String> {
     };
     Ok(outcome(compose_on(&owner, attach, text, Duration::from_secs(15))))
 }
-/// Presses `key` (one of `provider::Key`'s names) on the attach `attach`
-/// only, as [`compose`] types: the send-now key after a flush of held
-/// messages, refused when another pane, or another attach of it, is on
-/// screen by then. Answers as `compose` does.
-pub fn press(id: u64, attach: u64, key: &str) -> Result<String> {
-    let key = Key::parse(key).ok_or(Error::Input(crate::Error::InvalidKeys))?;
+/// Presses the send-now key of `provider` (its view name) on the attach
+/// `attach` only, as [`compose`] types: after a flush of held messages into
+/// a working agent. Written only while that attach is on screen and its
+/// pane still runs `provider`, working, and within `within` of now (see
+/// [`SendNow`]); else nothing is written (`unwritten`). Answers as
+/// `compose` does.
+pub fn press(id: u64, attach: u64, provider: &str, within: Duration) -> Result<String> {
+    let provider = Provider::parse(provider).ok_or(Error::Input(crate::Error::InvalidKeys))?;
+    let key = provider.input().send_now.ok_or(Error::Input(crate::Error::InvalidKeys))?;
     let Ok(owner) = session(id) else {
         return Ok(outcome(Typed::Unwritten));
     };
-    Ok(outcome(press_on(&owner, attach, key, Duration::from_secs(15))))
+    let intent = SendNow { provider, until: Instant::now() + within };
+    Ok(outcome(press_on(&owner, attach, key, intent, Duration::from_secs(15))))
 }
 fn outcome(typed: Typed) -> String {
     json!({"outcome": typed.word()}).to_string()
@@ -1111,13 +1143,16 @@ pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duratio
     }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, attach, parts, wait)
+    write_compose(owner, Compose { attach, parts, only_if: None }, wait)
 }
-pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, wait: Duration) -> Typed {
-    let Some(parts) = encode_for(owner, attach, |terminal, _| Some(vec![terminal.key_bytes(&key.press())?])) else {
+pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, intent: SendNow, wait: Duration) -> Typed {
+    let Some(parts) = encode_for(owner, attach, |terminal, view| {
+        intent.holds(view, Instant::now()).then_some(())?;
+        Some(vec![terminal.key_bytes(&key.press())?])
+    }) else {
         return Typed::Unwritten;
     };
-    write_compose(owner, attach, parts, wait)
+    write_compose(owner, Compose { attach, parts, only_if: Some(intent) }, wait)
 }
 /// `encode`'s bytes for the attach `attach` while it is the one on screen,
 /// painted and ready, with the program's current keyboard modes; None
@@ -1134,12 +1169,12 @@ fn encode_for(
     }
     encode(state.terminal.as_ref()?, &state.view)
 }
-/// One write of `parts` to the attach `attach`, on the session thread.
-fn write_compose(owner: &Session, attach: u64, parts: Vec<Vec<u8>>, wait: Duration) -> Typed {
+/// One write of `compose` on the session thread.
+fn write_compose(owner: &Session, compose: Compose, wait: Duration) -> Typed {
     let (tx, rx) = mpsc::sync_channel(1);
     if owner
         .commands
-        .try_send(Operation::Compose(Compose { attach, parts }, tx))
+        .try_send(Operation::Compose(compose, tx))
         .is_err()
     {
         return Typed::Unwritten;

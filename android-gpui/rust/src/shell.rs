@@ -162,6 +162,7 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Keys { keys } => keys.iter().all(|key| send_key(session, key)),
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
         Command::Compose { text } => compose(session, text, Key::Enter),
+        Command::Enter {} => session.key(&Key::Enter.press()),
         Command::Close => false,
     }
 }
@@ -250,7 +251,9 @@ mod tests {
                 text: "a\nb\x1b".into()
             }
         ));
-        let expected = "\x03\x1b\x1bx y7\x1b[Z\x1b[A\x1b[15~\x7fls\réa\rb\r".as_bytes();
+        // The composer's Enter button: a shell's submit key is Enter.
+        assert!(send(&session, &Command::Enter {}));
+        let expected = "\x03\x1b\x1bx y7\x1b[Z\x1b[A\x1b[15~\x7fls\réa\rb\r\r".as_bytes();
         let mut received = vec![0; expected.len()];
         remote.read_exact(&mut received).unwrap();
         assert_eq!(received, expected);
@@ -305,6 +308,40 @@ mod tests {
         read(b"\x1b[109;3u");
         assert!(compose(&session, "c", Key::Enter));
         read(b"c\r");
+    }
+
+    /// Alt+letter is ESC and the key, unless the program pushed a kitty
+    /// flag that replaces it: disambiguation (1) or all keys as escape codes
+    /// (8). Alternate keys (4) alone only adds fields to keys already
+    /// reported as CSI u, so Alt+X stays ESC x.
+    #[test]
+    fn alt_keys_follow_only_the_kitty_flags_that_replace_esc_prefixes() {
+        use std::io::Write;
+        for (flags, expected) in [
+            (&b""[..], &b"\x1bx"[..]),
+            (b"\x1b[>4u", b"\x1bx"),
+            (b"\x1b[>1u", b"\x1b[120;3u"),
+            (b"\x1b[>8u", b"\x1b[120;3u"),
+            (b"\x1b[>5u", b"\x1b[120;3u"),
+        ] {
+            let (local, mut remote) = UnixStream::pair().unwrap();
+            local.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            remote.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let session = Session::start(local.try_clone().unwrap(), local, |_, _| {}, theme(&model::palette()), 80, 24).unwrap();
+            // A marker after the flags: once it is on screen, the flags took effect.
+            remote.write_all(flags).unwrap();
+            remote.write_all(b"ready").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !session.live_screen_text().contains("ready") {
+                assert!(std::time::Instant::now() < deadline, "never drew");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let alt_x = Command::Keys { keys: vec!["alt+x".into()] };
+            assert!(send(&session, &alt_x));
+            let mut received = vec![0; expected.len()];
+            remote.read_exact(&mut received).unwrap();
+            assert_eq!(received, expected, "{}", String::from_utf8_lossy(flags));
+        }
     }
 
     #[test]

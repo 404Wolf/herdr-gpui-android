@@ -70,6 +70,35 @@ public final class DeaconFlowTest {
         assertEquals("", flow.of("server").askError);
     }
 
+    /**
+     * A pane.send answer (core_session's send_to): typed but not submitted, or maybe typed, is
+     * its own outcome, never a failure offering to send it again.
+     */
+    @Test public void aTypedButUnsubmittedMessageIsNeitherSentNorFailed() throws Exception {
+        org.json.JSONObject sent = new org.json.JSONObject().put("queued", true).put("terminal", "t1");
+        org.json.JSONObject typed = new org.json.JSONObject().put("queued", false).put("typed", true)
+                .put("submitted", "unknown").put("error", "typed, not submitted; check its prompt");
+        org.json.JSONObject maybe = new org.json.JSONObject().put("queued", false).put("typed", "unknown")
+                .put("submitted", "unknown");
+        org.json.JSONObject blocked = new org.json.JSONObject().put("queued", false).put("refused", "blocked");
+        assertEquals(DeaconFlow.Sent.SENT, DeaconFlow.Sent.of(sent));
+        assertEquals(DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(typed));
+        assertEquals(DeaconFlow.Sent.TYPED, DeaconFlow.Sent.of(maybe));
+        assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(blocked));
+        assertEquals(DeaconFlow.Sent.FAILED, DeaconFlow.Sent.of(null));
+
+        DeaconFlow flow = new DeaconFlow();
+        assertTrue(flow.ask("server"));
+        flow.typed("server");
+        DeaconFlow.State s = flow.of("server");
+        assertFalse(s.asking);
+        assertTrue("its row opens the Deacon", s.askTyped);
+        assertEquals("no failure offers a resend", "", s.askError);
+        // The next ask starts clean.
+        assertTrue(flow.ask("server"));
+        assertFalse(flow.of("server").askTyped);
+    }
+
     // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void homeAndTheRailDriveTheSameSharedFlow() throws IOException {
         String home = SourceText.of("HomeActivity");

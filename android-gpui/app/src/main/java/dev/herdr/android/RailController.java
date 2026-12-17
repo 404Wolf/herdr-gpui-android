@@ -381,6 +381,9 @@ final class RailController {
             // New project is the computer row's +; while it is asking, say so here.
             if (deaconFlow.of(host.id).asking) {
                 railNote(host, "new-project", DeaconFlow.asking(), a.chrome.onSurfaceVariant, 1, null, order, keep);
+            } else if (deaconFlow.of(host.id).askTyped) {
+                railNote(host, "new-project", DeaconFlow.typedNotSubmitted(), a.chrome.warning, 1,
+                        () -> openRailPane(host, live, current, deacon.id), order, keep);
             } else if (!deaconFlow.of(host.id).askError.isEmpty()) {
                 railNote(host, "new-project", DeaconFlow.couldNotAsk(deaconFlow.of(host.id).askError), a.chrome.danger, 1,
                         live && current != null ? () -> railNewProject(host, live, current, deacon) : null, order, keep);
@@ -1004,11 +1007,28 @@ final class RailController {
         // One send per tap: a second tap while a one is in flight does nothing.
         if (!deaconFlow.ask(host.id)) return;
         refreshSidebar(true);
-        railAction(current, json, "reach the Deacon", reply -> {
-            deaconFlow.asked(host.id, null);
-            refreshSidebar(true);
-            a.focusRemotePane(current, deacon.id);
-        }, () -> { deaconFlow.asked(host.id, "it did not answer"); refreshSidebar(true); });
+        a.actionWorker.execute(() -> {
+            String failure = null;
+            DeaconFlow.Sent sent = DeaconFlow.Sent.FAILED;
+            try {
+                JSONObject result = new JSONObject(RemoteNative.sessionAction(current.remoteHandle, json));
+                sent = DeaconFlow.Sent.of(result);
+                if (sent == DeaconFlow.Sent.FAILED) failure = result.optString("error", "it did not answer");
+            } catch (Exception | LinkageError error) {
+                failure = ErrorWords.of(error, current.hostName);
+            }
+            final String reason = failure;
+            final DeaconFlow.Sent outcome = sent;
+            a.main.post(() -> {
+                if (a.destroyed) return;
+                // Typed but not submitted: the Deacon opens on it, and nothing offers to send it again.
+                if (outcome == DeaconFlow.Sent.TYPED) deaconFlow.typed(host.id);
+                else deaconFlow.asked(host.id, reason);
+                refreshSidebar(true);
+                if (outcome != DeaconFlow.Sent.FAILED) a.focusRemotePane(current, deacon.id);
+                else a.note("Could not reach the Deacon: " + reason);
+            });
+        });
     }
 
     /** One tap reuses a live terminal in the worktree, or opens a plain shell there. */

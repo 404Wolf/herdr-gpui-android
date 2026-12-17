@@ -19,6 +19,11 @@ package dev.herdr.android;
 final class HeldFlush {
     /** The most held messages one tap types. */
     static final int MAX = 20;
+    /**
+     * How long after the flush its send-now key may still go: past it the turn the messages
+     * were queued for may have ended, and the key would act on whatever is there by then.
+     */
+    static final long SEND_NOW_WITHIN_NS = 2_000_000_000L;
 
     private HeldFlush() { }
 

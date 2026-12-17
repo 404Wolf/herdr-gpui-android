@@ -3,8 +3,9 @@
 //! Every send that submits ends in [`Input::submit`]: the composer
 //! (`remote::input`), held messages (`remote::compose_on`), and `pane.send`
 //! (herdr-core's `terminal.send`, then this key when it differs from Enter).
-//! The phone's own Enter button and send-now keys come from the same table,
-//! through the fields [`Provider::view_fields`] writes into the view.
+//! The composer's Enter button (`model::Command::Enter`) takes the same key;
+//! the phone's send-now keys come from the same table, through the fields
+//! [`Provider::view_fields`] writes into the view.
 //!
 //! # Antigravity's Vim prompt
 //!
@@ -58,13 +59,6 @@ impl Key {
             Self::CtrlEnter => "ctrl+enter",
             Self::AltM => "alt+m",
         }
-    }
-
-    /// From its [`Self::name`].
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        [Self::Enter, Self::CtrlEnter, Self::AltM]
-            .into_iter()
-            .find(|key| key.name() == name)
     }
 
     /// The key press the phone's own terminal encodes for the program's
@@ -145,18 +139,23 @@ impl Provider {
     /// 3. The `agent.kind` label: set when the agent started, and kept after
     ///    it exits, so it may be stale or wrong (a deacon labelled claude
     ///    that runs agy).
-    /// 4. The launch argv: what the terminal started, maybe long ago.
+    /// 4. The launch argv: what the terminal started, maybe long ago. Only
+    ///    when the core reports no foreground at all (an older core): a live
+    ///    foreground that names no agent (a shell the agent left behind)
+    ///    outweighs it.
     pub(crate) fn detect(terminal: &Value) -> Self {
         fn text(value: &Value) -> Option<&str> {
             value.as_str().filter(|s| !s.is_empty())
         }
         let foreground = &terminal["foreground"];
+        let live = text(&foreground["name"]).is_some()
+            || foreground["argv"].as_array().is_some_and(|argv| !argv.is_empty());
         text(&terminal["status"]["app"])
             .and_then(Self::named)
             .or_else(|| Self::running(&foreground["argv"]))
             .or_else(|| text(&foreground["name"]).and_then(Self::named))
             .or_else(|| text(&terminal["labels"]["agent.kind"]).and_then(Self::named))
-            .or_else(|| Self::running(&terminal["argv"]))
+            .or_else(|| (!live).then(|| Self::running(&terminal["argv"])).flatten())
             .unwrap_or(Self::Shell)
     }
 
@@ -221,7 +220,6 @@ impl Provider {
         };
         json!({
             "provider": self.name(),
-            "submit": input.submit.name(),
             "send_now": input.send_now.map_or("", Key::name),
             "prompt": prompt,
             "history": input.history.map_or("", agent_history::Kind::name),
@@ -282,8 +280,10 @@ mod tests {
             ("node in front: the label", terminal("", node, "gemini", json!([])), Gemini),
             ("label, any case", terminal("", json!({}), "Claude", json!([])), ClaudeCode),
             ("label agy", terminal("", json!({}), "agy", json!([])), Antigravity),
-            // Nothing else: what the terminal was started with.
-            ("the launch argv last", terminal("", zsh.clone(), "", json!(["aswap", "run", "agy"])), Antigravity),
+            // What the terminal was started with, only with no live foreground at all.
+            ("the launch argv without a foreground", terminal("", json!(null), "", json!(["aswap", "run", "agy"])), Antigravity),
+            ("an empty foreground is none", terminal("", json!({"argv": []}), "", json!(["agy"])), Antigravity),
+            ("a live shell outweighs the launch argv", terminal("", zsh.clone(), "", json!(["aswap", "run", "agy"])), Shell),
             ("aswap login is no agent", terminal("", json!({"argv": ["aswap", "login"]}), "", json!([])), Shell),
             ("a plain shell", terminal("", zsh, "", json!(["zsh"])), Shell),
             ("nothing at all", json!({}), Shell),
@@ -310,20 +310,18 @@ mod tests {
         }
         for key in [Key::Enter, Key::CtrlEnter, Key::AltM] {
             assert!(crate::model::valid_key(key.name()), "{key:?}");
-            assert_eq!(Key::parse(key.name()), Some(key));
         }
-        assert_eq!(Key::parse("esc"), None, "Escape is no key a send presses");
         assert_eq!(
             Provider::Antigravity.view_fields(),
-            json!({"provider":"antigravity","submit":"ctrl+enter","send_now":"alt+m","prompt":"claude","history":""})
+            json!({"provider":"antigravity","send_now":"alt+m","prompt":"claude","history":""})
         );
         assert_eq!(
             Provider::ClaudeCode.view_fields(),
-            json!({"provider":"claude-code","submit":"enter","send_now":"ctrl+enter","prompt":"claude","history":"claude"})
+            json!({"provider":"claude-code","send_now":"ctrl+enter","prompt":"claude","history":"claude"})
         );
         assert_eq!(
             Provider::Shell.view_fields(),
-            json!({"provider":"shell","submit":"enter","send_now":"","prompt":"other","history":""})
+            json!({"provider":"shell","send_now":"","prompt":"other","history":""})
         );
     }
 

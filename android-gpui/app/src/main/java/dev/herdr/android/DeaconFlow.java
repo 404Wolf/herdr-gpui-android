@@ -27,6 +27,11 @@ final class DeaconFlow {
         /** A New project message is out, and why the last one failed. */
         boolean asking;
         String askError = "";
+        /**
+         * The last one was typed into the Deacon's prompt (or may have been) and not submitted:
+         * its row opens the Deacon, never sends it again.
+         */
+        boolean askTyped;
 
         /** Busy: a start is out or not yet confirmed (no second launch). */
         boolean busy() {
@@ -142,6 +147,7 @@ final class DeaconFlow {
             if (s.asking) return false;
             s.asking = true;
             s.askError = "";
+            s.askTyped = false;
             return true;
         }
     }
@@ -151,6 +157,32 @@ final class DeaconFlow {
         synchronized (s) {
             s.asking = false;
             s.askError = failure == null ? "" : failure;
+        }
+    }
+
+    /** What a {@code pane.send} answer says happened to the message. */
+    enum Sent {
+        /** Typed and submitted (or queued in the Deacon's inbox). */
+        SENT,
+        /** Typed into its prompt (or maybe), not submitted: sending it again would type it twice. */
+        TYPED,
+        /** Not typed: refused, or no answer. */
+        FAILED;
+
+        static Sent of(org.json.JSONObject reply) {
+            if (reply == null) return FAILED;
+            if (reply.optBoolean("queued", false)) return SENT;
+            return "unknown".equals(reply.optString("submitted", "")) ? TYPED : FAILED;
+        }
+    }
+
+    /** The message went into the Deacon's prompt and may wait there unsent. */
+    void typed(String hostId) {
+        State s = of(hostId);
+        synchronized (s) {
+            s.asking = false;
+            s.askError = "";
+            s.askTyped = true;
         }
     }
 
@@ -170,6 +202,10 @@ final class DeaconFlow {
 
     static String couldNotStart(String why) {
         return "Could not start the Deacon: " + why + ". Tap to try again.";
+    }
+
+    static String typedNotSubmitted() {
+        return "Typed into the Deacon, not submitted: check its prompt. Tap to open it.";
     }
 
     static String couldNotAsk(String why) {

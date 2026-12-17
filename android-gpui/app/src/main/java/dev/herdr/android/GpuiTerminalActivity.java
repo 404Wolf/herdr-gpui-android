@@ -4290,8 +4290,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             @Override public void typed() { markUsed(); }
 
             @Override public void enterKey() {
-                // What submits there: Antigravity's Vim Insert mode takes Enter as a newline.
-                queueComposerInput(paneProvider(here()).submitCommand());
+                // The agent's submit key, chosen where it is written: Antigravity's Vim Insert
+                // mode takes Enter as a newline.
+                queueComposerInput("{\"type\":\"enter\"}");
             }
 
             @Override public boolean flushHeld() {
@@ -4489,7 +4490,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     || c.hostId == null || c.connectionRevision == null
                     || c.paneId == null || c.paneId.isEmpty()) return null;
             // An image's path belongs in an agent's composer; a plain shell's Enter bypasses the draft.
-            if (!ComposerBar.isAgent(agentKind(c))) return null;
+            if (PaneKind.of(PinsRail.paneOf(c.panes, c.paneId)) != PaneKind.AGENT) return null;
             return new AttachTarget(c.remoteHandle, c.paneId, c.hostId, c.connectionRevision);
         }
     }
@@ -5126,13 +5127,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         Here here = here();
         Outbox.Message m = outbox == null ? null : outbox.outbox().offer(here.lane());
         if (m == null || sent >= HeldFlush.MAX || !here.mayType(tap, covered())) {
-            String sendNow = HeldFlush.sendNowKey(paneProvider(here), here.status, sent);
-            // The pane is still the one tapped: its agent's own send-now for what it queued, on
-            // the attach the messages went to only (the native side refuses any other).
-            if (sendNow != null && here.mayType(tap, covered())) {
+            PaneProvider provider = paneProvider(here);
+            // The pane is still the one tapped: its agent's own send-now for what it queued. The
+            // intent travels with it (this attach, this agent, working, until the deadline) and
+            // the native side checks it again right before it writes, else presses nothing.
+            if (HeldFlush.sendNowKey(provider, here.status, sent) != null && here.mayType(tap, covered())) {
+                long deadline = System.nanoTime() + HeldFlush.SEND_NOW_WITHIN_NS;
                 actionWorker.execute(() -> {
+                    long within = (deadline - System.nanoTime()) / 1_000_000;
+                    if (within <= 0) return; // late: the messages wait in the agent's own queue
                     try {
-                        RemoteNative.press(tap.handle, tap.attach, sendNow);
+                        RemoteNative.press(tap.handle, tap.attach, provider.name.wire, within);
                     } catch (IllegalArgumentException | IllegalStateException | LinkageError refused) {
                         // Nothing was pressed: the messages wait in the agent's own queue.
                     }
@@ -6691,9 +6696,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     GpuiTerminalProtocol.requireAck(current.client.sendKeys(current.paneId,
                             Collections.singletonList("enter")));
                 } else {
+                    // The companion knows no provider: its Enter button is Enter.
                     String response = "text".equals(command.type)
                             ? current.client.sendText(current.paneId, command.text)
-                            : current.client.sendKeys(current.paneId, command.keys);
+                            : current.client.sendKeys(current.paneId, "enter".equals(command.type)
+                                    ? Collections.singletonList("enter") : command.keys);
                     GpuiTerminalProtocol.requireAck(response);
                 }
                 synchronized (stateLock) {
@@ -6726,40 +6733,29 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
     }
 
-    /** When Enter last went to this pane alone, for the double-Enter "send now". */
-    private long lastEnterAt;
-    private String lastEnterPane = "";
+    /** The double-Enter "send now" gesture (pump thread). */
+    private final dev.herdr.android.composer.EnterTwice enterTwice = new dev.herdr.android.composer.EnterTwice();
 
     /**
-     * Enter twice in quick succession, with nothing typed between, sends a
-     * message the agent queued while it works right away: its send-now key from
-     * the view (Claude Code's Ctrl+Enter, Antigravity's Alt+M; see
-     * {@link PaneProvider#sendNowWhile}). Codex needs nothing: its Enter already
-     * sends while it works. Shells are untouched. The window is the
-     * "double_enter_ms" display preference (0 turns it off).
+     * Enter twice in quick succession, with nothing typed between, sends a message the agent
+     * queued while it works right away: its send-now key from the view (Claude Code's Ctrl+Enter,
+     * Antigravity's Alt+M; see {@link PaneProvider#sendNowWhile}). Codex needs nothing: its Enter
+     * already sends while it works. Shells are untouched. The composer's Enter button
+     * ({@code "enter"}, the agent's submit key) and a raw Enter both count, on one attach. The
+     * window is the "double_enter_ms" display preference (0 turns it off).
      */
     private String doubleEnter(Connection current, GpuiTerminalProtocol.Command command, String raw) {
-        boolean enter = "keys".equals(command.type) && command.keys.size() == 1
-                && "enter".equals(command.keys.get(0));
-        long now = SystemClock.uptimeMillis();
+        boolean enter = "enter".equals(command.type) || ("keys".equals(command.type) && command.keys.size() == 1
+                && "enter".equals(command.keys.get(0)));
         if (!enter) {
-            lastEnterAt = 0;
+            enterTwice.other();
             return raw;
         }
         long window = getSharedPreferences("terminal-display", MODE_PRIVATE).getInt("double_enter_ms", 700);
-        // The same pane of the same connection: a pane id names a terminal on one machine only.
-        String where = current.hostId + "/" + current.generation + "/" + current.paneId;
-        boolean second = window > 0 && lastEnterAt > 0 && now - lastEnterAt <= window
-                && where.equals(lastEnterPane);
         PaneProvider provider = PaneProvider.of(current.panes, current.paneId);
-        String sendNow = second ? provider.sendNowWhile(paneStatus(current)) : null;
-        lastEnterPane = where;
-        if (sendNow == null) {
-            lastEnterAt = now;
-            return raw;
-        }
-        lastEnterAt = 0;
-        return provider.sendNowCommand();
+        String attach = current.hostId + "/" + current.generation + "/" + current.attach;
+        String sendNow = enterTwice.press(attach, SystemClock.uptimeMillis(), window, provider, paneStatus(current));
+        return sendNow == null ? raw : provider.sendNowCommand();
     }
 
     private static String paneStatus(Connection current) {
@@ -6771,25 +6767,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return "";
     }
 
-    /** The agent in the pane on screen ({@link #agentKindOf}); "" for none. */
-    private static String agentKind(Connection current) {
-        return agentKindOf(PinsRail.paneOf(current.panes, current.paneId));
-    }
-
     /**
-     * {@link #agentKind} of one pane row; "" for none. The agent the native view detects first
-     * (an unlabelled Antigravity is one), else the label, which keeps the composer for a harness
-     * it does not know ("aider").
+     * The agent in one pane row, for the composer: the provider the native view detects (an
+     * unlabelled Antigravity is one), else its {@code agent.kind} label, which keeps the composer
+     * for a harness the native side does not know ("aider"); "" for none.
      */
     private static String agentKindOf(JSONObject pane) {
         if (pane == null) return "";
         PaneProvider provider = PaneProvider.of(pane);
         if (provider.isAgent()) return provider.name.wire;
-        String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
-        if (kind.contains("claude")) return "claude";
-        if (kind.contains("codex")) return "codex";
-        if (kind.contains("gemini")) return "gemini";
-        return kind;
+        return pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
     }
 
     /**

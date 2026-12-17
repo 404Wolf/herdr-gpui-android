@@ -51,8 +51,12 @@ final class RemoteNative {
      * {"outcome": written|unwritten|unsure}; written means the bytes left, never that they arrived.
      */
     static native String compose(long handle, long attach, String text);
-    /** A send-now key name pressed on attach {@code attach} only; {"outcome": ..} as compose. Blocks. */
-    static native String press(long handle, long attach, String key);
+    /**
+     * The send-now key of {@code provider} (its view name) pressed on attach {@code attach} only,
+     * and only while that pane still runs it, working, within {@code withinMs}: the native side
+     * checks right before it writes. {"outcome": ..} as compose. Blocks.
+     */
+    static native String press(long handle, long attach, String provider, long withinMs);
     /**
      * Puts {@code data} (at most 8 MB) beside the pane's terminal on its machine over the core
      * connection (terminal.put), named {@code name}; types nothing. {"queued":true,"path"} or

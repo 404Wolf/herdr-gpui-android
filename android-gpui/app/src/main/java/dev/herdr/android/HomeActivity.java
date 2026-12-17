@@ -1133,6 +1133,9 @@ public final class HomeActivity extends Activity {
         }
         if (flowed.asking) {
             deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.asking(), chrome.onSurfaceVariant, null));
+        } else if (flowed.askTyped) {
+            deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.typedNotSubmitted(), chrome.warning,
+                    () -> openAgent(deacon)));
         } else if (!flowed.askError.isEmpty()) {
             deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.couldNotAsk(flowed.askError),
                     chrome.danger, ready ? () -> newProject(machine, deacon) : null));
@@ -1750,19 +1753,26 @@ public final class HomeActivity extends Activity {
         render(true);
         worker.execute(() -> {
             String failure = null;
+            DeaconFlow.Sent sent = DeaconFlow.Sent.FAILED;
             try {
                 JSONObject result = new JSONObject(RemoteNative.sessionAction(handle, action));
-                if (!result.optBoolean("queued", false)) failure = result.optString("error", "it did not answer");
+                sent = DeaconFlow.Sent.of(result);
+                if (sent == DeaconFlow.Sent.FAILED) failure = result.optString("error", "it did not answer");
             } catch (Exception | LinkageError error) {
                 failure = ErrorWords.of(error, machine.host.name);
             }
             final String reason = failure;
+            final DeaconFlow.Sent outcome = sent;
             main.post(() -> {
                 if (destroyed) return;
-                deaconFlow.asked(machine.host.id, reason);
+                // Typed but not submitted: the Deacon opens on it, and nothing offers to send it again.
+                if (outcome == DeaconFlow.Sent.TYPED) deaconFlow.typed(machine.host.id);
+                else deaconFlow.asked(machine.host.id, reason);
                 machine.ui++;
                 render(true);
-                if (reason == null) completeNavigation(machine, handle, intent, () -> openAgent(deacon, intent));
+                if (outcome != DeaconFlow.Sent.FAILED) {
+                    completeNavigation(machine, handle, intent, () -> openAgent(deacon, intent));
+                }
             });
         });
     }
