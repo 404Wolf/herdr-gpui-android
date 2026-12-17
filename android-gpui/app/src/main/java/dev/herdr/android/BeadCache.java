@@ -45,6 +45,22 @@ final class BeadCache {
             this.atMs = atMs;
             this.fp = fp == null ? "" : fp;
         }
+
+        /**
+         * An open bead's kept read ({@code kept}, null when none) is read again: none kept, older
+         * than {@code freshMs} and not yet read again since the bead opened, or its store moved
+         * (its fingerprint {@code storeFp} is known and differs).
+         */
+        static boolean stale(Entry kept, boolean readSinceOpen, long nowMs, long freshMs, String storeFp) {
+            if (kept == null) return true;
+            if (!readSinceOpen && nowMs - kept.atMs > freshMs) return true;
+            return !storeFp.isEmpty() && !storeFp.equals(kept.fp);
+        }
+
+        /** A bead in view is read ahead: not yet read since it opened, and kept no newer than {@code aheadMs}. */
+        static boolean readAhead(Entry kept, boolean readSinceOpen, long nowMs, long aheadMs) {
+            return !readSinceOpen && (kept == null || nowMs - kept.atMs >= aheadMs);
+        }
     }
 
     /** A bead's key: its machine (saved host), store and id. */
