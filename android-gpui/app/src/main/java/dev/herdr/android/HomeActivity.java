@@ -1182,40 +1182,39 @@ public final class HomeActivity extends Activity {
     private List<Row> bodyRows(Machine machine, FleetTree.PmTree tree, boolean ready) {
         String m = machine.host.id;
         List<Row> rows = new ArrayList<>();
-        for (FleetTree.RepoRow repo : tree.repos) {
-            Row group = new Row((guide, self) -> groupLine(guide, self, repo.name, repo.label(folded(self))));
-            group.fold = m + "/repo/" + repo.key;
-            group.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.REPO);
-            for (FleetTree.PmRow pm : repo.projects) group.kids.add(pmRow(machine, pm));
-            if (!repo.idle.isEmpty()) {
-                Row idle = new Row((guide, self) -> groupLine(guide, self, repo.idle.size() + " idle", ""));
-                idle.fold = m + "/idle/" + repo.key;
-                idle.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.IDLE);
-                for (FleetTree.PmRow pm : repo.idle) idle.kids.add(pmRow(machine, pm));
-                group.kids.add(idle);
+        for (FleetTree.Section section : FleetTree.sections(tree, false)) {
+            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));
+            group.fold = m + "/" + section.fold;
+            group.foldedByDefault = FleetTree.foldedByDefault(section.foldKind());
+            switch (section.kind) {
+                case REPO: {
+                    FleetTree.RepoRow repo = section.repo;
+                    for (FleetTree.PmRow pm : repo.projects) group.kids.add(pmRow(machine, pm));
+                    if (!repo.idle.isEmpty()) {
+                        Row idle = new Row((guide, self) -> groupLine(guide, self, repo.idle.size() + " idle", ""));
+                        idle.fold = m + "/idle/" + repo.key;
+                        idle.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.IDLE);
+                        for (FleetTree.PmRow pm : repo.idle) idle.kids.add(pmRow(machine, pm));
+                        group.kids.add(idle);
+                    }
+                    for (FleetTree.SpaceNode node : repo.loose) group.kids.add(checkoutRow(machine, node));
+                    addCatalogRows(group, machine, repo);
+                    break;
+                }
+                case OUTSIDE:
+                    for (FleetTree.PmRow pm : tree.outside) group.kids.add(pmRow(machine, pm));
+                    for (FleetTree.SpaceNode node : tree.outsideLoose) group.kids.add(checkoutRow(machine, node));
+                    break;
+                case OTHERS:
+                    for (FleetTree.AgentNode node : tree.others) {
+                        String tag = "deacon".equals(node.member.role) ? "another deacon" : null;
+                        group.kids.add(agentTree(m, node, tag));
+                    }
+                    break;
+                default:
+                    break;
             }
-            for (FleetTree.SpaceNode node : repo.loose) group.kids.add(checkoutRow(machine, node));
-            addCatalogRows(group, machine, repo);
             rows.add(group);
-        }
-        if (tree.outsideCount() > 0) {
-            Row outside = new Row((guide, self) -> groupLine(guide, self, "Outside git", "" + tree.outsideCount()));
-            outside.fold = m + "/outside";
-            outside.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.OUTSIDE);
-            for (FleetTree.PmRow pm : tree.outside) outside.kids.add(pmRow(machine, pm));
-            for (FleetTree.SpaceNode node : tree.outsideLoose) outside.kids.add(checkoutRow(machine, node));
-            rows.add(outside);
-        }
-        if (!tree.others.isEmpty()) {
-            String count = (tree.othersBlocked() ? "! " : "") + tree.otherMembers.size();
-            Row others = new Row((guide, self) -> groupLine(guide, self, "Other agents", count));
-            others.fold = m + "/other-agents";
-            others.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.OTHERS);
-            for (FleetTree.AgentNode node : tree.others) {
-                String tag = "deacon".equals(node.member.role) ? "another deacon" : null;
-                others.kids.add(agentTree(m, node, tag));
-            }
-            rows.add(others);
         }
         return rows;
     }

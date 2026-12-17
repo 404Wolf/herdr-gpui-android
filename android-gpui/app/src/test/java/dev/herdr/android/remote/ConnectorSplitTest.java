@@ -8,8 +8,8 @@ import org.junit.Test;
 
 /** Audit A1: opening a connection never runs on the thread that pumps the terminal on screen. */
 public final class ConnectorSplitTest {
-    // Source-text pin: docs/source-pins.md, "remote".
-    @Test public void switchesRunOnTheConnectorReconnectsOnTheDialerPumpsOnTheWorker() throws Exception {
+    // Source-text pin: docs/source-pins.md, "remote". Wiring, needs a device test.
+    @Test public void switchesRunOnTheConnectorReconnectsOnTheirDialsPumpsOnTheWorker() throws Exception {
         String gta = SourceText.terminal();
         String switching = SourceText.section(gta, "    void switchHost(SavedRemoteHost host, String pane, boolean picked) {",
                 "private String awaitHostPane(");
@@ -22,7 +22,7 @@ public final class ConnectorSplitTest {
                 gta.contains("worker.shutdownNow();\n        connector.shutdownNow();\n        dials.shutdown();"));
     }
 
-    // Source-text pin: docs/source-pins.md, "remote".
+    // Source-text pin: docs/source-pins.md, "remote". Wiring, needs a device test.
     @Test public void aSwitchsWaitsAreBoundedTogether() throws Exception {
         String wait = SourceText.section(SourceText.terminal(), "private String awaitHostPane(", "private void adoptHost(");
         assertTrue("the activity only adapts HostLanding", wait.contains(".await(hostId, forcedPane, machineSwitch, readyWithinMs);"));

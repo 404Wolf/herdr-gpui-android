@@ -5,7 +5,7 @@ import org.junit.Test;
 
 /** Wolf 11-22: a switch to another computer shows its pane from cache at once, live behind it. */
 public final class CachedSwitchTest {
-    // Source-text pin: docs/source-pins.md, "held".
+    // Source-text pin: docs/source-pins.md, "held". Wiring, needs a device test.
     @Test public void theCachedPaneIsShownBeforeTheConnectionIsOpened() throws Exception {
         String gta = SourceText.of("GpuiTerminalActivity");
         int sw = gta.indexOf("    void switchHost(SavedRemoteHost host, String pane, boolean picked) {");

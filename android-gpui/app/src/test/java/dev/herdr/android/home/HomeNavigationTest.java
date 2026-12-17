@@ -60,7 +60,7 @@ public final class HomeNavigationTest {
         assertEquals(Arrays.asList("t2"), opened);
     }
 
-    // Source-text pin: docs/source-pins.md, "home".
+    // Source-text pin: docs/source-pins.md, "home". Wiring, needs a device test.
     @Test public void homeChoicesAdvanceTheEpochAndAsyncOpensShareOneCompletionGate() throws IOException {
         String source = SourceText.of("HomeActivity");
         for (String method : Arrays.asList("private void pickMachine(", "private void openAgent(Agent agent)",

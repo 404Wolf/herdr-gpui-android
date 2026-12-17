@@ -67,7 +67,9 @@ public final class RailDragTest {
         assertTrue(rail.contains("if (!drag().arm(view, menu)) menu.run();"));
         assertTrue(rail.contains("if (!drag().arm(view, () -> showPaneActions(holder))) showPaneActions(holder);"));
         // Only a reachable machine's rows drag; a refusal is said; the move goes through order.move.
-        assertTrue(rail.contains("if (live) drag().mark(groupRow.row, new RailDrag.Ref(host.id, RailOrder.At.section(\"group:\" + group.name)));"));
+        assertTrue(rail.contains("String place = section.kind == FleetTree.Section.Kind.GROUP ? \"group:\" + section.repo.name\n"
+                + "                    : section.kind == FleetTree.Section.Kind.REPO ? \"repo:\" + section.repo.name : null;"));
+        assertTrue(rail.contains("if (live && place != null) drag().mark(heading.row, new RailDrag.Ref(host.id, RailOrder.At.section(place)));"));
         assertTrue(rail.contains("a.note(\"Can't move it there: \" + plan.why);"));
         assertTrue(rail.contains(".put(\"op\", \"order.move\")"));
         assertTrue(rail.contains(".put(\"op\", \"group.set\")"));

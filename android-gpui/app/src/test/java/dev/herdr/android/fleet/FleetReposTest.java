@@ -177,14 +177,50 @@ public final class FleetReposTest {
         assertFalse(stored.contains(repoB));
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
     @Test public void homeAndRailUseTheSameRepoProjectionAndCounts() throws IOException {
-        for (String activity : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
-            String source = activity.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(activity);
-            assertTrue(activity, source.contains("FleetTree.RepoRow repo : tree.repos"));
-            assertTrue(activity, source.contains("FleetTree.PmRow pm : repo.projects"));
-            assertTrue(activity, source.contains("repo.label("));
-            assertTrue(activity, source.contains("FleetTree.Fold.REPO"));
-        }
+        // Both draw FleetTree.sections (FleetTreeTest): each heading keyed, folded and counted by its
+        // own section's fold and fold kind, set once; only a section's idle row has a fold of its own.
+        String home = SourceText.of("HomeActivity");
+        int at = home.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, false)) {\n");
+        assertTrue("Home leaves named groups to the rail", at > 0);
+        String homeLoop = SourceText.code(home.substring(at, home.indexOf("        return rows;", at)));
+        assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, false)) {\n"
+                + "            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));\n"
+                + "            group.fold = m + \"/\" + section.fold;\n"
+                + "            group.foldedByDefault = FleetTree.foldedByDefault(section.foldKind());\n"
+                + "            switch (section.kind) {\n"));
+        assertEquals(1, count(homeLoop, "group.fold ="));
+        assertEquals(1, count(homeLoop, "group.foldedByDefault ="));
+        assertEquals(1, count(homeLoop, "FleetTree.Fold."));
+        assertTrue(homeLoop.contains("idle.foldedByDefault = FleetTree.foldedByDefault(FleetTree.Fold.IDLE);"));
+        assertTrue(homeLoop.contains("for (FleetTree.PmRow pm : repo.projects) group.kids.add(pmRow(machine, pm));"));
+        assertTrue(homeLoop.contains("case OTHERS:\n"
+                + "                    for (FleetTree.AgentNode node : tree.others) {\n"
+                + "                        String tag = \"deacon\".equals(node.member.role) ? \"another deacon\" : null;\n"
+                + "                        group.kids.add(agentTree(m, node, tag));"));
+        String rail = SourceText.of("RailController");
+        at = rail.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n");
+        assertTrue(at > 0);
+        String railLoop = SourceText.code(rail.substring(at, rail.indexOf("    private static String railCheckoutKey(", at)));
+        assertTrue(railLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n"
+                + "            String key = railFold(railKey(host, section.fold), section.foldKind());\n"
+                + "            boolean folded = railFolded(key);\n"));
+        assertTrue(railLoop.contains("railHeader(host, live, current, id, section.title, section.meta(folded), key,\n"
+                + "                    folded, 0, \"\", order, keep);"));
+        assertEquals(1, count(railLoop, " key ="));
+        assertEquals(1, count(railLoop, " folded ="));
+        assertEquals(1, count(railLoop, "FleetTree.Fold."));
+        assertTrue(railLoop.contains("String idleKey = railFold(railKey(host, \"idle/\" + repo.key), FleetTree.Fold.IDLE);"));
+        assertTrue(railLoop.contains("for (FleetTree.PmRow pm : repo.projects) railPm("));
+        assertTrue(railLoop.contains("default:\n"
+                + "                    for (FleetTree.AgentNode node : tree.others) {\n"
+                + "                        railAgentTree(host, live, current, node, FleetTree.railAgentPadding(1, false), selectedPane, order, keep);"));
+    }
+
+    private static int count(String s, String what) {
+        int n = 0;
+        for (int at = s.indexOf(what); at >= 0; at = s.indexOf(what, at + 1)) n++;
+        return n;
     }
 }

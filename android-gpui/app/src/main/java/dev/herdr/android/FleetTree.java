@@ -1270,6 +1270,68 @@ final class FleetTree {
     }
 
     /**
+     * One top-level section of a machine's tree under its Deacon, as Home and the rail both draw
+     * it: a named group of PMs, a repository, Outside git, or Other agents; its heading, the
+     * meta beside it, and how it folds.
+     */
+    static final class Section {
+        enum Kind { GROUP, REPO, OUTSIDE, OTHERS }
+
+        final Kind kind;
+        /** Its heading. */
+        final String title;
+        /** Its fold key under the machine's ("repo/<key>", "outside", ...). */
+        final String fold;
+        /** The group or repository drawn (GROUP, REPO); null for the foot sections. */
+        final RepoRow repo;
+        private final String meta;
+
+        private Section(Kind kind, String title, String fold, RepoRow repo, String meta) {
+            this.kind = kind;
+            this.title = title;
+            this.fold = fold;
+            this.repo = repo;
+            this.meta = meta;
+        }
+
+        /** How it folds: a group or repository open at rest, the foot sections folded. */
+        Fold foldKind() {
+            switch (kind) {
+                case GROUP: return Fold.GROUP;
+                case REPO: return Fold.REPO;
+                case OUTSIDE: return Fold.OUTSIDE;
+                default: return Fold.OTHERS;
+            }
+        }
+
+        /** Beside the heading: a group's or repository's counts (their totals while folded); else a count. */
+        String meta(boolean folded) {
+            return repo != null ? repo.label(folded) : meta;
+        }
+    }
+
+    /**
+     * {@code tree}'s sections in the order they are drawn: the named groups (when
+     * {@code groups}), the repositories, then Outside git and Other agents when they hold
+     * anything; Other agents' count says "!" when one of them is blocked.
+     */
+    static List<Section> sections(PmTree tree, boolean groups) {
+        List<Section> out = new ArrayList<>();
+        if (groups) {
+            for (RepoRow group : tree.groups) out.add(new Section(Section.Kind.GROUP, group.name, "group/" + group.key, group, ""));
+        }
+        for (RepoRow repo : tree.repos) out.add(new Section(Section.Kind.REPO, repo.name, "repo/" + repo.key, repo, ""));
+        if (tree.outsideCount() > 0) {
+            out.add(new Section(Section.Kind.OUTSIDE, "Outside git", "outside", null, "" + tree.outsideCount()));
+        }
+        if (!tree.others.isEmpty()) {
+            out.add(new Section(Section.Kind.OTHERS, "Other agents", "other-agents", null,
+                    (tree.othersBlocked() ? "! " : "") + tree.otherMembers.size()));
+        }
+        return out;
+    }
+
+    /**
      * Shared placement and counts for the sidebar. PMs and live no-PM projects
      * lead their repo; idle projects, checkouts and catalogs remain reachable,
      * with Outside git and Other agents folded at the foot.
