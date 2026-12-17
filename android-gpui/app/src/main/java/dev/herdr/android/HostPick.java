@@ -28,21 +28,19 @@ final class HostPick {
         HERE,
         /** Its host key was never trusted: Remote hosts first. */
         TRUST_FIRST,
-        /** No network at all: shown from its cache, with nothing to wait on. */
-        OFFLINE,
-        /** Shown from its cache while the connector opens its session. */
-        CONNECT
+        /** Switch to it: from the cache with no network, else through the connector. */
+        GO
     }
 
     /**
      * In this order: a switch in flight ({@code switching}) holds every pick, even of the machine
-     * on screen ({@code here}); then an untrusted machine; and only then is {@code offline} asked.
+     * on screen ({@code here}); then an untrusted machine. The network is the activity's to ask,
+     * after it has cleared what the machine switched from was about to open.
      */
-    static Now now(boolean switching, boolean here, boolean trusted, java.util.function.BooleanSupplier offline) {
+    static Now now(boolean switching, boolean here, boolean trusted) {
         if (switching) return Now.WAIT;
         if (here) return Now.HERE;
-        if (!trusted) return Now.TRUST_FIRST;
-        return offline.getAsBoolean() ? Now.OFFLINE : Now.CONNECT;
+        return trusted ? Now.GO : Now.TRUST_FIRST;
     }
 
     /** How a switch whose connection failed ends. */

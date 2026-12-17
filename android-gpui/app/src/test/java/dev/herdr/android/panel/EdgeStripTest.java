@@ -53,7 +53,14 @@ public final class EdgeStripTest {
         assertFalse(gta.contains("\"Work\""));
         String call = "EdgeStrip.opensRail(edgeClaimed || sidebarOpen || scrolling || panning, width, touchDownX,\n"
                 + "                    event.getX() - edgeStartX, Math.abs(event.getY() - touchDownY), this::dp)";
-        assertTrue(gta.contains(call));
+        // A pull it accepts, and only that, claims the gesture and opens the rail.
+        assertTrue(gta.contains("            if (" + call + ") {\n"
+                + "                edgeClaimed = true;\n"
+                + "                claimRendererTouch();\n"
+                + "                showRailOverlay();\n"
+                + "                return true;\n"
+                + "            }\n"));
+        assertEquals(1, gta.split("EdgeStrip\\.opensRail\\(", -1).length - 1);
         assertTrue(gta.contains("EdgeStrip.left(r - l, b - t, dp(EdgeStrip.WIDTH_DP), dp(EdgeStrip.TALL_DP))"));
         int dispatch = gta.indexOf("private boolean dispatchTerminalTouch(MotionEvent event, int masked) {");
         assertTrue("a selection takes its touches before the edge looks", gta.indexOf("selection.onTouch(event)", dispatch)

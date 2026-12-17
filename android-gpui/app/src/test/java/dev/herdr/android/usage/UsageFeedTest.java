@@ -204,6 +204,8 @@ public final class UsageFeedTest {
         String ask = SourceText.section(feed, "thread.execute(() -> {\n            Answer answer = asked(", "main.post(");
         assertTrue(ask.contains("Answer answer = asked(host, asking, queued, SystemClock::elapsedRealtime, System::currentTimeMillis,\n"
                 + "                    (reply, at) -> keep(host, reply, at));"));
+        // One line, and only this one: its timing and outcome.
+        assertEquals(1, ask.split("Log\\.", -1).length - 1);
         assertTrue(ask.contains("android.util.Log.i(\"herdr-ops\", answer.timing.line() + \" (\"\n"
                 + "                    + answer.outcome.name().toLowerCase(java.util.Locale.ROOT) + \")\");"));
         for (String source : new String[] {feed, SourceText.of("UsageView")}) {

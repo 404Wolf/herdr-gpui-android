@@ -26,12 +26,12 @@ public final class HostPickTest {
     }
 
     @Test public void aSwitchInFlightHoldsEveryPickThenTheMachineOnScreenThenTrust() {
-        java.util.function.BooleanSupplier never = () -> { throw new AssertionError("offline asked too soon"); };
-        assertEquals(HostPick.Now.WAIT, HostPick.now(true, true, false, never));
-        assertEquals(HostPick.Now.HERE, HostPick.now(false, true, false, never));
-        assertEquals(HostPick.Now.TRUST_FIRST, HostPick.now(false, false, false, never));
-        assertEquals(HostPick.Now.OFFLINE, HostPick.now(false, false, true, () -> true));
-        assertEquals(HostPick.Now.CONNECT, HostPick.now(false, false, true, () -> false));
+        assertEquals(HostPick.Now.WAIT, HostPick.now(true, true, false));
+        assertEquals("another, trusted machine waits too", HostPick.Now.WAIT, HostPick.now(true, false, true));
+        assertEquals(HostPick.Now.HERE, HostPick.now(false, true, false));
+        assertEquals(HostPick.Now.HERE, HostPick.now(false, true, true));
+        assertEquals(HostPick.Now.TRUST_FIRST, HostPick.now(false, false, false));
+        assertEquals(HostPick.Now.GO, HostPick.now(false, false, true));
     }
 
     @Test public void aFailedSwitchShowsTheCacheOnlyWhenTheMachineWasUnreachable() {
@@ -48,19 +48,39 @@ public final class HostPickTest {
     @Test public void everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState() throws IOException {
         String gta = SourceText.terminal();
         int start = gta.indexOf("    void switchHost(SavedRemoteHost host, String pane, boolean picked) {");
-        String head = gta.substring(start, gta.indexOf("pendingShell.clear();", start));
-        // What a pick does is HostPick.now's (tested above); a waiting one is kept, not dropped.
-        assertTrue(head.contains("HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), "
-                + "!host.expectedFingerprint.isEmpty(),\n                () -> monitor != null && monitor.offline());"));
-        assertTrue(head.contains("if (now == HostPick.Now.WAIT) {\n"
+        String head = gta.substring(start, gta.indexOf("        switchingHost = true;", start));
+        // What a pick does is HostPick.now's (tested above); a waiting one is kept, not dropped. The
+        // machine switched from forgets its pending shell before the network is asked (it may throw).
+        assertTrue(head.contains("        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), "
+                + "!host.expectedFingerprint.isEmpty());\n"
+                + "        if (now == HostPick.Now.WAIT) {\n"
                 + "            // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.\n"
-                + "            hostPicks.keep(new HostPick(host.id, pane, picked, null));"));
-        assertTrue(head.contains("if (now == HostPick.Now.HERE) return;"));
-        // Every end of a switch runs the waiting pick (audit A3): a stale landing, every failure
-        // after HostPick.failed sorts it, and adoptHost.
-        String failed = SourceText.section(gta, "switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {",
-                "});");
-        assertTrue(failed.trim().endsWith("}\n                    runWaitingPick();"));
+                + "            hostPicks.keep(new HostPick(host.id, pane, picked, null));\n"
+                + "            note(HostPick.note(hostName(switchingTo), host.name));\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        if (now == HostPick.Now.HERE) return;\n"
+                + "        pendingShell.clear();\n"
+                + "        if (now == HostPick.Now.TRUST_FIRST) {\n"
+                + "            note(\"Trust \" + host.name + \" from Remote hosts first\");\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        if (monitor != null && monitor.offline()) {\n"
+                + "            // No network at all: no attempt to wait on, show it from the cache.\n"
+                + "            switchHostOffline(host, pane, picked);\n"
+                + "            return;\n"
+                + "        }\n"));
+        // Every end of a switch runs the waiting pick (audit A3): a stale landing, adoptHost, and
+        // every failure, which runs it in a finally so no arm HostPick.failed sorts it into skips it.
+        String failed = SourceText.code(SourceText.section(gta, "runOnUiThread(() -> {\n                    switchingHost = false;",
+                "                });"));
+        assertEquals("runOnUiThread(() -> {\n"
+                + "                    switchingHost = false;\n"
+                + "                    switchingTo = null;\n"
+                + "                    try {\n"
+                + "                        switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {",
+                failed.substring(0, failed.indexOf(" {", failed.indexOf("switch (")) + 2).replaceAll("\n\\s*\n", "\n"));
+        assertTrue(failed.trim().endsWith("} finally {\n                        runWaitingPick();\n                    }"));
         assertEquals(3, count(gta, "runWaitingPick();"));
         String pin = gta.substring(gta.indexOf("    void openPin(Pins.Pin pin)"), gta.indexOf("    volatile Pins.Pin pinAwaitingHello;"));
         assertTrue(pin.contains("hostPicks.keep(new HostPick(pin.profile, pin.key.address, true, pin));"));
