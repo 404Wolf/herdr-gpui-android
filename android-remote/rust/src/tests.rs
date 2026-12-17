@@ -760,3 +760,165 @@ fn generated_identity_is_an_openssh_ed25519_key_matching_its_public_line() {
     let (other, _) = generate_ed25519("phone").expect("generate");
     assert_ne!(*private, *other, "every key gets a fresh seed");
 }
+
+fn v4(last: u8) -> SocketAddr {
+    SocketAddr::from(([192, 0, 2, last], 22))
+}
+fn v6(last: u16) -> SocketAddr {
+    SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, last], 22))
+}
+
+#[test]
+fn dials_alternate_families_from_the_resolvers_first_and_stay_within_their_budget() {
+    assert_eq!(
+        dial_order(&[v6(1), v6(2), v4(1), v4(2)], 4),
+        [v6(1), v4(1), v6(2), v4(2)]
+    );
+    assert_eq!(dial_order(&[v4(1), v4(2), v6(1)], 3), [v4(1), v6(1), v4(2)]);
+    assert_eq!(dial_order(&[v4(1), v6(1), v4(2), v6(2)], 2), [v4(1), v6(1)]);
+    // One address: dialed again, as a lost first SYN would want.
+    assert_eq!(dial_order(&[v4(1)], 3), [v4(1); 3]);
+    assert_eq!(dial_order(&[v6(1), v4(1)], 3), [v6(1), v4(1), v6(1)]);
+    assert!(dial_order(&[], 3).is_empty());
+}
+
+/// Marks its flag when dropped: a dial's future, to see that a loser was stopped.
+struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_blackholed_first_address_gives_way_to_a_reachable_second_and_is_closed() {
+    let started = tokio::time::Instant::now();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopped.clone();
+    let won = race(dial_order(&[v6(1), v4(1)], 3), Duration::from_millis(250), move |address| {
+        // Only the blackholed dial marks the flag, when it is dropped.
+        let blackholed = (address == v6(1)).then(|| Dropped(flag.clone()));
+        async move {
+            if let Some(_held) = blackholed {
+                // Its SYNs vanish: it never answers.
+                std::future::pending::<()>().await;
+            }
+            Ok(address)
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(won, v4(1));
+    assert_eq!(started.elapsed(), Duration::from_millis(250));
+    assert!(stopped.load(Ordering::SeqCst), "the blackholed dial was left running");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_dial_still_wins_when_it_answers_first() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let won = race([v4(1), v4(2), v4(3)], Duration::from_millis(250), move |address| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            // The first answers at 400 ms; the second, begun at 250 ms, would take a second.
+            let takes = if address == v4(1) { 400 } else { 1_000 };
+            tokio::time::sleep(Duration::from_millis(takes)).await;
+            Ok(address)
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(won, v4(1));
+    assert_eq!(started.elapsed(), Duration::from_millis(400));
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "nothing more once one connected");
+}
+
+#[tokio::test(start_paused = true)]
+async fn dials_refused_at_once_go_out_back_to_back_and_the_last_error_is_kept() {
+    let started = tokio::time::Instant::now();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = tries.clone();
+    let error = race([v4(1), v4(2), v4(3)], Duration::from_millis(250), move |address| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Err::<(), _>(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                format!("refused {address}"),
+            ))
+        }
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    assert_eq!(error.to_string(), format!("refused {}", v4(3)));
+    assert_eq!(tries.load(Ordering::SeqCst), 3);
+    assert_eq!(started.elapsed(), Duration::ZERO, "no wait between dials that fail outright");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_fails_while_another_waits_starts_the_next_at_once() {
+    let started = tokio::time::Instant::now();
+    let won = race([v4(1), v4(2), v4(3)], Duration::from_millis(250), |address| async move {
+        if address == v4(1) {
+            std::future::pending::<()>().await;
+        }
+        if address == v4(2) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        Ok(address)
+    })
+    .await
+    .unwrap();
+    assert_eq!(won, v4(3));
+    // The second began at 250 ms and was refused at 300 ms: the third went then, not at 500 ms.
+    assert_eq!(started.elapsed(), Duration::from_millis(300));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hint_before_following_began_is_told_at_once_and_each_later_one_once() {
+    let hints = NetworkHints::default();
+    let subscribed = hints.subscribe();
+    // A change during the dial, before its endpoint follows: not lost.
+    hints.changed();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(follow(subscribed, stop.clone(), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async {}
+    }));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 1, "told again with no new hint");
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn hints_while_the_endpoint_is_being_told_are_kept_for_one_more() {
+    let hints = NetworkHints::default();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(follow(hints.subscribe(), stop.clone(), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        // The endpoint takes a while over each.
+        tokio::time::sleep(Duration::from_millis(100))
+    }));
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    // Two more while it takes the first: one more telling covers both.
+    hints.changed();
+    hints.changed();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+}

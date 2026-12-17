@@ -65,10 +65,11 @@ pub fn open(config: &str, credentials: &str, columns: u16, rows: u16) -> Result<
         .worker_threads(1)
         .enable_all()
         .build()?;
-    let ssh = runtime.block_on(herdr_remote_transport::connect(
+    let ssh = runtime.block_on(herdr_remote_transport::connect_following(
         &config,
         credentials,
         CancellationToken::new(),
+        remote::network_hints(),
     ))?;
     let shell = runtime.block_on(ssh.into_shell(TERM, u32::from(columns), u32::from(rows)))?;
     let exit = shell.exit();

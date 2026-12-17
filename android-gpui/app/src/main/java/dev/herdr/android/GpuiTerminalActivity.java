@@ -1028,6 +1028,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * herdr-link with the time since the outage began: what a device check reads. Main thread.
      */
     private List<LinkMachine.Effect> linkStep(LinkMachine.Event event) {
+        hintNetwork(event);
         if (machine == null || destroyed) return Collections.emptyList();
         // Elapsed real time: it counts deep sleep, so a parked session's minute is a real one.
         long now = SystemClock.elapsedRealtime();
@@ -1050,6 +1051,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (networks != null) networks.listen(after != LinkMachine.Phase.OFF_SCREEN);
         showLinkDown();
         return effects;
+    }
+
+    /**
+     * Tells every Iroh connection (sessions, a dial in flight, a raw shell) when {@code event}
+     * changed the phone's path, whatever LinkMachine makes of it. Main thread.
+     */
+    private void hintNetwork(LinkMachine.Event event) {
+        if (NETWORK_HINTS.changed(event)) RemoteNative.networkChanged();
     }
 
     /**
@@ -3469,6 +3478,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private volatile LinkMachine machine;
     /** The phone's network callbacks, as LinkMachine events. */
     private LinkNetworks networks;
+    /** The phone's network as Iroh was last told of it: one per process, as the native hints. */
+    private static final NetworkHints NETWORK_HINTS = new NetworkHints();
     /** LinkMachine's armed timers. Main thread. */
     private final java.util.EnumMap<LinkMachine.Timer, Runnable> linkTimers = new java.util.EnumMap<>(LinkMachine.Timer.class);
     /** Reconnect attempts in flight, by LinkMachine's number. Main thread. */
@@ -6116,13 +6127,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         takeSharedImages();
         // Herdr in front is Wolf looking at it (item 71): the attach that follows says so.
         markUsed();
+        if (networks == null) networks = new LinkNetworks(this, main, this::linkStep);
         if (machine == null && !launch.shell) {
             machine = new LinkMachine(new LinkLadder(new java.util.Random()::nextDouble));
-            networks = new LinkNetworks(this, main, this::linkStep);
         }
         loadFleetCache();
         updateHostSampling();
         if (launch.shell) {
+            // No link machine here, but an Iroh shell follows the phone's network all the same;
+            // a change while off screen is told on return.
+            hintNetwork(LinkMachine.Event.networks(networksNow()));
             synchronized (stateLock) {
                 if (connection != null) return;
             }
@@ -6191,6 +6205,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // attach (and size) a pane. A live session is parked for a minute (LinkMachine.PARK_MS):
         // back within it, the terminal is live at once.
         linkStep(LinkMachine.Event.background());
+        // A shell has no machine to stop the callbacks: nothing of it runs off screen.
+        if (machine == null && networks != null) networks.listen(false);
         // A machine switch still landing ends here too, wherever its worker is (see HostEpoch),
         // and so does a pick waiting on it: back on screen, the computer shown reconnects.
         long switching = hostEpoch.leave();

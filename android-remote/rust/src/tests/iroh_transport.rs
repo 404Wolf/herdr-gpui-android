@@ -105,7 +105,18 @@ impl IrohFixture {
         credentials: Credentials,
         token: CancellationToken,
     ) -> Result<Session> {
-        connect_with_target(config, credentials, token, self.target()).await
+        self.connect_following(config, credentials, token, &NetworkHints::default())
+            .await
+    }
+
+    async fn connect_following(
+        &self,
+        config: &Config,
+        credentials: Credentials,
+        token: CancellationToken,
+        hints: &NetworkHints,
+    ) -> Result<Session> {
+        connect_with_target(config, credentials, token, self.target(), hints.subscribe()).await
     }
 
     async fn session(&self) -> Session {
@@ -193,6 +204,49 @@ async fn iroh_bridge_preserves_binary_bytes_and_closes_on_drop() {
         .unwrap()
         .unwrap();
     assert_eq!(output, payload);
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
+        .await
+        .unwrap();
+    fixture.finish().await;
+}
+
+/// Network changes heard all through a dial and the session after it are
+/// told to the endpoint without holding either up.
+#[tokio::test]
+async fn an_iroh_session_follows_network_hints_through_its_dial_and_after() {
+    let fixture = IrohFixture::new().await;
+    let hints = NetworkHints::default();
+    let stop = CancellationToken::new();
+    let sending = hints.clone();
+    let ending = stop.clone();
+    let sender = tokio::spawn(async move {
+        while !ending.is_cancelled() {
+            sending.changed();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let session = fixture
+        .connect_following(
+            &fixture.ssh.config,
+            Credentials::password("public-test-password".into()),
+            CancellationToken::new(),
+            &hints,
+        )
+        .await
+        .unwrap();
+    let (socket, guard) = session.into_bridge("echo").await.unwrap().into_parts();
+    socket.set_nonblocking(true).unwrap();
+    let mut socket = tokio::net::UnixStream::from_std(socket).unwrap();
+    socket.write_all(b"moved").await.unwrap();
+    let mut output = [0; 5];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut output))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&output, b"moved");
+    stop.cancel();
+    sender.await.unwrap();
     drop(guard);
     tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
         .await
@@ -303,7 +357,8 @@ async fn missing_pin_or_prior_cancellation_never_starts_iroh_discovery() {
             &config,
             Credentials::password("unused".into()),
             CancellationToken::new(),
-            target
+            target,
+            NetworkHints::default().subscribe(),
         )
         .await,
         Err(Error::MissingFingerprint)
@@ -364,6 +419,7 @@ async fn iroh_bridge_shutdown_drains_before_its_dedicated_runtime_is_destroyed()
                         address,
                     })
                 },
+                NetworkHints::default().subscribe(),
             )
             .await
             .unwrap();
@@ -397,6 +453,7 @@ async fn iroh_session_shutdown_drains_before_its_dedicated_runtime_is_destroyed(
                         address,
                     })
                 },
+                NetworkHints::default().subscribe(),
             )
             .await
             .unwrap();
