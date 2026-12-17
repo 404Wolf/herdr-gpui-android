@@ -12,7 +12,7 @@ public final class ConnectorSplitTest {
     @Test public void switchesRunOnTheConnectorReconnectsOnTheirDialsPumpsOnTheWorker() throws Exception {
         String gta = SourceText.terminal();
         String switching = SourceText.section(gta, "    void switchHost(SavedRemoteHost host, String pane, boolean picked) {",
-                "private String awaitHostPane(");
+                "private HostLanding switchLanding(");
         assertTrue(switching.contains("connector.execute(() -> {"));
         assertFalse("a switch never waits on the pump's thread", switching.contains("worker.execute("));
         String reconnect = SourceText.section(gta, "publishCurrent(\"Reconnecting…\");", ".listed(DIAL_MS);");
@@ -24,8 +24,9 @@ public final class ConnectorSplitTest {
 
     // Source-text pin: docs/source-pins.md, "remote". Wiring, needs a device test.
     @Test public void aSwitchsWaitsAreBoundedTogether() throws Exception {
-        String wait = SourceText.section(SourceText.terminal(), "private String awaitHostPane(", "private void adoptHost(");
-        assertTrue("the activity only adapts HostLanding", wait.contains(".await(hostId, forcedPane, machineSwitch, readyWithinMs);"));
+        String wait = SourceText.section(SourceText.terminal(), "    void switchHost(SavedRemoteHost host, String pane, boolean picked) {",
+                "private HostLanding switchLanding(");
+        assertTrue("the activity only adapts HostLanding", wait.contains("landing.await(host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);"));
         assertTrue(HostLanding.LANDING_MS <= 30_000);
     }
 }

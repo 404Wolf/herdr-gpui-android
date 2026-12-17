@@ -78,4 +78,34 @@ public final class HostEpochTest {
         assertEquals(HostEpoch.Claim.CLOSE, fence.take(pick, SESSION));
         assertEquals("let go of", 0, fence.leave());
     }
+
+    /**
+     * Round 6: Back to hosts while the switch's result waits on the main thread runs it after
+     * finish() and before onPause: the claim is still ADOPT, but the finishing screen refuses
+     * the session (and closes it), so it is never shown.
+     */
+    @Test public void aSessionTheFinishingScreenRefusesIsClosedAndNeverShown() {
+        HostEpoch fence = new HostEpoch();
+        int pick = fence.now();
+        assertTrue(fence.hold(pick, SESSION));
+        List<String> steps = new ArrayList<>();
+        HostEpoch.decide(fence.take(pick, SESSION), () -> {
+            steps.add("close");
+            return false;
+        }, () -> steps.add("show"), () -> steps.add("close stale"));
+        assertEquals(List.of("close"), steps);
+    }
+
+    /** Accepted, it is adopted first and shown after; stale, closed; taken by the pause, left alone. */
+    @Test public void aSwitchIsShownOnlyAfterItsAdoption() {
+        List<String> steps = new ArrayList<>();
+        HostEpoch.decide(HostEpoch.Claim.ADOPT, () -> steps.add("adopt"), () -> steps.add("show"), () -> steps.add("close"));
+        assertEquals(List.of("adopt", "show"), steps);
+        steps.clear();
+        HostEpoch.decide(HostEpoch.Claim.CLOSE, () -> steps.add("adopt"), () -> steps.add("show"), () -> steps.add("close"));
+        assertEquals(List.of("close"), steps);
+        steps.clear();
+        HostEpoch.decide(HostEpoch.Claim.GONE, () -> steps.add("adopt"), () -> steps.add("show"), () -> steps.add("close"));
+        assertEquals(List.of(), steps);
+    }
 }

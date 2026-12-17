@@ -70,6 +70,25 @@ final class HostEpoch {
         return true;
     }
 
+    /**
+     * The main thread acts on {@code claim}: a current switch is adopted ({@code adopt}, false when
+     * the screen refuses it, finishing, and then closes it) and only then shown, so a session the
+     * screen rejects is never shown; a stale one is closed; one the pause took is left alone (the
+     * pause closes it).
+     */
+    static void decide(Claim claim, java.util.function.BooleanSupplier adopt, Runnable show, Runnable close) {
+        switch (claim) {
+            case ADOPT:
+                if (adopt.getAsBoolean()) show.run();
+                return;
+            case CLOSE:
+                close.run();
+                return;
+            case GONE:
+                return;
+        }
+    }
+
     /** The decision on {@code handle}, held for the switch begun at {@code token}; the fence lets go of it. */
     synchronized Claim take(int token, long handle) {
         if (held != handle) return Claim.GONE;

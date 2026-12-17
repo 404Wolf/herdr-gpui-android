@@ -2937,26 +2937,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 fenced = hostEpoch.hold(epoch, handle);
                 if (!fenced) throw new java.util.concurrent.CancellationException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
-                String chosen = awaitHostPane(handle, host.id, forcedPane, true, MACHINE_SWITCH_READY_MS, epoch);
+                final HostLanding landing = switchLanding(handle, epoch);
+                String chosen = landing.await(host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
+                final boolean parked = landing.parked();
                 final long readyHandle = handle;
                 final String readyPane = chosen;
                 runOnUiThread(() -> {
-                    switch (hostEpoch.take(epoch, readyHandle)) {
-                        case ADOPT:
-                            if (picked && readyPane.equals(forcedPane)) rail.requestRailReveal(host.id, readyPane);
-                            // The claim authorizes showing it: sized, focused, and attached
-                            // now on a core that parked the pick while it was hidden.
-                            RemoteNative.setVisible(readyHandle, true);
-                            adoptHost(host, readyHandle, readyPane);
-                            return;
-                        case CLOSE:
-                            // Picked something else meanwhile.
-                            RemoteNative.close(readyHandle);
-                            break;
-                        case GONE:
-                            // Left the screen meanwhile: onPause closed it.
-                            break;
+                    HostEpoch.Claim claim = hostEpoch.take(epoch, readyHandle);
+                    if (claim == HostEpoch.Claim.ADOPT && picked && readyPane.equals(forcedPane)) {
+                        rail.requestRailReveal(host.id, readyPane);
                     }
+                    // Shown (sized, focused; attached now on a core that parked the pick while it
+                    // was hidden) only once it is this screen's connection: a finishing screen
+                    // closes it unshown. A pick parked lands, or falls back, once shown.
+                    HostEpoch.decide(claim, () -> adoptHost(host, readyHandle, readyPane), () -> {
+                        RemoteNative.setVisible(readyHandle, true);
+                        if (parked) settleParked(host, landing, readyPane);
+                    }, () -> RemoteNative.close(readyHandle));
+                    if (claim == HostEpoch.Claim.ADOPT) return;
                     switchingHost = false;
                     switchingTo = null;
                     runWaitingPick();
@@ -3029,17 +3027,30 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** How long a reconnect attempt may take to reach the host's list. */
     private static final long DIAL_MS = 8_000;
 
-    /** Where a new session lands (HostLanding), on this phone's native session and saved panes. */
-    private String awaitHostPane(long handle, String hostId, String forcedPane, boolean machineSwitch,
-            long readyWithinMs) throws Exception {
-        return hostLanding(handle).await(hostId, forcedPane, machineSwitch, readyWithinMs);
+    /**
+     * Where a switch's new session lands (HostLanding), on this phone's native session and saved
+     * panes; begun at {@code epoch}, it focuses nothing once that is stale.
+     */
+    private HostLanding switchLanding(long handle, int epoch) {
+        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, focus));
     }
 
-    /** As above, for a switch begun at {@code epoch}: it focuses nothing once that is stale. */
-    private String awaitHostPane(long handle, String hostId, String forcedPane, boolean machineSwitch,
-            long readyWithinMs, int epoch) throws Exception {
-        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, focus))
-                .await(hostId, forcedPane, machineSwitch, readyWithinMs);
+    /**
+     * A switch whose pick waited to be shown (HostLanding.parked), now adopted and shown: sees
+     * the pick land, or, refused, falls back as a refused switch does (its Deacon), remembering
+     * only a pane that attached. Main thread; the wait runs on the connector.
+     */
+    private void settleParked(SavedRemoteHost host, HostLanding landing, String pane) {
+        connector.execute(() -> {
+            try {
+                landing.settle(host.id, pane, true);
+            } catch (HostLanding.Refused refused) {
+                runOnUiThread(() -> note(host.name + " refused that terminal: " + refused.reason));
+            } catch (Exception | LinkageError ended) {
+                // The session ended, or the screen was left: the link owns what follows.
+                android.util.Log.i("herdr-link", "switch to " + host.name + " did not settle: " + ended);
+            }
+        });
     }
 
     private HostLanding hostLanding(long handle) {
@@ -3066,10 +3077,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return new HostLanding(link, memory, SystemClock::uptimeMillis, Thread::sleep);
     }
 
-    private void adoptHost(SavedRemoteHost host, long handle, String pane) {
+    /** Makes session {@code handle} this screen's connection; false when finishing (then it is closed). */
+    private boolean adoptHost(SavedRemoteHost host, long handle, String pane) {
         if (destroyed || isFinishing()) {
             RemoteNative.close(handle);
-            return;
+            return false;
         }
         Connection next;
         synchronized (stateLock) {
@@ -3126,6 +3138,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A landed reconnect or a finished switch: live (parked, if it finished off screen).
         linkStep(LinkMachine.Event.adopted(handle));
         runWaitingPick();
+        return true;
     }
 
     /** The pick kept while a switch ran (HostPick.Queue): the latest one. */
