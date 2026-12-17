@@ -150,8 +150,8 @@ spelling of code, not what it does. No new ones: write a behaviour test (above) 
 The ones left are listed in [`docs/source-pins.md`](docs/source-pins.md) by theme, with the
 behaviour test that should replace each. The migrated ones read source through
 `testing/SourceText` and carry a comment pointing to their entry, so
-`grep -rn 'SourceText\.' app/src/test` finds them. Pins in files that other open work owns
-still use `TerminalSource` or their own readers; the ledger's last section lists those files.
+`grep -rn 'SourceText\.' app/src/test` finds them. Pins not yet migrated still use
+`TerminalSource` or their own readers; the ledger's last section lists those files.
 Remove a pin together with its ledger entry once its replacement lands.
 
 Rules that hold for every line of the app, such as the minimum API level or "no toasts", are
