@@ -122,8 +122,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     });
     /** A reconnect's attempts: at most {@link LinkMachine#MAX_RACERS} opening at once. */
     private final LinkDials dials = new LinkDials(LinkMachine.MAX_RACERS);
-    /** Closes cancelled attempts' sessions: never on the main thread (closing takes their locks). */
-    private final java.util.concurrent.ExecutorService linkCloser = java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+    /**
+     * Closes cancelled attempts' sessions and waits for their native work to end: never on the
+     * main thread (closing takes their locks). A thread each, so one slow exit holds up no other close.
+     */
+    private final java.util.concurrent.ExecutorService linkCloser = java.util.concurrent.Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(task, "herdr-link-close");
         thread.setDaemon(true);
         return thread;
@@ -1120,7 +1123,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      */
     private void dialAttempt(int id) {
         final String hostId = currentHostId;
-        final LinkAttempt attempt = new LinkAttempt(SystemClock.elapsedRealtime(), linkCloser, RemoteNative::close);
+        final LinkAttempt attempt = new LinkAttempt(SystemClock.elapsedRealtime(), linkCloser, RemoteNative::close,
+                GpuiTerminalActivity::awaitNativeExit);
         attempts.put(id, attempt);
         clearLinkProblem();
         publishCurrent("Reconnecting…");
@@ -1158,7 +1162,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     else attempt.cancel();
                 });
             } catch (Exception | LinkageError failure) {
-                if (handle != 0) RemoteNative.close(handle);
+                // Its slot is kept until that session's native work has ended, as a cancel's is.
+                attempt.discard(handle);
                 attempt.cancel();
                 android.util.Log.i("herdr-link", "#" + id + " failed after "
                         + (SystemClock.elapsedRealtime() - attempt.startedAt) + " ms: " + failure);
@@ -1167,6 +1172,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 });
             }
         });
+    }
+
+    /** The most a dial's slot waits for a closed session's native work to end. */
+    private static final long NATIVE_EXIT_MS = 30_000;
+
+    /** Waits for session {@code handle}'s native work to end; false (logged) when it is still running. */
+    private static boolean awaitNativeExit(long handle) {
+        if (RemoteNative.awaitExit(handle, NATIVE_EXIT_MS)) return true;
+        android.util.Log.w("herdr-link", "session " + handle + " still running "
+                + NATIVE_EXIT_MS + " ms after its close; its dial slot is freed");
+        return false;
     }
 
     /** The attempt that won: lands it on the pane last shown there, and adopts it. Main thread. */

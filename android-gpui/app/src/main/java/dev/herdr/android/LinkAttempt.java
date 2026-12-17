@@ -3,6 +3,7 @@ package dev.herdr.android;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
 
 /**
  * A reconnect attempt's session, from its dial until it is adopted or closed. Its handle is
@@ -10,15 +11,22 @@ import java.util.function.LongConsumer;
  * exactly once; a cancel before its turn means it never opens one ({@link LinkDials}).
  *
  * <p>Its lifetime is what {@link LinkDials} counts: it begins when its dial gets a slot and
- * ends once it owns no session, none of its sessions is still closing, and none of its work
- * runs. A cancel alone does not end it: the native close on {@code closer} does, when it
- * returns. Handing the session over ({@link #take}) ends it too: the session is the terminal's.
+ * ends once it owns no session, none of its sessions' native work still runs, and none of its
+ * own work runs. Neither a cancel nor the native close's return ends it: a close only asks the
+ * session to stop, and its thread (runtime, transport, resolver) ends later; the lifetime ends
+ * when {@code exited} says that thread has ended. Handing the session over ({@link #take}) ends
+ * it too: the session is the terminal's.
  */
 final class LinkAttempt {
     final long startedAt;
     /** Where a session is closed: off the main thread in the app (closing takes the session's locks). */
     private final Executor closer;
     private final LongConsumer close;
+    /**
+     * Waits for a closed session's native work to end: true once it has, false when it gave up
+     * waiting (a native worker wedged for that long frees its slot rather than block every dial).
+     */
+    private final LongPredicate exited;
     private SavedRemoteHost host;
     private long handle;
     private boolean cancelled;
@@ -27,10 +35,11 @@ final class LinkAttempt {
     /** Run once when its lifetime ends; null before it began and after it ended. */
     private Runnable ended;
 
-    LinkAttempt(long startedAt, Executor closer, LongConsumer close) {
+    LinkAttempt(long startedAt, Executor closer, LongConsumer close, LongPredicate exited) {
         this.startedAt = startedAt;
         this.closer = closer;
         this.close = close;
+        this.exited = exited;
     }
 
     /** Whether it was cancelled: then nothing more may be started for it. Any thread. */
@@ -76,10 +85,30 @@ final class LinkAttempt {
             handle = 0;
         }
         if (closing <= 0) return;
-        // Still held (as owned until now) until the native close returns.
+        // Still held (as owned until now) until its native work has ended.
+        closeHeld(closing);
+    }
+
+    /**
+     * A session its dial opened but could not {@link #publish} (cancelled meanwhile): closed
+     * like its own, and its lifetime lasts until that session's native work has ended. Called
+     * by the dial's work, which still holds the lifetime.
+     */
+    void discard(long opened) {
+        if (opened <= 0) return;
+        synchronized (this) {
+            holds++;
+        }
+        closeHeld(opened);
+    }
+
+    /** Closes {@code handle}, then releases the hold it kept once its native work ended. */
+    private void closeHeld(long handle) {
         Runnable closeIt = () -> {
             try {
-                close.accept(closing);
+                close.accept(handle);
+                // Bounded by the caller: past its wait the slot is freed all the same.
+                exited.test(handle);
             } finally {
                 release();
             }

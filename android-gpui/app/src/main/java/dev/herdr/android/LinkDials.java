@@ -11,9 +11,9 @@ import java.util.concurrent.TimeUnit;
  * Where reconnect attempts do their real work (reading the saved host and key, opening the
  * native session, waiting for its list, landing it), and what bounds their sessions: at most
  * {@code slots} attempts are alive at once, counted from a dial's start to the moment its
- * session's native close has returned (or it was handed over, or it never opened one; see
- * {@link LinkAttempt}). A burst of network callbacks never has more sessions open than the
- * machine has racers, however slow a close is. A dial waits for a slot in a queue that a cancel
+ * session's native work has ended after its close (or it was handed over, or it never opened
+ * one; see {@link LinkAttempt}). A burst of network callbacks never has more sessions running
+ * than the machine has racers, however slow a session is to stop. A dial waits for a slot in a queue that a cancel
  * takes it out of, so a cancelled dial never starts and never waits there; the work itself
  * checks again just before it opens a session ({@link LinkAttempt#cancelled()}).
  */
