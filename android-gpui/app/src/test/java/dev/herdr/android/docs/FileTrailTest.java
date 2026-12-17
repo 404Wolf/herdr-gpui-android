@@ -29,8 +29,9 @@ public final class FileTrailTest {
 
     @Test public void aDeepWalkKeepsItsNewestSteps() {
         FileTrail<Integer> trail = new FileTrail<>();
-        for (int depth = 0; depth < FileTrail.MAX + 5; depth++) trail.enter(depth);
-        for (int depth = FileTrail.MAX + 4; depth >= 5; depth--) assertEquals(Integer.valueOf(depth), trail.back());
+        // 32 steps are kept: 37 entries walk back to the sixth.
+        for (int depth = 0; depth < 37; depth++) trail.enter(depth);
+        for (int depth = 36; depth >= 5; depth--) assertEquals(Integer.valueOf(depth), trail.back());
         assertNull("the five oldest were dropped", trail.back());
     }
 }

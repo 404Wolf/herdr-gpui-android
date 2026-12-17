@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -166,5 +167,21 @@ public final class HeldScrollEntryTest {
         unattached.pane.ready = true;
         assertFalse(HeldScroll.entry(unattached, 4));
         assertTrue(unattached.went.isEmpty());
+    }
+
+    // Source-text pin: docs/source-pins.md, "held". Wiring, needs a device test.
+    @Test public void theActivityForwardsTheDragsAndTheFlingsStepsUnchanged() {
+        // The tests above drive HeldScroll.entry with a fake screen; this is the activity's side:
+        // every signed step reaches entry as it came, and each sink is the screen's own.
+        String terminal = SourceText.terminal();
+        String scroll = SourceText.code(SourceText.body(terminal, "requestScroll"));
+        assertEquals("return HeldScroll.entry(scrollScreen, lines);", scroll.substring(scroll.indexOf('{') + 1,
+                scroll.lastIndexOf('}')).trim());
+        String screen = SourceText.section(terminal, "private final HeldScroll.Screen<Connection> scrollScreen", "};");
+        assertTrue(screen.contains("public boolean held(int lines) { return scrollHeld(lines, false); }"));
+        assertTrue(screen.contains("public boolean live(Connection pane, int lines) { return scrollLive(pane, lines); }"));
+        assertTrue(screen.contains("public boolean local(Connection pane, int lines) { return scrollLocalOnly(pane, lines); }"));
+        assertTrue("the fling", terminal.contains("boolean atEdge = step != 0 && !requestScroll(step);"));
+        assertTrue("the drag", terminal.contains("scrollFraction -= lines;\n                    requestScroll(lines);"));
     }
 }
