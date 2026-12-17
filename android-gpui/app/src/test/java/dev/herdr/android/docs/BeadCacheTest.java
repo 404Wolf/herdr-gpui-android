@@ -1,6 +1,7 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -114,6 +115,18 @@ public final class BeadCacheTest {
         assertEquals(160, read.byProject.get("store9").beads.size());
     }
 
+    /** A read too large to keep in any form says so: nothing is kept, and the reader is told. */
+    @Test public void aReadTooLargeToKeepIsRefusedAndSaysSo() {
+        BeadCache cache = new BeadCache(new File("/nonexistent/never-written"));
+        StringBuilder huge = new StringBuilder();
+        while (huge.length() <= BeadCache.MAX_CHARS) huge.append("plan ");
+        String key = BeadCache.key("host", "factory", "x-1");
+        assertFalse(cache.put(key, new BeadCache.Entry(huge.toString(), 5_000, ""), Runnable::run));
+        assertNull(cache.get(key));
+        assertTrue(cache.put(key, new BeadCache.Entry(READ, 5_000, ""), Runnable::run));
+        assertNotNull(cache.get(key));
+    }
+
     /** A bead read over the cap is kept (its plan first) rather than dropped and read again every second. */
     @Test public void aBigBeadReadIsKeptNotReadAgainForever() {
         BeadCache cache = new BeadCache(new File("/nonexistent/never-written"));
@@ -127,7 +140,7 @@ public final class BeadCacheTest {
     }
 
     @Test public void anOpenBeadIsReadAgainWhenNoneIsKeptItIsOldOrItsStoreMoved() {
-        long fresh = PanelModel.BEAD_FRESH_MS, now = 1_000_000;
+        long fresh = BeadReads.BEAD_FRESH_MS, now = 1_000_000;
         BeadCache.Entry young = new BeadCache.Entry("{}", now - fresh, "fp1");
         BeadCache.Entry old = new BeadCache.Entry("{}", now - fresh - 1, "fp1");
         assertTrue("nothing kept", BeadCache.Entry.stale(null, true, now, fresh, ""));
@@ -141,7 +154,7 @@ public final class BeadCacheTest {
     }
 
     @Test public void aBeadInViewIsReadAheadOncePerOpenWhenItsKeptReadIsOld() {
-        long ahead = PanelModel.PREFETCH_MS, now = 10_000_000;
+        long ahead = BeadReads.PREFETCH_MS, now = 10_000_000;
         assertTrue("nothing kept", BeadCache.Entry.readAhead(null, false, now, ahead));
         assertFalse("once per open", BeadCache.Entry.readAhead(null, true, now, ahead));
         assertFalse("kept recently", BeadCache.Entry.readAhead(new BeadCache.Entry("{}", now - ahead + 1, ""), false, now, ahead));
