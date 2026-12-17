@@ -550,6 +550,19 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_close(
     remote::close(handle as u64);
 }
 
+/// The phone shows (true) or parks (false) this session: see [`remote::set_visible`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_setVisible(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    visible: jboolean,
+) {
+    // A session already closed has nothing to show or hide.
+    let _ = remote::set_visible(handle as u64, visible != 0);
+}
+
 /// Wolf used the phone (item 71): see [`remote::used`]. Cheap: an atomic store.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

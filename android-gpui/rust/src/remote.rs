@@ -11,7 +11,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -404,7 +404,7 @@ pub(crate) struct Session {
     pub(crate) heard: Heard,
     /// Whether the phone shows this session: only a visible viewer may size
     /// the pane's grid (core_session's `Claim`).
-    pub(crate) visible: std::sync::atomic::AtomicBool,
+    pub(crate) visible: AtomicBool,
     /// Wolf's uses of the phone this session reports (item 71): the phone's
     /// own [`USE`], which every session shares, since one person holds one
     /// phone (a host switched to just now was just used). Tests give each
@@ -422,6 +422,10 @@ pub(crate) struct Heard {
     /// Bytes of pane output received so far (every pane this session showed):
     /// the phone checkpoints the pane on screen only while this moves.
     output: AtomicU64,
+    /// An operation the phone asked for (a command on the machine, a file
+    /// put, a transcript read, discovery) is waiting on the core, which may
+    /// say nothing until it answers: silence then is not a dead link.
+    busy: AtomicBool,
 }
 impl Default for Heard {
     fn default() -> Self {
@@ -429,10 +433,26 @@ impl Default for Heard {
             born: Instant::now(),
             at_ms: AtomicU64::new(0),
             output: AtomicU64::new(0),
+            busy: AtomicBool::new(false),
         }
     }
 }
+/// Marks a session [`Heard::busy`] while it lives.
+pub(crate) struct Busy<'a>(&'a Heard);
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Relaxed);
+    }
+}
 impl Heard {
+    /// Busy until the returned guard drops: the phone's silence check waits.
+    pub(crate) fn busy(&self) -> Busy<'_> {
+        self.busy.store(true, Ordering::Relaxed);
+        Busy(self)
+    }
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::Relaxed)
+    }
     pub(crate) fn printed(&self, bytes: usize) {
         self.output.fetch_add(bytes as u64, Ordering::Relaxed);
     }
@@ -607,7 +627,7 @@ pub fn connect_credentials_grid(
         commands: tx,
         focus: Mutex::new(None),
         heard: Heard::default(),
-        visible: std::sync::atomic::AtomicBool::new(true),
+        visible: AtomicBool::new(true),
         uses: &USE,
     });
     let worker = owner.clone();
@@ -928,6 +948,7 @@ pub fn poll(id: u64, _since: u64, _mirror: bool) -> Result<String> {
         view
     };
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
+    view["busy"] = json!(owner.heard.is_busy());
     Ok(view.to_string())
 }
 #[cfg(feature = "android-ui")]
@@ -981,6 +1002,7 @@ pub fn poll_terminal(
             "fetch": view["fetch"],
             "local_offset": local_offset,
             "quiet_ms": owner.heard.quiet_ms(),
+            "busy": owner.heard.is_busy(),
             "output": owner.heard.output(),
         })
         .to_string());
@@ -990,6 +1012,7 @@ pub fn poll_terminal(
     view["painted"] = json!(state.painted);
     view["local_offset"] = json!(local_offset);
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
+    view["busy"] = json!(owner.heard.is_busy());
     view["output"] = json!(owner.heard.output());
     Ok(view.to_string())
 }

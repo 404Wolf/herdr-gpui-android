@@ -35,6 +35,11 @@ final class RemoteNative {
      * key, typing, Herdr in front, the keyboard or a fold. Cheap; any thread.
      */
     static native void used();
+    /**
+     * Whether the session's terminal is on screen: a hidden one (parked off screen) gives up its
+     * pane's size and focus without detaching, and is shown again with a fresh size.
+     */
+    static native void setVisible(long handle, boolean visible);
     /** Paints the native body and returns metadata only; zero tokens refresh frame/navigation. */
     static native String pollTerminal(long handle, long sinceRevision, long sinceChromeRevision,
             long generation, String hostId, String shortcuts);

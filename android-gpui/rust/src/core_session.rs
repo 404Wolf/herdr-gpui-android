@@ -2354,7 +2354,10 @@ fn serve(
         for _ in 0..64 {
             let next = connection.held.take().map_or_else(|| commands.try_recv(), Ok);
             match next {
+                // What the phone asked for may keep the core quiet until it answers:
+                // the phone's silence check waits while it runs (Heard::busy).
                 Ok(Operation::Discover(reply)) => {
+                    let _busy = owner.heard.busy();
                     let _ = reply.send(connection.discover());
                 }
                 Ok(Operation::Action(action, reply, until)) => {
@@ -2363,14 +2366,17 @@ fn serve(
                     if until.is_some_and(|until| Instant::now() >= until) {
                         let _ = reply.send(Err(Error::Busy));
                     } else {
+                        let _busy = owner.heard.busy();
                         let _ = reply.send(connection.action(&action, cols, rows));
                     }
                 }
                 Ok(Operation::Put(file, reply)) => {
+                    let _busy = owner.heard.busy();
                     let _ = reply.send(connection.put(&file));
                 }
                 Ok(Operation::Compose(compose, reply)) => connection.compose(compose, &reply)?,
                 Ok(Operation::Read(request, reply)) => {
+                    let _busy = owner.heard.busy();
                     let _ = reply.send(connection.read_transcript(&request, commands));
                 }
                 Ok(Operation::Frame(channel, kind, bytes)) if channel == connection.channel => {
@@ -3997,6 +4003,32 @@ mod connection_tests {
         assert!(seen.iter().any(|(method, _)| method == "terminal.run"), "{seen:?}");
     }
 
+    /// A command on the machine may keep the core silent until it answers: the session
+    /// says it is busy meanwhile, so the phone's silence check does not replace a live
+    /// link, and stops saying so once the answer is in.
+    #[test]
+    fn a_running_action_marks_the_session_busy_until_it_answers() {
+        let (commands, rx) = mpsc::sync_channel(256);
+        let owner = operation_owner(commands);
+        let watched = owner.clone();
+        let seen_busy = Arc::new(Mutex::new(Vec::new()));
+        let busy_log = seen_busy.clone();
+        let answer = move |method: &str, _: &Value, _: usize| -> std::result::Result<Value, &'static str> {
+            lock(&busy_log).push((method.to_owned(), watched.heard.is_busy()));
+            Ok(match method {
+                "terminal.run" => json!({"address":"t9"}),
+                "terminal.attach" => json!({"channel":2}),
+                other => base_answer(other),
+            })
+        };
+        let (result, _) = operation_on(&owner, rx, &[], |tx| Operation::Action("tab.new".into(), tx, None), answer);
+        assert!(result.is_ok(), "{result:?}");
+        let seen = lock(&seen_busy).clone();
+        assert!(seen.iter().any(|(method, busy)| method == "terminal.run" && *busy), "{seen:?}");
+        assert!(seen.iter().any(|(method, busy)| method == "events.subscribe" && !*busy), "{seen:?}");
+        assert!(!owner.heard.is_busy(), "still busy after the answer");
+    }
+
     /// As `action_against`, for any operation the worker takes.
     fn operation_against(
         make: impl FnOnce(mpsc::SyncSender<Result<String>>) -> Operation,
@@ -4011,19 +4043,35 @@ mod connection_tests {
         make: impl FnOnce(mpsc::SyncSender<Result<String>>) -> Operation,
         answer: impl Fn(&str, &Value, usize) -> std::result::Result<Value, &'static str> + Send + 'static,
     ) -> (Result<String>, Vec<(String, Value)>) {
-        let (phone, mut core) = UnixStream::pair().unwrap();
-        core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let (commands, rx) = mpsc::sync_channel(256);
-        let owner = Arc::new(Session {
+        operation_on(&operation_owner(commands), rx, features, make, answer)
+    }
+
+    /// A session for [`operation_on`], fed by `commands`.
+    fn operation_owner(commands: mpsc::SyncSender<Operation>) -> Arc<Session> {
+        Arc::new(Session {
             id: 0,
             state: Mutex::new(State::new(json!({"revision":0,"panes":[]}))),
             cancel: CancellationToken::new(),
-            commands: commands.clone(),
+            commands,
             focus: Mutex::new(None),
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
-        });
+        })
+    }
+
+    /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).
+    fn operation_on(
+        owner: &Arc<Session>,
+        rx: mpsc::Receiver<Operation>,
+        features: &'static [&'static str],
+        make: impl FnOnce(mpsc::SyncSender<Result<String>>) -> Operation,
+        answer: impl Fn(&str, &Value, usize) -> std::result::Result<Value, &'static str> + Send + 'static,
+    ) -> (Result<String>, Vec<(String, Value)>) {
+        let (phone, mut core) = UnixStream::pair().unwrap();
+        core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let commands = owner.commands.clone();
         let worker = owner.clone();
         let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, true, rx));
         let seen = Arc::new(Mutex::new(Vec::new()));
