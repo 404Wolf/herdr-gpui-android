@@ -259,14 +259,11 @@ The report records the actual decor, available content, SurfaceView and control
 bounds, font scale, native header/glyph measurements, and enumerated emulator
 keyboard mapping. PNGs still need visual inspection for clipping and glyph quality.
 
-Host-only display policy checks can be run without Android or JSON dependencies:
+The display policy itself is checked without Android by the JVM unit tests, and the package
+configuration by a host script:
 
 ```sh
-mkdir -p vm-tests/build/host-display-tests
-javac -d vm-tests/build/host-display-tests \
-  app/src/main/java/dev/herdr/android/GpuiDisplayOptions.java \
-  tests/dev/herdr/android/GpuiDisplayOptionsSelfTest.java
-java -cp vm-tests/build/host-display-tests dev.herdr.android.GpuiDisplayOptionsSelfTest
+./gradlew --no-daemon :app:testDebugUnitTest --tests '*GpuiDisplayOptionsTest'
 python3 vm-tests/test-package-config.py
 ```
 

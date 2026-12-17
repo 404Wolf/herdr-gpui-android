@@ -78,6 +78,19 @@ A pin is retired in one of three ways:
 | `RailDragTest.aStillFingerAtAnEdgeKeepsScrollingAndTheTargetFollows` (pinned `viewY = e.getY() - scroll.getScrollY();`, the frame's step, landing point and stop, and no `lastY`) | (a) `RailDrag.Finger` keeps the finger in the viewport's terms, unrounded: `RailDragTest.aStillFingerAtAnEdgeKeepsScrollingAndTheTargetFollows` holds a finger still at each edge through a scrolling rail (the same speed every frame, the landing point following the rows, a stop at the list's end), exactly at the top edge (still over the rail) and a subpixel above it (not), and between pixels (speed and landing unrounded). The event's path into it stays pinned, verbatim: `RailDragTest.theDragAndEachFrameAskTheFinger` (the listener registered, `onDrag`'s head through the location case with nothing ahead of the switch, no `lastY`, the exit and end, `autoScroll`'s frame, the 48 dp edge and 18 dp speed). |
 | `PinnedSectionTest.theActivityWiresTheButtonTheSectionTheObserveAndTheOpen`, the open's order (`Pins.verify` before `focusRemotePane`, an ended pin `ENDED`) | (a) `PinsRail.opening`, asking a `PinsRail.Screen` in the tap's old order (the machine read again at the hello's check, the link's state last): `PinnedSectionTest.aPinOpensOnlyAsTheVeryTerminalOnTheMachineOnScreenElseOnItsOwn`. On the machine on screen (an equal key, not the same object) a listed pin is verified once and opens only on `GO`; a gone or replaced pin is refused `ENDED` with a list that fails if asked, the link open or closed; else a switch under way keeps it, its own saved host open with no machine yet waits for the hello (one said between the two reads does not), and anything else goes to its own machine. The call site stays pinned, verbatim, as wiring: `openPin` from its read of the connection to the switch to the pin's saved host, notes with words of their own compared without them, and the activity handing `rail::openPin` to `PinsRail`. Whether a switch's arrival verifies the pin is not covered (it was not before). |
 
+### Hand-run self-tests
+
+`android-gpui/tests/*SelfTest.java` were `main` programs compiled with raw `javac`. CI ran one of
+them (`tests/run-ime.sh`). The other three ran nowhere: two no longer compiled, and the third's
+font checks no longer held. They are JUnit tests now, and `tests/` is gone.
+
+| Was | Now |
+| --- | --- |
+| `ImeEditorActionSelfTest` (`tests/run-ime.sh`, CI's *Host regressions*) | `dev.gpui.mobile.ImeEditorActionTest`, the same cases. |
+| `GpuiDisplayOptionsSelfTest` | `GpuiDisplayOptionsTest` (+4). Its font range and floor were from before c971f940 (9 to 24 pt, floor 9); the tests use today's. |
+| `RemoteProfilesSelfTest` | `RemoteProfilesTest`: trust only explicit, revisions, stale and deleted edits refused, unsafe fields refused. Dropped: default quick commands on a new profile (a new profile has none now) and the made-up Iroh endpoint (`SavedRemoteHostTest` covers Iroh profiles). |
+| `GpuiBridgeSelfTest` | `TerminalBridgeTest`: shortcuts, titles, hardware characters, the shortcut tap gate, the launch grant. Dropped: `quickCommand` (gone from `GpuiTerminalProtocol`), and parsing commands and replies (`command`, `screen`, `requireAck`), which use `android.util.JsonReader` and need a device test. The grant no longer refuses the pane id `../other` (a pane id is checked for its characters only); the test refuses a space and 129 characters instead. |
+
 The five old `HeldScrollEntryTest` cases compiled the activity's `requestScroll` and `heldFrame`
 verbatim with the JDK's compiler and loaded them by reflection.
 
