@@ -127,7 +127,7 @@ public final class BeadCacheTest {
     }
 
     @Test public void anOpenBeadIsReadAgainWhenNoneIsKeptItIsOldOrItsStoreMoved() {
-        long fresh = WorkPanel.BEAD_FRESH_MS, now = 1_000_000;
+        long fresh = PanelModel.BEAD_FRESH_MS, now = 1_000_000;
         BeadCache.Entry young = new BeadCache.Entry("{}", now - fresh, "fp1");
         BeadCache.Entry old = new BeadCache.Entry("{}", now - fresh - 1, "fp1");
         assertTrue("nothing kept", BeadCache.Entry.stale(null, true, now, fresh, ""));
@@ -141,7 +141,7 @@ public final class BeadCacheTest {
     }
 
     @Test public void aBeadInViewIsReadAheadOncePerOpenWhenItsKeptReadIsOld() {
-        long ahead = WorkPanel.PREFETCH_MS, now = 10_000_000;
+        long ahead = PanelModel.PREFETCH_MS, now = 10_000_000;
         assertTrue("nothing kept", BeadCache.Entry.readAhead(null, false, now, ahead));
         assertFalse("once per open", BeadCache.Entry.readAhead(null, true, now, ahead));
         assertFalse("kept recently", BeadCache.Entry.readAhead(new BeadCache.Entry("{}", now - ahead + 1, ""), false, now, ahead));

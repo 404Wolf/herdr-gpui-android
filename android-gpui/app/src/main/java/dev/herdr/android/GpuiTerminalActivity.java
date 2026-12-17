@@ -6775,7 +6775,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * front, the keyboard showing and a fold or turn call it too.
      */
     private void markUsed() {
-        if (launch == null || launch.shell || !hostStarted) return;
+        if (!GpuiLaunch.Session.reportsUse(launch, hostStarted)) return;
         RemoteNative.used();
     }
 

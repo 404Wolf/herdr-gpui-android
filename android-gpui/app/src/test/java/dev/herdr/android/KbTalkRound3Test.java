@@ -1,10 +1,10 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.DictationEngine;
+import dev.herdr.android.testing.SourceText;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -18,11 +18,6 @@ import org.junit.Test;
 public final class KbTalkRound3Test {
     private static final GhostText.Colors COLORS = new GhostText.Colors(
             0xffB2CCD6, 0xff4A4A4A, 0xffFFCB6B, 0xff000000, 0xffEEFFFF, 0xffF07178, 0xff82AAFF);
-
-    private static String source(String name) throws Exception {
-        return new String(Files.readAllBytes(new File("src/main/java/dev/herdr/android/" + name + ".java").toPath()),
-                StandardCharsets.UTF_8);
-    }
 
     /** What the composer hands the native bridge for one dictation state, as JSON (ghost_bridge.rs parses it). */
     private static String bridgeJson(DictationEngine.State s, int queued, boolean expanded, boolean attach, boolean undo, int cols) {
@@ -135,13 +130,23 @@ public final class KbTalkRound3Test {
         assertEquals("x a b", again.dictationCancelled());
     }
 
-    @Test public void switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft() throws Exception {
-        String bar = source("ComposerBar");
-        int from = bar.indexOf("} else if (switched && dictating()) {");
-        assertTrue(from > 0);
-        String branch = bar.substring(from, bar.indexOf("drafts.setHost(", from));
-        assertTrue(branch.contains("drafts.dictationCancelled()"));
-        assertFalse(branch.contains("drafts.dictationEnded()"));
+    // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
+    @Test public void switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft() {
+        // Either way a pane switch goes on (the session kept, or cancelled), the partial leaves the
+        // draft it was spoken into; where its final or last words land is DictationRouting's
+        // (DictationRoutingTest).
+        String setPane = SourceText.code(SourceText.section(SourceText.of("ComposerBar"),
+                "        if (switched && keepsAcrossPaneSwitch(dictationState)) {", "        if (!drafts.setHost("))
+                .replaceAll("(\n[ \t]*)+\n", "\n");
+        assertEquals("        if (switched && keepsAcrossPaneSwitch(dictationState)) {\n"
+                + "            if (recording(dictationState)) dictation.stop();\n"
+                + "            drafts.dictationCancelled();\n"
+                + "        } else if (switched && dictating()) {\n"
+                + "            dictation.cancel();\n"
+                + "            setDictationState(DictationEngine.State.IDLE);\n"
+                + "            routing.forget();\n"
+                + "            drafts.dictationCancelled();\n"
+                + "        }\n", setPane);
     }
 
     /** The composer, as far as a late final is concerned: where its text lands. */

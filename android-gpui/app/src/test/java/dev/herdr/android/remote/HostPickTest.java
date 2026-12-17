@@ -54,7 +54,6 @@ public final class HostPickTest {
         assertTrue(head.contains("        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), "
                 + "!host.expectedFingerprint.isEmpty());\n"
                 + "        if (now == HostPick.Now.WAIT) {\n"
-                + "            // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.\n"
                 + "            hostPicks.keep(new HostPick(host.id, pane, picked, null));\n"
                 + "            note(HostPick.note(hostName(switchingTo), host.name));\n"
                 + "            return;\n"
@@ -66,7 +65,6 @@ public final class HostPickTest {
                 + "            return;\n"
                 + "        }\n"
                 + "        if (machine != null && machine.status().offline()) {\n"
-                + "            // No network at all: no attempt to wait on, show it from the cache.\n"
                 + "            switchHostOffline(host, pane, picked);\n"
                 + "            return;\n"
                 + "        }\n"));
