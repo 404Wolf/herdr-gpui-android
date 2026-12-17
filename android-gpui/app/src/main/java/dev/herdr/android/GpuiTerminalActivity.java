@@ -1375,47 +1375,28 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         android.content.Context themed = new android.view.ContextThemeWrapper(this, chrome.popupTheme());
         android.widget.PopupMenu menu = new android.widget.PopupMenu(themed, anchor);
         ColorStateList tint = ColorStateList.valueOf(themeColor(themed, android.R.attr.textColorPrimary));
-        menu.getMenu().add(0, 1, MoreMenu.VIEW, "View options").setIcon(R.drawable.ic_bar_view).setIconTintList(tint);
-        menu.getMenu().add(0, 2, MoreMenu.SESSION, "Session actions").setIcon(R.drawable.ic_bar_session)
-                .setIconTintList(tint);
-        menu.getMenu().add(0, 3, MoreMenu.CLOSE, "Back to hosts").setIcon(R.drawable.ic_bar_close).setIconTintList(tint);
-        // Panes is ⋮'s at every width now that the bar has no Panes button.
-        if (!shellMode()) {
-            menu.getMenu().add(0, 4, MoreMenu.PANES, "Spaces & panes").setIcon(R.drawable.ic_bar_panes).setIconTintList(tint);
+        boolean shell = shellMode();
+        boolean panelShown = !shell && (ScreenLayout.cover(getResources().getConfiguration().screenWidthDp)
+                ? workPanelOpen : !panelChoice().hidden);
+        for (MoreMenu.Item entry : MoreMenu.items(shell, navigation, attachTarget() != null, here().refusedBy != null)) {
+            android.view.MenuItem added = menu.getMenu().add(0, entry.id(), entry.order, entry.label(panelShown));
+            if (entry.icon != 0) added.setIcon(entry.icon).setIconTintList(tint);
         }
-        if (navigation && !shellMode()) {
-            menu.getMenu().add(0, 5, MoreMenu.HOSTS, "Hosts and agents").setIcon(R.drawable.ic_bar_hosts)
-                    .setIconTintList(tint);
-            menu.getMenu().add(0, 6, MoreMenu.GESTURES, "Gestures");
-        }
-        if (attachTarget() != null) menu.getMenu().add(0, 7, MoreMenu.ATTACH, "Attach image");
-        if (!shellMode()) menu.getMenu().add(0, 8, MoreMenu.USAGE, "Usage").setIcon(R.drawable.ic_bar_usage).setIconTintList(tint);
-        // The Work panel opens from the right edge (Wolf 11-22: no Work button); the menu offers
-        // it too, for TalkBack and anyone the gesture doesn't suit, on the unfolded screen as on
-        // the cover: a panel hidden there always has a visible way back (11-23).
-        if (!shellMode()) {
-            boolean cover = ScreenLayout.cover(getResources().getConfiguration().screenWidthDp);
-            boolean panelShown = cover ? workPanelOpen : !panelChoice().hidden;
-            menu.getMenu().add(0, 9, MoreMenu.USAGE, panelShown ? "Hide overview and tasks" : "Overview and tasks");
-        }
-        // A refused binding's way out (11-24), only while it is refused.
-        if (here().refusedBy != null) menu.getMenu().add(0, 10, MoreMenu.VIEW, "Re-confirm this computer");
         menu.setForceShowIcon(true);
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 10) {
-                showReconfirm();
-            }
-            else if (item.getItemId() == 9) {
+            MoreMenu.Item chosen = MoreMenu.Item.of(item.getItemId());
+            if (chosen == MoreMenu.Item.RECONFIRM) showReconfirm();
+            else if (chosen == MoreMenu.Item.PANEL) {
                 if (ScreenLayout.cover(getResources().getConfiguration().screenWidthDp)) toggleWorkPanel(!workPanelOpen);
                 else splitCommand(SplitScreen.Command.MENU_TOGGLE);
             }
-            else if (item.getItemId() == 8) showUsage();
-            else if (item.getItemId() == 7) showAttachSources();
-            else if (item.getItemId() == 1) showDisplayOptions();
-            else if (item.getItemId() == 2) showSessionActions();
-            else if (item.getItemId() == 4) showPanes();
-            else if (item.getItemId() == 5) toggleSidebar();
-            else if (item.getItemId() == 6 && terminalColumn != null) {
+            else if (chosen == MoreMenu.Item.USAGE) showUsage();
+            else if (chosen == MoreMenu.Item.ATTACH) showAttachSources();
+            else if (chosen == MoreMenu.Item.VIEW) showDisplayOptions();
+            else if (chosen == MoreMenu.Item.SESSION) showSessionActions();
+            else if (chosen == MoreMenu.Item.PANES) showPanes();
+            else if (chosen == MoreMenu.Item.HOSTS) toggleSidebar();
+            else if (chosen == MoreMenu.Item.GESTURES && terminalColumn != null) {
                 GestureHint.show(this, terminalColumn, chrome);
             }
             else finish();
@@ -3617,10 +3598,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             status = pane.optString("status", "");
             cwd = pane.optString("cwd", "");
         }
-        // The agent's name (AgentNames), as its rail row says it: no role badge, no id (factory-jmc).
-        for (FleetTree.Member m : rail.railMembers) {
-            if (m.id.equals(current.paneId) && !AgentNames.unnamed(m)) title = FleetPanes.displayTitle(m);
-        }
+        // The agent's name, as its rail row says it: no role badge, no id (factory-jmc).
+        title = AgentNames.crumbTitle(title, rail.railMembers, current.paneId);
         String named = RailTree.labels(current.workspaces, current.tabs, panes).get(space);
         if (named != null) spaceLabel = chromeTitle(named, space);
         String repo = RailTree.repoOfPath(cwd);

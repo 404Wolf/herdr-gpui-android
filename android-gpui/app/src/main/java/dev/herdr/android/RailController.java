@@ -1634,17 +1634,11 @@ final class RailController {
         }
         if (!title.contentEquals(holder.title.getText())) holder.title.setText(title);
         holder.title.setTextColor(AgentNames.UNNAMED.equals(title) ? a.chrome.onSurfaceVariant : a.chrome.onSurface);
-        // The dot is the state (Wolf: "the dot is enough"); no state word. A red "!" stays only on a
-        // PM's or the Deacon's row while blocked work is folded under it, where no dot shows it.
-        String state = bubbled ? "!" : "";
+        String state = AgentNames.rowMark(bubbled);
         if (!state.contentEquals(holder.state.getText())) holder.state.setText(state);
         holder.state.setTextColor(a.chrome.danger);
         CharSequence sub = holder.sub.getVisibility() == View.VISIBLE ? holder.sub.getText() : "";
-        // A row description overrides its children, so the state has to be said here.
-        String described = "Focus pane " + title + (sub.length() == 0 ? "" : ", " + sub)
-                + ", " + AgentNames.stateWords(status, "question".equals(status) ? "question" : "")
-                + (bubbled ? ", something under it needs you" : "")
-                + (holder.foldKey == null ? "" : ", long press for more");
+        String described = AgentNames.rowDescription(title, sub, status, bubbled, holder.foldKey != null);
         if (!described.contentEquals(holder.row.getContentDescription() == null
                 ? "" : holder.row.getContentDescription())) {
             holder.row.setContentDescription(described);
