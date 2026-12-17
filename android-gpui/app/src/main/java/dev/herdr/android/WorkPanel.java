@@ -438,7 +438,7 @@ final class WorkPanel {
         sync.tick();
         PanelModel.BeadRead next = PanelModel.nextBeadRead(inFlight, paused, host.typing(),
                 PanelModel.tab(tab, agent) == PanelModel.Tab.TASKS && !deacon(), open, visible, refreshed, confirmed,
-                beadsKept, System.currentTimeMillis());
+                beadsKept, System::currentTimeMillis);
         if (next != null) readBead(next.id, next.confirm);
     }
 
@@ -485,7 +485,7 @@ final class WorkPanel {
     private void syncStores(SyncEngine.Priority priority) {
         PanelSync.Beads b = sync.beads(PanelSync.HERE, priority);
         beadsNow = b;
-        stores.take(b, System.currentTimeMillis());
+        stores.take(b, System::currentTimeMillis);
     }
 
     /** The mirror has this bead: it opens with no read of its own. */

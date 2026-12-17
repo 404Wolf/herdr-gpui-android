@@ -57,33 +57,77 @@ public final class TasksLookTest {
         assertTrue(t.skeleton());
         String waiting = t.signature();
         // Nothing kept and nothing wrong: still loading, so the skeleton stays.
-        t.take(beads(BeadsMirror.of(""), 0, null), NOW);
+        t.take(beads(BeadsMirror.of(""), 0, null), () -> NOW);
         assertTrue(t.skeleton());
         assertEquals(waiting, t.signature());
         // A read that answers with no stores and no error ends it, and a redraw sees that (t46v).
-        t.take(beads(BeadsMirror.of(""), NOW, null), NOW);
+        t.take(beads(BeadsMirror.of(""), NOW, null), () -> NOW);
         assertFalse(t.skeleton());
         assertTrue(t.map.isEmpty());
         assertFalse(waiting.equals(t.signature()));
         // Kept beads draw at once, saying their age once older than a fresh read would be.
         BeadsMirror kept = BeadsMirror.of(BeadsMirror.merge("", BeadsMirror.parseDump(BeadsMirrorTest.chunk("demo", "11.5", BeadsMirrorTest.EXPORT))));
         long old = NOW - PanelModel.BEADS_AGE_SHOWN_MS - 1;
-        t.take(beads(kept, old, null), NOW);
+        t.take(beads(kept, old, null), () -> NOW);
         assertEquals(java.util.Collections.singleton("demo"), t.map.keySet());
         assertEquals(old, t.keptAt);
         String aged = t.signature();
-        t.take(beads(kept, NOW - PanelModel.BEADS_AGE_SHOWN_MS, null), NOW);
+        t.take(beads(kept, NOW - PanelModel.BEADS_AGE_SHOWN_MS, null), () -> NOW);
         assertEquals("young enough says nothing", 0, t.keptAt);
         assertFalse("and the age line goes", aged.equals(t.signature()));
         // A failed read with nothing kept ends the skeleton too, and says why.
         PanelModel.TaskStores failed = new PanelModel.TaskStores();
-        failed.take(beads(BeadsMirror.of(""), 0, "unreachable"), NOW);
+        failed.take(beads(BeadsMirror.of(""), 0, "unreachable"), () -> NOW);
         assertFalse(failed.skeleton());
         assertEquals("unreachable", failed.error);
-        // Another machine: back to the skeleton.
+        // The signature changes with a store's fingerprint and with the error.
+        String fp = t.signature();
+        t.take(beads(mirror("11.6"), NOW, null), () -> NOW);
+        assertFalse("a store moved", fp.equals(t.signature()));
+        String fine = t.signature();
+        t.take(beads(mirror("11.6"), NOW, "unreachable"), () -> NOW);
+        assertFalse("a read failed", fine.equals(t.signature()));
+        // Another machine: back to the skeleton, with no error or age of the last.
+        t.take(beads(kept, old, "unreachable"), () -> NOW);
         t.forget();
         assertTrue(t.skeleton());
+        assertEquals(null, t.error);
+        assertEquals(0, t.keptAt);
         assertEquals(waiting, t.signature());
+    }
+
+    private static BeadsMirror mirror(String fp) throws Exception {
+        return BeadsMirror.of(BeadsMirror.merge("", BeadsMirror.parseDump(BeadsMirrorTest.chunk("demo", fp, BeadsMirrorTest.EXPORT))));
+    }
+
+    @Test public void aLoadingMirrorAfterAnAnswerKeepsTheStoresTheirAgeAndError() throws Exception {
+        // The connection goes, or is not yet proven again, on the same machine: the engine's
+        // mirror reads as loading, and Tasks keeps what it had rather than "No epics or beads".
+        PanelModel.TaskStores t = new PanelModel.TaskStores();
+        long old = NOW - PanelModel.BEADS_AGE_SHOWN_MS - 1;
+        t.take(beads(mirror("11.5"), old, "unreachable"), () -> NOW);
+        String had = t.signature();
+        t.take(beads(BeadsMirror.of(""), 0, null), () -> NOW);
+        assertFalse(t.skeleton());
+        assertEquals(java.util.Collections.singleton("demo"), t.map.keySet());
+        assertEquals(old, t.keptAt);
+        assertEquals("unreachable", t.error);
+        assertEquals(had, t.signature());
+        // Even an answer with nothing kept is kept so: an empty store still is not the skeleton.
+        PanelModel.TaskStores empty = new PanelModel.TaskStores();
+        empty.take(beads(BeadsMirror.of(""), NOW, null), () -> NOW);
+        empty.take(beads(BeadsMirror.of(""), 0, null), () -> NOW);
+        assertFalse(empty.skeleton());
+    }
+
+    @Test public void theAgeIsReadAfterTheStoresAreTakenAndOnlyForAKeptRead() throws Exception {
+        long[] clock = {NOW};
+        int[] reads = {0};
+        PanelModel.TaskStores t = new PanelModel.TaskStores();
+        t.take(beads(BeadsMirror.of(""), 0, "unreachable"), () -> { reads[0]++; return clock[0]; });
+        assertEquals("a read never kept has no age to say", 0, reads[0]);
+        t.take(beads(mirror("11.5"), NOW - PanelModel.BEADS_AGE_SHOWN_MS - 1, null), () -> { reads[0]++; return clock[0]; });
+        assertEquals(1, reads[0]);
     }
 
     // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
@@ -91,12 +135,19 @@ public final class TasksLookTest {
         String panel = SourceText.of("WorkPanel");
         String tasks = panel.substring(panel.indexOf("private void tasks() {"), panel.indexOf("private static final class Where {"));
         // The engine's kept mirror (factory-9zz.14) before anything is drawn from the stores.
-        assertTrue(tasks.indexOf("syncStores(SyncEngine.Priority.VISIBLE);") < tasks.indexOf("BeadsModel.projectBeads(stores.map)"));
+        int sync = tasks.indexOf("syncStores(SyncEngine.Priority.VISIBLE);");
+        int projection = tasks.indexOf("BeadsModel.projectBeads(stores.map)");
+        assertTrue(sync >= 0 && projection >= 0 && sync < projection);
         assertTrue(tasks.contains("if (stores.skeleton()) { body.addView(new Skeleton(activity, chrome, 6, TASK_SHAPE)); return; }"));
-        assertTrue(SourceText.body(panel, "syncStores").contains("stores.take(b, System.currentTimeMillis());"));
+        assertTrue(tasks.contains("if (stores.keptAt > 0) body.addView(dim(\"beads from \" + BeadCache.age(stores.keptAt, System.currentTimeMillis())));"));
+        // The priority it is asked, the mirror it keeps for the beads' own reads, and what it takes.
+        assertEquals("{\n        PanelSync.Beads b = sync.beads(PanelSync.HERE, priority);\n        beadsNow = b;\n"
+                + "        stores.take(b, System::currentTimeMillis);\n    }", SourceText.body(panel, "syncStores"));
         String sig = panel.substring(panel.indexOf("private String signature("), panel.indexOf("private void styleTab("));
         assertTrue(sig.contains("s.append('|').append(stores.signature())"));
-        assertTrue(SourceText.body(panel, "select").contains("stores.forget();"));
+        // Forgotten only when the saved host changes (the block is pinned in PanelModelTest).
+        assertEquals(1, panel.split("stores\\.forget\\(\\);", -1).length - 1);
+        assertTrue(SourceText.body(panel, "select").contains("if (!this.hostId.equals(hostId == null ? \"\" : hostId)) {\n            stores.forget();"));
     }
 
     // Source-text pin: docs/source-pins.md, "docs".

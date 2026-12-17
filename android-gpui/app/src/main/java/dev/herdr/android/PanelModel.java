@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * What the right panel (Overview | Tasks) shows, pure so it can be tested:
@@ -46,14 +47,15 @@ final class PanelModel {
          * The mirror's beads, unless nothing is kept and nothing is wrong yet (the skeleton's rule,
          * {@link PanelSync.Beads#loading}). A read that answers with no stores and no error still
          * ends the skeleton (t46v). Kept beads say how old they are once older than
-         * {@link #BEADS_AGE_SHOWN_MS}.
+         * {@link #BEADS_AGE_SHOWN_MS}: the {@code clock} is read for that, after the stores are taken.
+         * A loading mirror after an answer (the connection gone, say) keeps what was taken.
          */
-        void take(PanelSync.Beads b, long nowMs) {
+        void take(PanelSync.Beads b, LongSupplier clock) {
             if (b.loading()) return;
             map = b.stores();
             error = b.error;
             answered = true;
-            keptAt = b.atMs > 0 && nowMs - b.atMs > BEADS_AGE_SHOWN_MS ? b.atMs : 0;
+            keptAt = b.atMs > 0 && clock.getAsLong() - b.atMs > BEADS_AGE_SHOWN_MS ? b.atMs : 0;
         }
 
         /** Nothing to draw yet: the Tasks skeleton. */
@@ -99,20 +101,25 @@ final class PanelModel {
      * The bead the panel reads alone next, or null: one at a time (none while a read is
      * {@code inFlight}), none while the panel is {@code paused} or Wolf is {@code typing}, and only
      * on a project's Tasks ({@code tasks}). First an open bead the mirror lacks whose kept read is
-     * stale, or that says it may be stale (confirmed once per open); then a bead in view, read ahead
-     * once per open when its kept read is older than {@link #PREFETCH_MS}. A bead picked is marked
-     * in {@code refreshed} (or {@code confirmed}), as the panel's own sets since it opened.
+     * stale, or that says it may be stale (confirmed once); then a bead in view, read ahead once
+     * when its kept read is older than {@link #PREFETCH_MS}. A bead picked is marked in
+     * {@code refreshed} (or {@code confirmed}): the panel's sets, which last as long as the panel
+     * and are cleared only when its saved host changes, so closing and opening a bead again does
+     * not clear them. A stale read is still read again when its store moves, and a bead with nothing
+     * kept whenever it is picked. The {@code clock} is read for each bead's age after its lookups,
+     * as the panel's loop did.
      */
     static BeadRead nextBeadRead(boolean inFlight, boolean paused, boolean typing, boolean tasks,
             Iterable<String> open, Iterable<String> visible, Set<String> refreshed, Set<String> confirmed,
-            BeadsKept beads, long nowMs) {
+            BeadsKept beads, LongSupplier clock) {
         if (inFlight || paused || typing || !tasks) return null;
         for (String id : open) {
             if (beads.mirrored(id)) continue;
             String key = beads.key(id);
             BeadCache.Entry kept = beads.cached(key);
-            // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
-            if (BeadCache.Entry.stale(kept, refreshed.contains(key), nowMs, BEAD_FRESH_MS, beads.storeFp(id))) {
+            String fp = beads.storeFp(id);
+            // Kept: shown at once; read again once when it is not fresh, and whenever its store moved.
+            if (BeadCache.Entry.stale(kept, refreshed.contains(key), clock.getAsLong(), BEAD_FRESH_MS, fp)) {
                 refreshed.add(key);
                 return new BeadRead(id, false);
             }
@@ -123,7 +130,7 @@ final class PanelModel {
         for (String id : visible) {
             if (beads.mirrored(id)) continue;
             String key = beads.key(id);
-            if (!BeadCache.Entry.readAhead(beads.cached(key), refreshed.contains(key), nowMs, PREFETCH_MS)) continue;
+            if (!BeadCache.Entry.readAhead(beads.cached(key), refreshed.contains(key), clock.getAsLong(), PREFETCH_MS)) continue;
             refreshed.add(key);
             return new BeadRead(id, false);
         }
