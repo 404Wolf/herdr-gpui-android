@@ -130,11 +130,14 @@ public final class PanelModelTest {
         assertTrue(read.startsWith("{\n        JSONObject op = json(\"beads.read\");\n"
                 + "        put(op, \"project\", storeOf(read.id));\n        put(op, \"id\", read.id);\n"
                 + "        if (read.confirm) put(op, \"confirm\", true);\n"));
+        // Sent on the connection it was chosen for, never on whichever is current when it starts.
+        assertTrue(read.contains("                reply = new JSONObject(host.opOn(read.connection, json));\n"));
         // No answer (the connection gone, a missing library) reaches done as null; every answer does.
         assertTrue(read.contains("            } catch (HostSwitched gone) {\n                reply = null;\n"));
         assertTrue(read.contains("            } catch (LinkageError e) {\n                reply = null;\n"));
         assertTrue(read.contains("            main.post(() -> {\n"
-                + "                reads.done(read, answer, beadsKept, System::currentTimeMillis, SystemClock.elapsedRealtime());\n"
+                + "                reads.done(read, answer, host.liveConnection(), beadsKept, System::currentTimeMillis,\n"
+                + "                        SystemClock.elapsedRealtime());\n"
                 + "                redraw(false);\n                main.post(tick);\n            });\n"));
         // A saved-host change starts BeadReads over with what the panel read.
         assertTrue(SourceText.body(panel, "select").contains("        if (!this.hostId.equals(hostId == null ? \"\" : hostId)) {\n"
@@ -143,6 +146,11 @@ public final class PanelModelTest {
         // Opening a bead read alone here asks at once; a mirror-only row's wait is not this panel's;
         // its error is a tap to try again.
         assertTrue(SourceText.body(panel, "opened").contains("        reads.askNow(beadKey(id));\n"));
+        // Both ways a bead opens itself go through opened: a worker's own bead, and a doc's link.
+        assertTrue(panel.contains("        if (own != null && !own.equals(ownOpened)) {\n            ownOpened = own;\n"
+                + "            for (String p : PanelModel.parentsOf(roots, own)) folded.remove(p);\n"
+                + "            if (open.add(own)) opened(own);\n"));
+        assertTrue(SourceText.body(panel, "openBead").contains("        if (open.add(id)) opened(id);\n        redraw(true);\n"));
         assertTrue(panel.contains("                if (at.readsAlone) reads.askNow(at.key.apply(id));\n"));
         assertTrue(SourceText.body(panel, "plan").contains("            String error = at.readsAlone ? reads.error(key) : null;\n"
                 + "            if (error != null) {\n"
@@ -151,6 +159,11 @@ public final class PanelModelTest {
         assertTrue(SourceText.terminal().contains("            @Override public long liveConnection() {\n"
                 + "                Connection now;\n                synchronized (stateLock) { now = connection; }\n"
                 + "                return now == null || now.isClosed() || now.remoteHandle <= 0 ? 0 : now.generation;\n            }"));
+        assertTrue(SourceText.terminal().contains("            @Override public String opOn(long expected, String json) {\n"
+                + "                Connection now;\n                synchronized (stateLock) { now = connection; }\n"
+                + "                if (now == null || now.isClosed() || now.remoteHandle <= 0 || now.generation != expected) {\n"
+                + "                    throw new HostSwitched();\n                }\n"
+                + "                return RemoteNative.sessionAction(now.remoteHandle, json);\n            }"));
         assertTrue(panel.contains("if (!force && SelectableText.anySelected(body)) { pending = true; return; }"));
         assertTrue(panel.contains("new Thread(task, \"herdr-panel\")"));
     }

@@ -64,6 +64,12 @@ final class WorkPanel {
         /** One phone op on the connection on screen; blocks; throws HostSwitched once it is another's. */
         String op(String json);
 
+        /**
+         * One phone op on connection {@code connection} ({@link #liveConnection}'s identity); blocks;
+         * throws HostSwitched when the connection on screen is not that one, or once it is gone.
+         */
+        String opOn(long connection, String json);
+
         /** The connection on screen's identity while it is usable for {@link #op}; 0 when there is none. */
         long liveConnection();
         void note(String text);
@@ -545,7 +551,7 @@ final class WorkPanel {
         thread.execute(() -> {
             JSONObject reply;
             try {
-                reply = new JSONObject(host.op(json));
+                reply = new JSONObject(host.opOn(read.connection, json));
             } catch (HostSwitched gone) {
                 reply = null;
             } catch (RuntimeException | JSONException e) {
@@ -556,7 +562,8 @@ final class WorkPanel {
             }
             JSONObject answer = reply;
             main.post(() -> {
-                reads.done(read, answer, beadsKept, System::currentTimeMillis, SystemClock.elapsedRealtime());
+                reads.done(read, answer, host.liveConnection(), beadsKept, System::currentTimeMillis,
+                        SystemClock.elapsedRealtime());
                 redraw(false);
                 main.post(tick);
             });

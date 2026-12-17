@@ -15,7 +15,8 @@ import org.json.JSONObject;
  * <p>A read that fails, comes back with nothing, or is too large to keep waits before it is asked
  * again ({@link ReadBackoff}), never back to back. Nothing is read while the connection on screen
  * is unusable; a connection that becomes live again, Wolf opening a bead or tapping its error asks
- * at once. An answer for another machine or connection than the one it was asked on is dropped.
+ * at once. Each read is sent on the connection it was chosen for ({@link Read#connection}), and its
+ * answer is dropped when the machine or the connection on screen is another by then.
  */
 final class BeadReads {
     /** A kept read this young is not read again. */
@@ -120,7 +121,7 @@ final class BeadReads {
      * is {@code typing}, off a project's Tasks ({@code tasks}) or without a usable connection.
      * First an open bead the mirror lacks whose kept read is stale, or that says it may be stale
      * (confirmed once); then a bead in view, read ahead once when its kept read is older than
-     * {@link #PREFETCH_MS}. An open bead still waiting after a failure is passed over. The {@code wall}
+     * {@link #PREFETCH_MS}. A bead still waiting after a failure is passed over. The {@code wall}
      * clock is read for each bead's age after its lookups, as the panel's loop did; {@code nowMs}
      * is the monotonic clock the waits run on.
      */
@@ -142,10 +143,11 @@ final class BeadReads {
             if (d.error == null && d.maybeStale && confirmed.add(key)) return start(id, key, fp, true);
         }
         // Then the beads in view, one at a time, so a tap on one finds it read. Each is read ahead
-        // once while this machine shows, failed or not, so none of them waits on a failure.
+        // once while this machine shows, failed or not; one also open may still wait on its own.
         for (String id : visible) {
             if (beads.mirrored(id)) continue;
             String key = beads.key(id);
+            if (backoff.waiting(key, nowMs)) continue;
             if (!BeadCache.Entry.readAhead(beads.cached(key), refreshed.contains(key), wall.getAsLong(), PREFETCH_MS)) continue;
             refreshed.add(key);
             return start(id, key, beads.storeFp(id), false);
@@ -160,12 +162,14 @@ final class BeadReads {
 
     /**
      * {@code read}'s {@code answer} (null: none came, the connection gone or the call failed on
-     * the phone). Kept, it is shown; failed, empty-handed or too large to keep, it waits before it
-     * is asked again; asked on another machine or connection than the one on screen, it is
-     * dropped and changes nothing.
+     * the phone), with {@code live} the connection on screen now, as {@link #connection} takes it.
+     * Kept, it is shown; failed, empty-handed or too large to keep, it waits before it is asked
+     * again; asked on another machine or connection than the one on screen now, it is dropped and
+     * changes nothing.
      */
-    Outcome done(Read read, JSONObject answer, Kept beads, LongSupplier wall, long nowMs) {
+    Outcome done(Read read, JSONObject answer, long live, Kept beads, LongSupplier wall, long nowMs) {
         if (reading == read) reading = null;
+        connection(live);
         if (read.machine != machine || read.connection != connection) return Outcome.OBSOLETE;
         String text = answer == null ? null : textOf(answer);
         if (text == null) {

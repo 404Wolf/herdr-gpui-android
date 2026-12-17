@@ -44,9 +44,43 @@ public final class ReadBackoffTest {
         assertFalse(backoff.waiting("h\ns\nx-1", 22_500));
     }
 
+    @Test public void aFullSetOfRunningWaitsDefersANewFailureAndNeverDropsOne() {
+        ReadBackoff backoff = new ReadBackoff();
+        for (int i = 0; i < ReadBackoff.MAX_KEYS; i++) backoff.failed("k" + i, i);
+        // A failure that finds every wait running: none goes; it, and every key with none, waits.
+        backoff.failed("new", 100);
+        for (int i = 0; i < ReadBackoff.MAX_KEYS; i++) assertTrue("k" + i, backoff.waiting("k" + i, 1_999));
+        assertEquals(ReadBackoff.MAX_KEYS, backoff.size());
+        assertTrue(backoff.waiting("new", 100 + ReadBackoff.MAX_MS - 1));
+        assertTrue(backoff.waiting("other", 30_000));
+        assertFalse(backoff.waiting("new", 100 + ReadBackoff.MAX_MS));
+        // Asked for by name: not deferred.
+        backoff.forget("other");
+        assertFalse(backoff.waiting("other", 30_000));
+        assertTrue(backoff.waiting("new", 30_000));
+        // Once a wait has run out, a new failure takes its place, the one with the least history,
+        // never a running one: "long" (asked again on time) keeps doubling.
+        ReadBackoff room = new ReadBackoff();
+        room.failed("long", 0);
+        room.failed("long", 2_000);
+        room.failed("long", 6_000);
+        for (int i = 1; i < ReadBackoff.MAX_KEYS; i++) room.failed("k" + i, 2_000 + i);
+        room.failed("running", 14_000);
+        room.failed("new", 15_000);
+        assertEquals(ReadBackoff.MAX_KEYS, room.size());
+        assertTrue(room.waiting("new", 15_000));
+        assertTrue(room.waiting("running", 15_999));
+        room.failed("long", 15_000);
+        assertTrue("16 s, not 2", room.waiting("long", 30_999));
+        assertFalse(room.waiting("other", 15_000));
+        // Another machine starts it all over, deferral included.
+        backoff.clear();
+        assertFalse(backoff.waiting("new", 200));
+    }
+
     @Test public void givenUpWaitsAreDroppedAndTheyStayBoundedWhileARetryKeepsItsSequence() {
         ReadBackoff backoff = new ReadBackoff();
-        // A bead asked again on time keeps doubling, however many others fail around it.
+        // Bounded however many fail.
         long now = 0;
         backoff.failed("kept", now);
         for (int i = 0; i < 3 * ReadBackoff.MAX_KEYS; i++) backoff.failed("other-" + i, now);

@@ -73,7 +73,7 @@ public final class BeadReadsTest {
         String pick() {
             BeadReads.Read r = ask();
             if (r == null) return "none";
-            answer(r, transport.apply(r.id));
+            answer(r, send(r));
             return r.id + (r.confirm ? " confirm" : "");
         }
         @Override public boolean keep(String key, BeadCache.Entry entry) {
@@ -91,15 +91,21 @@ public final class BeadReadsTest {
             return r;
         }
 
+        /** WorkPanel.Host.opOn: sent only on the connection it was chosen for, else no answer. */
+        JSONObject send(BeadReads.Read r) {
+            return r.connection != live ? null : transport.apply(r.id);
+        }
+
+        /** The answer back on the main thread, with the connection on screen then. */
         BeadReads.Outcome answer(BeadReads.Read r, JSONObject reply) {
-            return reads.done(r, reply, this, () -> wall, mono);
+            return reads.done(r, reply, live, this, () -> wall, mono);
         }
 
         /** Steps every millisecond until {@code untilMs}, each answer at once: as back to back as the panel can. */
         void runTo(long untilMs) {
             for (; mono < untilMs; mono++, wall++) {
                 BeadReads.Read r = ask();
-                if (r != null) answer(r, transport.apply(r.id));
+                if (r != null) answer(r, send(r));
             }
         }
     }
@@ -181,6 +187,97 @@ public final class BeadReadsTest {
         q.reads.connection(q.live);
         assertEquals(BeadReads.Outcome.OBSOLETE, q.answer(old, null));
         assertEquals("x", q.ask().id);
+    }
+
+    @Test public void aReadIsSentAndAnsweredOnlyOnTheConnectionItWasChosenFor() {
+        // The activity replaces the connection after a read is chosen and before the panel's
+        // thread sends it: it is not sent on the new one, and its no-answer changes nothing.
+        Panel p = new Panel();
+        p.open.add("x");
+        BeadReads.Read queued = p.ask();
+        p.live = 2;
+        assertNull(p.send(queued));
+        assertEquals(BeadReads.Outcome.OBSOLETE, p.answer(queued, p.send(queued)));
+        assertNull(p.reads.error("h\ns\nx"));
+        // Sent and answered on the old one, the answer reaching the main thread after the
+        // replacement and before any step saw it: dropped, nothing kept, asked again at once.
+        Panel q = new Panel();
+        q.open.add("x");
+        BeadReads.Read sent = q.ask();
+        JSONObject answer = q.send(sent);
+        q.live = 2;
+        assertEquals(BeadReads.Outcome.OBSOLETE, q.answer(sent, answer));
+        assertFalse(q.cache.containsKey("h\ns\nx"));
+        assertEquals("x", q.ask().id);
+    }
+
+    @Test public void moreFailingBeadsThanTheWaitsHoldAreNeverAskedInABurst() {
+        Panel p = new Panel();
+        int n = ReadBackoff.MAX_KEYS + 6;
+        for (int i = 0; i < n; i++) p.open.add("b" + i);
+        p.transport = id -> failed("busy");
+        p.runTo(2_000);
+        // Each asked once; the one that found every wait running is deferred with the rest.
+        assertEquals(ReadBackoff.MAX_KEYS + 1, p.sent.size());
+        p.runTo(180_000);
+        Map<String, Long> last = new HashMap<>();
+        Map<String, Long> first = new HashMap<>();
+        for (String s : p.sent) {
+            long at = Long.parseLong(s.substring(0, s.indexOf(' ')));
+            String id = s.substring(s.indexOf(' ') + 1);
+            Long before = last.put(id, at);
+            if (before != null) assertTrue(s + " after " + before, at - before >= ReadBackoff.FIRST_MS);
+            first.putIfAbsent(id, at);
+        }
+        // Every running wait held: the ones asked first kept doubling (0, 2, 6, 14, 30, 62, 122 s).
+        assertEquals(Long.valueOf(0), first.get("b0"));
+        assertEquals(7, p.sent.stream().filter(s -> s.endsWith(" b0")).count());
+        // The one that found no room is asked a full wait later, each time; the rest wait with it
+        // while every wait runs (a tap, a reconnect or another machine asks them), never a burst.
+        String over = "b" + ReadBackoff.MAX_KEYS;
+        assertEquals(Arrays.asList("64 " + over, "60064 " + over, "120064 " + over),
+                p.sent.stream().filter(s -> s.endsWith(" " + over)).collect(java.util.stream.Collectors.toList()));
+        for (int i = ReadBackoff.MAX_KEYS + 1; i < n; i++) assertNull(first.get("b" + i));
+        assertTrue(p.sent.size() < 10 * n);
+        // Wolf opening one that waits for room: asked at once.
+        Panel q = new Panel();
+        for (int i = 0; i < n; i++) q.open.add("b" + i);
+        q.transport = id -> failed("busy");
+        q.runTo(1_000);
+        String deferred = "b" + (n - 1);
+        q.reads.askNow("h\ns\n" + deferred);
+        q.runTo(1_001);
+        assertTrue(q.sent.contains("1000 " + deferred));
+    }
+
+    @Test public void aBeadInViewWaitsOnItsOwnFailedConfirmation() {
+        Panel p = new Panel();
+        p.open.add("x");
+        p.visible.add("x");
+        p.keepRead("x", READ.replace("abc fresh", "abc maybe"), 0, "");
+        p.transport = id -> failed("busy");
+        assertEquals("x confirm", p.pick());
+        // Its kept read grows old enough to read ahead (or is dropped): it still waits.
+        p.wall += BeadReads.PREFETCH_MS + 1;
+        p.mono = 1;
+        assertNull(p.ask());
+        p.cache.clear();
+        assertNull(p.ask());
+        p.mono = ReadBackoff.FIRST_MS;
+        assertEquals("x", p.ask().id);
+    }
+
+    @Test public void aReadAtLastStartsTheWaitsOverAt2s() {
+        Panel p = new Panel();
+        p.open.add("x");
+        int[] asked = {0};
+        p.transport = id -> ++asked[0] == 3 ? ok(READ) : failed("busy");
+        p.runTo(6_001);
+        assertEquals(Arrays.asList("0 x", "2000 x", "6000 x"), p.sent);
+        // Its store moves: read again, and a failure now waits 2 s, not the 8 s it was heading for.
+        p.fps.put("x", "fp-2");
+        p.runTo(9_000);
+        assertEquals(Arrays.asList("0 x", "2000 x", "6000 x", "6001 x", "8001 x"), p.sent);
     }
 
     @Test public void openingABeadOrTappingItsErrorAsksAtOnce() {

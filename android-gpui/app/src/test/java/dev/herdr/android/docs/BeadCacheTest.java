@@ -1,6 +1,7 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -112,6 +113,18 @@ public final class BeadCacheTest {
         BeadsModel.Stores read = BeadsModel.parseStores(again.get(key).text);
         assertEquals(10, read.byProject.size());
         assertEquals(160, read.byProject.get("store9").beads.size());
+    }
+
+    /** A read too large to keep in any form says so: nothing is kept, and the reader is told. */
+    @Test public void aReadTooLargeToKeepIsRefusedAndSaysSo() {
+        BeadCache cache = new BeadCache(new File("/nonexistent/never-written"));
+        StringBuilder huge = new StringBuilder();
+        while (huge.length() <= BeadCache.MAX_CHARS) huge.append("plan ");
+        String key = BeadCache.key("host", "factory", "x-1");
+        assertFalse(cache.put(key, new BeadCache.Entry(huge.toString(), 5_000, ""), Runnable::run));
+        assertNull(cache.get(key));
+        assertTrue(cache.put(key, new BeadCache.Entry(READ, 5_000, ""), Runnable::run));
+        assertNotNull(cache.get(key));
     }
 
     /** A bead read over the cap is kept (its plan first) rather than dropped and read again every second. */
