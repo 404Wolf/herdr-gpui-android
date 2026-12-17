@@ -124,11 +124,18 @@ impl<S: Write> Write for Link<'_, S> {
         self.stream.flush()
     }
 }
-/// How long a write may take no byte before the path counts as dead: a
-/// silent link is in doubt after 2 s and dropped 2 s later (LinkMachine), and
-/// a write stuck that long is the same dead path. A write that keeps moving,
-/// however slowly, is never cut by it.
-const WRITE_STALL: Duration = Duration::from_secs(4);
+/// How long a write may take no byte before the path counts as dead. A write
+/// that keeps moving, however slowly, is never cut by it.
+///
+/// 12 s, not the 4 s a silent link takes to be dropped (2 s in doubt, 2 s
+/// more: LinkMachine): the bytes this socket's peer (the local bridge) takes
+/// come in bursts as its own and TCP's buffers drain, so on a slow uplink a
+/// working upload can see several seconds with no local progress. Until the
+/// transport reports its own progress (R2: `TCP_USER_TIMEOUT`, a probe beside
+/// an upload), not cutting a working upload is preferred over finding a path
+/// dead mid-upload sooner. Silence when no write is in progress is still
+/// judged on reads after 2 s. R2 brings this back down.
+const WRITE_STALL: Duration = Duration::from_secs(12);
 /// The socket's write timeout: how often a blocked write looks at the clock.
 const WRITE_SLICE: Duration = Duration::from_millis(250);
 /// Answers an action or a file put. A transport failure during it (a write
@@ -4967,13 +4974,13 @@ mod connection_tests {
         assert!(loudest < 2_000, "a write in progress counted as silence: {loudest} ms");
     }
 
-    /// A slow but steady upload (2 KB/s, well below one stall's worth of
-    /// any buffer) stays live for longer than [`WRITE_STALL`].
+    /// A slow but steady upload (2 KB/s) stays live for longer than [`WRITE_STALL`].
     #[test]
     fn a_slow_but_steady_write_is_never_cut() {
         let path = paced(|_| 100);
         let began = Instant::now();
-        let (link, loudest, written) = write_watched(path, 10 * 1024);
+        let seconds = usize::try_from(WRITE_STALL.as_secs()).unwrap() + 2;
+        let (link, loudest, written) = write_watched(path, seconds * 2_000);
         assert!(written.is_ok(), "{written:?}");
         assert!(began.elapsed() > WRITE_STALL + Duration::from_secs(1), "{:?}", began.elapsed());
         assert!(!link.torn);
