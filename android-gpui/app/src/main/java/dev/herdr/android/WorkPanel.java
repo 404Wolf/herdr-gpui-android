@@ -353,7 +353,7 @@ final class WorkPanel {
                 case MotionEvent.ACTION_MOVE:
                     track(e);
                     float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
-                    if (dx > slop && dx > Math.abs(dy) * 1.5f && !SelectableText.anySelected(body)) {
+                    if (WorkPanelLayout.coverPageClaims(dx, dy, slop, () -> SelectableText.anySelected(body))) {
                         dragging = true;
                         return true;
                     }
@@ -451,8 +451,8 @@ final class WorkPanel {
                 BeadCache.Entry kept = cache.get(bead);
                 String fp = storeFp(id);
                 // Kept: shown at once; read again once per open when it is not fresh, and whenever its store moved.
-                boolean stale = kept == null || !refreshed.contains(bead) && System.currentTimeMillis() - kept.atMs > BEAD_FRESH_MS
-                        || !fp.isEmpty() && !fp.equals(kept.fp);
+                boolean stale = BeadCache.Entry.stale(kept, refreshed.contains(bead), System.currentTimeMillis(),
+                        BEAD_FRESH_MS, fp);
                 if (stale) { refreshed.add(bead); readBead(id, false); return; }
                 BeadsModel.Detail d = BeadCache.detail(kept.text);
                 if (d.error == null && d.maybeStale && confirmed.add(bead)) { readBead(id, true); return; }
@@ -463,7 +463,7 @@ final class WorkPanel {
                 if (mirrored(id)) continue;
                 String bead = beadKey(id);
                 BeadCache.Entry kept = cache.get(bead);
-                if (refreshed.contains(bead) || kept != null && System.currentTimeMillis() - kept.atMs < PREFETCH_MS) continue;
+                if (!BeadCache.Entry.readAhead(kept, refreshed.contains(bead), System.currentTimeMillis(), PREFETCH_MS)) continue;
                 refreshed.add(bead);
                 readBead(id, false);
                 return;
@@ -1071,15 +1071,19 @@ final class WorkPanel {
         return s;
     }
 
+    private final MdText.Taps linkTaps = new MdText.Taps() {
+        @Override public void bead(String id) { openBead(id); }
+
+        @Override public void file(String hostId, String path) { host.openFile(hostId, path); }
+
+        @Override public void web(String url) { host.openLink(url); }
+    };
+
     private ClickableSpan link(MdText.Style st, String source) {
         return new ClickableSpan() {
             @Override public void onClick(View widget) {
-                switch (st.kind) {
-                    case BEAD: openBead(st.value); break;
-                    // The doc's (or bead's) own machine, as it was asked for, never the one on screen now.
-                    case LOCAL: host.openFile(source, st.value); break;
-                    default: host.openLink(st.value); break;
-                }
+                // The doc's (or bead's) own machine, as it was asked for, never the one on screen now.
+                MdText.tap(st, source, linkTaps);
             }
 
             @Override public void updateDrawState(TextPaint paint) {

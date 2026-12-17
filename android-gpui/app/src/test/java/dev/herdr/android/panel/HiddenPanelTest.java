@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /**
@@ -17,10 +15,6 @@ import org.junit.Test;
  * the way back is now always there.
  */
 public final class HiddenPanelTest {
-    private static String source(String name) throws IOException {
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
-    }
-
     @Test public void theMenuBringsAHiddenPanelBackAtItsWidthAndHidesAShownOne() {
         WorkPanelLayout.Choice hidden = new WorkPanelLayout.Choice(0.38f, true);
         WorkPanelLayout.Choice back = WorkPanelLayout.toggled(hidden);
@@ -34,14 +28,16 @@ public final class HiddenPanelTest {
         assertEquals(0.5f, WorkPanelLayout.of(949, false, false, WorkPanelLayout.toggled(WorkPanelLayout.toggled(null))).share, 0f);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theMenuOffersItUnfoldedToo() throws IOException {
-        String gta = source("GpuiTerminalActivity");
+        String gta = SourceText.of("GpuiTerminalActivity");
         int at = gta.indexOf("menu.getMenu().add(0, 9, MoreMenu.USAGE,");
         String offer = gta.substring(gta.lastIndexOf("if (", at), at);
         assertFalse("not cover-only any more", offer.contains("compactWindow()"));
         assertTrue(gta.contains("boolean panelShown = cover ? workPanelOpen : !panelChoice().hidden;"));
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void theRestoringStripSitsInTheLowerHalfAboveTheCluster() throws IOException {
         // Fold unfolded: 984 dp tall; the 200 dp strip centred at three quarters down.
         assertEquals(146, WorkPanelLayout.edgeBottomDp(984));
@@ -51,7 +47,7 @@ public final class HiddenPanelTest {
         assertEquals(WorkPanelLayout.EDGE_CLEAR_DP, WorkPanelLayout.edgeBottomDp(400));
         assertEquals(WorkPanelLayout.EDGE_CLEAR_DP, WorkPanelLayout.edgeBottomDp(0));
         assertEquals(200, WorkPanelLayout.EDGE_TALL_DP);
-        assertTrue(source("PanelDivider").contains("at.gravity = Gravity.END | Gravity.BOTTOM;"));
+        assertTrue(SourceText.of("PanelDivider").contains("at.gravity = Gravity.END | Gravity.BOTTOM;"));
     }
 
     @Test public void aPanelLeftAFewDpWideStillHasAWholeDividerOutOfBacksEdge() {

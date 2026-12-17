@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import org.junit.Test;
 
 /** Wolf 11-22: edge swipes replace the Work button; the left edge opens the sidebar. */
@@ -19,9 +20,9 @@ public final class EdgeStripTest {
         assertEquals(100, small[3] - small[1]);
     }
 
+    // Source-text pin: docs/source-pins.md, "panel".
     @Test public void noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner() throws Exception {
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertFalse(gta.contains("\"Work\""));
         assertTrue(gta.contains("!edgeClaimed && !sidebarOpen && !scrolling && !panning"));
         assertTrue(gta.contains("EdgeStrip.left(r - l, b - t, dp(EdgeStrip.WIDTH_DP), dp(EdgeStrip.TALL_DP))"));

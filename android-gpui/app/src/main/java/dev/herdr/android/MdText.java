@@ -37,6 +37,30 @@ final class MdText {
         }
     }
 
+    /** Where a tapped link goes. */
+    interface Taps {
+        /** A bead named in the text: shown in Tasks. */
+        void bead(String id);
+
+        /** A local path, on the machine {@code hostId} the text came from. */
+        void file(String hostId, String path);
+
+        /** A web link. */
+        void web(String url);
+    }
+
+    /**
+     * A tap on link {@code st} of a text that came from machine {@code source}: a bead, a file on
+     * that machine (never the one on screen when tapped), or a web page.
+     */
+    static void tap(Style st, String source, Taps to) {
+        switch (st.kind) {
+            case BEAD: to.bead(st.value); break;
+            case LOCAL: to.file(source, st.value); break;
+            default: to.web(st.value); break;
+        }
+    }
+
     /** A top-level block: where it is in the text, and its own source lines. */
     static final class Block {
         final String kind, source;
