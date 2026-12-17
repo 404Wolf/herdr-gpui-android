@@ -57,13 +57,44 @@ fn write_frame(socket: &mut impl Write, channel: u32, kind: u8, bytes: &[u8]) ->
     if bytes.len() > MAX_FRAME {
         return Err(Error::Capacity);
     }
+    socket.write_all(&frame_header(channel, kind, bytes.len()))?;
+    socket.write_all(bytes)?;
+    Ok(())
+}
+/// A request frame of `bytes`, written in pieces of at most [`WRITE_PIECE`]
+/// with `moved` called after each: a large one (a file put) drains only as
+/// fast as the path carries it, and each piece taken is the link moving. A
+/// dead link takes the first pieces into its buffers at once and then none,
+/// so `moved` stops and its silence shows (see `Heard`). A frame of one piece
+/// is written whole and moves nothing: taking it proves nothing.
+fn write_frame_moving(
+    socket: &mut impl Write,
+    channel: u32,
+    kind: u8,
+    bytes: &[u8],
+    mut moved: impl FnMut(),
+) -> Result<()> {
+    if bytes.len() <= WRITE_PIECE {
+        return write_frame(socket, channel, kind, bytes);
+    }
+    if bytes.len() > MAX_FRAME {
+        return Err(Error::Capacity);
+    }
+    socket.write_all(&frame_header(channel, kind, bytes.len()))?;
+    for piece in bytes.chunks(WRITE_PIECE) {
+        socket.write_all(piece)?;
+        moved();
+    }
+    Ok(())
+}
+/// The most one write of a large request takes before the link counts as moving.
+const WRITE_PIECE: usize = 16 * 1024;
+fn frame_header(channel: u32, kind: u8, len: usize) -> [u8; 9] {
     let mut header = [0; 9];
     header[..4].copy_from_slice(&channel.to_le_bytes());
     header[4] = kind;
-    header[5..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    socket.write_all(&header)?;
-    socket.write_all(bytes)?;
-    Ok(())
+    header[5..].copy_from_slice(&(len as u32).to_le_bytes());
+    header
 }
 /// The view after herdr-core refused to attach `terminal` and nothing else is attached: ready
 /// with no pane, and why, so the phone stops waiting for a landing that will not come.
@@ -164,7 +195,37 @@ struct Connection<'a> {
     /// The attached stream has delivered output since its attach: the view
     /// says `painted`, and only then may a held message be sent into it.
     painted: bool,
+    /// The link probe's own lane (see [`Ping`]).
+    ping: Ping,
 }
+
+/// The link probe's lane: one cheap call (`server.status`) beside the RPC
+/// slot, never queued behind it, since herdr-core answers calls side by side.
+/// It goes at once for each newer probe the phone asks for, whose proof is
+/// that ping's reply (sent after the ask, so it crossed the link after the
+/// doubt began), and every [`PING_EVERY`] while the session is on screen, so
+/// that bytes arrive at least that often on a live link however long a slow
+/// call (a transcript read, a command on the machine) keeps the slot.
+struct Ping {
+    /// The ping in flight: its id, the probe it answers (0 for none) and when it went.
+    out: Option<(u64, u64, Instant)>,
+    /// When the last ping went.
+    sent_at: Instant,
+    /// Pings sent so far; ids are [`PING_IDS`] plus this.
+    serial: u64,
+}
+impl Ping {
+    fn new() -> Self {
+        Self { out: None, sent_at: Instant::now(), serial: 0 }
+    }
+}
+/// Ping ids start here, far above any call's: a reply on the lane is never
+/// read as an RPC's (`reply_order`).
+const PING_IDS: u64 = 1 << 48;
+/// A session on screen pings at least this often.
+const PING_EVERY: Duration = Duration::from_secs(1);
+/// A ping unanswered this long is given up and the next one sent.
+const PING_LOST: Duration = Duration::from_secs(5);
 
 /// Item 71, latest-touched device wins: with a core whose hello offers
 /// `viewer_focus` and `focus_by_use`, the attach says whether Herdr is in
@@ -241,6 +302,45 @@ struct Claim {
 impl Connection<'_> {
     fn wants_visible(&self) -> bool {
         self.owner.visible.load(Ordering::Relaxed)
+    }
+    /// Sends a ping when one is due (see [`Ping`]): a newer probe than the
+    /// one in flight, or the session is on screen and the last ping is a
+    /// [`PING_EVERY`] old (or lost).
+    fn ping_if_due(&mut self) -> Result<()> {
+        let out = self.ping.out;
+        let probe = self
+            .owner
+            .heard
+            .probe_due()
+            .filter(|asked| out.is_none_or(|(_, answers, _)| answers < *asked));
+        let heartbeat = self.wants_visible()
+            && self.ping.sent_at.elapsed() >= PING_EVERY
+            && out.is_none_or(|(_, _, at)| at.elapsed() >= PING_LOST);
+        if probe.is_none() && !heartbeat {
+            return Ok(());
+        }
+        self.ping.serial += 1;
+        let id = PING_IDS + self.ping.serial;
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"server.status","params":{}});
+        write_frame(&mut self.socket, 0, 0, &serde_json::to_vec(&request)?)?;
+        let now = Instant::now();
+        self.ping.out = Some((id, probe.unwrap_or(0), now));
+        self.ping.sent_at = now;
+        Ok(())
+    }
+    /// Takes a reply on the ping's lane (true), proving its probe; an older
+    /// ping's late reply is dropped. False for an RPC's reply.
+    fn ping_reply(&mut self, reply: &Value) -> bool {
+        let Some(id) = reply["id"].as_u64().filter(|id| *id > PING_IDS) else {
+            return false;
+        };
+        if let Some((_, probe, _)) = self.ping.out.filter(|(out, _, _)| *out == id) {
+            self.ping.out = None;
+            if probe > 0 {
+                self.owner.heard.probe_answered(probe);
+            }
+        }
+        true
     }
     /// Whether an attach now would not claim the grid while hidden: it is
     /// shown, or the core can be told it is hidden (frames, as far as known).
@@ -425,20 +525,27 @@ impl Connection<'_> {
     ) -> Result<Value> {
         self.serial += 1;
         let id = self.serial;
-        write_frame(
+        let owner = self.owner;
+        write_frame_moving(
             &mut self.socket,
             0,
             0,
             &serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?,
+            || owner.heard.mark(),
         )?;
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
             if let Some(commands) = commands {
                 self.pump(commands)?;
             }
+            // However long this call takes, the link's probe and heartbeat go beside it.
+            self.ping_if_due()?;
             let Some(frame) = self.read()? else { continue };
             if frame.channel == 0 && frame.kind == 0 {
                 let reply: Value = serde_json::from_slice(&frame.bytes)?;
+                if self.ping_reply(&reply) {
+                    continue;
+                }
                 match reply_order(&reply["id"], id) {
                     // A call this session gave up on answered late: it is over, drop it.
                     ReplyOrder::Late => {
@@ -481,7 +588,11 @@ impl Connection<'_> {
                 Operation::Frame(channel, kind, bytes)
                     if channel == self.channel && channel != 0 && kind != RESIZE =>
                 {
-                    write_frame(&mut self.socket, channel, kind, &bytes)?
+                    // Keys typed while the link was live and written after the phone
+                    // closed its input (in doubt, parked) are dropped.
+                    if kind != DATA || self.owner.takes_input() {
+                        write_frame(&mut self.socket, channel, kind, &bytes)?
+                    }
                 }
                 Operation::Compose(compose, reply) => self.compose(compose, &reply)?,
                 other => self.held = Some(other),
@@ -490,6 +601,13 @@ impl Connection<'_> {
         self.sync_focus()
     }
     fn deliver(&mut self, frame: Frame) -> Result<()> {
+        if frame.channel == 0 && frame.kind == 0 {
+            // No call awaits a reply here: a ping's, or a call's given up on.
+            if let Ok(reply) = serde_json::from_slice::<Value>(&frame.bytes) {
+                self.ping_reply(&reply);
+            }
+            return Ok(());
+        }
         if frame.channel == self.events && frame.kind == 0 {
             self.event_carry.extend_from_slice(&frame.bytes);
             if self.event_carry.len() > MAX_FRAME {
@@ -742,7 +860,11 @@ impl Connection<'_> {
         use crate::remote::Typed;
         let current = self.channel != 0 && self.output.is_some() && self.painted && {
             let state = lock(&self.owner.state);
-            state.render_id == compose.attach
+            // The phone's input gate, read under the lock and just before the write: a
+            // message or press queued while the link was live, and run once the phone
+            // closed its input (in doubt, parked), writes nothing.
+            self.owner.takes_input()
+                && state.render_id == compose.attach
                 && compose.only_if.is_none_or(|intent| intent.holds(&state.view, Instant::now()))
         };
         if !current {
@@ -2364,6 +2486,7 @@ pub(crate) fn run(
             ..Focus::default()
         },
         painted: false,
+        ping: Ping::new(),
     };
     let result = serve(&mut connection, cols, rows, active, &commands);
     connection.release();
@@ -2415,10 +2538,9 @@ fn serve(
         for _ in 0..64 {
             let next = connection.held.take().map_or_else(|| commands.try_recv(), Ok);
             match next {
-                // What the phone asked for may keep the core quiet until it answers:
-                // the phone's silence check waits while it runs (Heard::busy).
+                // A slow call keeps the core quiet on its slot, never the link: its
+                // pings go beside it (call_pumping), so silence still means a dead path.
                 Ok(Operation::Discover(reply)) => {
-                    let _busy = owner.heard.busy();
                     let _ = reply.send(connection.discover());
                 }
                 Ok(Operation::Action(action, reply, until)) => {
@@ -2426,18 +2548,22 @@ fn serve(
                     // cannot start a second shell or Deacon.
                     if until.is_some_and(|until| Instant::now() >= until) {
                         let _ = reply.send(Err(Error::Busy));
+                    } else if !owner.takes_input() {
+                        // Asked while the link was live, run after the phone closed its input.
+                        let _ = reply.send(Err(Error::InputClosed));
                     } else {
-                        let _busy = owner.heard.busy();
                         let _ = reply.send(connection.action(&action, until, cols, rows));
                     }
                 }
                 Ok(Operation::Put(file, reply)) => {
-                    let _busy = owner.heard.busy();
-                    let _ = reply.send(connection.put(&file));
+                    let _ = reply.send(if owner.takes_input() {
+                        connection.put(&file)
+                    } else {
+                        Err(Error::InputClosed)
+                    });
                 }
                 Ok(Operation::Compose(compose, reply)) => connection.compose(compose, &reply)?,
                 Ok(Operation::Read(request, reply)) => {
-                    let _busy = owner.heard.busy();
                     let _ = reply.send(connection.read_transcript(&request, commands));
                 }
                 Ok(Operation::Frame(channel, kind, bytes)) if channel == connection.channel => {
@@ -2454,6 +2580,11 @@ fn serve(
                             continue;
                         }
                         connection.claim.measured = true;
+                    }
+                    // Keys typed while the link was live and written after the phone
+                    // closed its input (in doubt, parked) are dropped.
+                    if kind == DATA && !owner.takes_input() {
+                        continue;
                     }
                     write_frame(&mut connection.socket, channel, kind, &bytes)?
                 }
@@ -2544,8 +2675,8 @@ fn serve(
                 }
             }
         }
-        // The phone's probe: a round trip now, whose answer proves the link.
-        let probe = owner.heard.probe_due();
+        // The phone's probe, and the heartbeat while on screen.
+        connection.ping_if_due()?;
         // Parked off screen (hidden), nothing is refreshed on its own: the
         // phone probes when it shows the session again.
         let due = connection.wants_visible()
@@ -2560,7 +2691,7 @@ fn serve(
                             // A host only sampled for the rail or Home.
                             Duration::from_secs(1)
                         }));
-        if probe.is_some() || due {
+        if due {
             let started = Instant::now();
             connection.refresh()?;
             #[cfg(feature = "android-ui")]
@@ -2570,9 +2701,6 @@ fn serve(
             #[cfg(not(feature = "android-ui"))]
             let _ = started;
             refreshed = Instant::now();
-            if let Some(probe) = probe {
-                owner.heard.probe_answered(probe);
-            }
         }
     }
     Ok(())
@@ -3674,6 +3802,8 @@ mod connection_tests {
             focus: Mutex::new(None),
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
+
+            input: std::sync::atomic::AtomicBool::new(true),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -3785,6 +3915,7 @@ mod connection_tests {
                 focus: Mutex::new(None),
                 heard: crate::remote::Heard::default(),
                 visible: std::sync::atomic::AtomicBool::new(true),
+                input: std::sync::atomic::AtomicBool::new(true),
                 uses: Box::leak(Box::new(crate::remote::LastUse::new())),
             });
             let worker = owner.clone();
@@ -3797,7 +3928,13 @@ mod connection_tests {
                 core.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"generation\":1,\"core\":{\"id\":\"fixture\"},\"framed\":true}}\n").unwrap();
                 let mut decoder = Decoder::default();
                 for expected in ["events.subscribe", "terminal.list", "doc.get", "doc.get", "terminal.attach"] {
-                    let request: Value = serde_json::from_slice(&frame(&mut core, &mut decoder).bytes).unwrap();
+                    let mut request: Value = serde_json::from_slice(&frame(&mut core, &mut decoder).bytes).unwrap();
+                    // The link's own pings, beside the calls: answered, not counted.
+                    while request["method"] == "server.status" {
+                        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{}});
+                        write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                        request = serde_json::from_slice(&frame(&mut core, &mut decoder).bytes).unwrap();
+                    }
                     assert_eq!(request["method"], expected);
                     let result = match expected {
                         "events.subscribe" => json!({"channel":1,"seq":0,"terminals":[]}),
@@ -4003,6 +4140,34 @@ mod connection_tests {
         // Nothing else reached the terminal: each key exactly once.
         fixture.finish();
     }
+    /// Review of PR #135: the session thread reads the phone's input gate at
+    /// the write. A send-now press, a held message, keys and an action queued
+    /// as when the link was live write nothing once the phone closed its
+    /// input (the link in doubt, or parked); opened again, input goes.
+    #[test]
+    fn nothing_queued_while_live_is_written_after_the_phone_closes_input() {
+        use crate::provider::{Key, Provider};
+        use crate::remote::{SendNow, Typed, compose_on, press_on};
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"working"}}));
+        let owner = fixture.owner.clone();
+        let attach = fixture.attach();
+        let wait = Duration::from_secs(5);
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let agy = SendNow { provider: Provider::Antigravity, until: Instant::now() + Duration::from_secs(5) };
+        // The Java side's checks passed (live); the gate closes before the session thread writes.
+        owner.input.store(false, Ordering::SeqCst);
+        assert_eq!(press_on(&owner, attach, Key::AltM, agy, wait), Typed::Unwritten);
+        assert_eq!(compose_on(&owner, attach, "hello", wait), Typed::Unwritten);
+        owner.commands.try_send(Operation::Frame(2, DATA, b"typed".to_vec())).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        owner.commands.try_send(Operation::Action("tab.new".into(), tx, None)).unwrap();
+        assert!(matches!(rx.recv_timeout(wait).unwrap(), Err(Error::InputClosed)));
+        // Opened again: the next key goes, and nothing queued while closed.
+        owner.input.store(true, Ordering::SeqCst);
+        owner.commands.try_send(Operation::Frame(2, DATA, b"after".to_vec())).unwrap();
+        assert_eq!(fixture.next().1, b"after");
+        fixture.finish();
+    }
     /// The same screen in another agent's pane: paste and Enter, never Escape.
     #[test]
     fn a_held_message_to_claude_or_codex_is_pasted_and_entered_whatever_the_screen_shows() {
@@ -4030,6 +4195,8 @@ mod connection_tests {
             focus: Mutex::new(None),
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
+
+            input: std::sync::atomic::AtomicBool::new(true),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         });
         let worker = owner.clone();
@@ -4148,32 +4315,6 @@ mod connection_tests {
         assert!(seen.iter().any(|(method, _)| method == "terminal.run"), "{seen:?}");
     }
 
-    /// A command on the machine may keep the core silent until it answers: the session
-    /// says it is busy meanwhile, so the phone's silence check does not replace a live
-    /// link, and stops saying so once the answer is in.
-    #[test]
-    fn a_running_action_marks_the_session_busy_until_it_answers() {
-        let (commands, rx) = mpsc::sync_channel(256);
-        let owner = operation_owner(commands);
-        let watched = owner.clone();
-        let seen_busy = Arc::new(Mutex::new(Vec::new()));
-        let busy_log = seen_busy.clone();
-        let answer = move |method: &str, _: &Value, _: usize| -> std::result::Result<Value, &'static str> {
-            lock(&busy_log).push((method.to_owned(), watched.heard.is_busy()));
-            Ok(match method {
-                "terminal.run" => json!({"address":"t9"}),
-                "terminal.attach" => json!({"channel":2}),
-                other => base_answer(other),
-            })
-        };
-        let (result, _) = operation_on(&owner, rx, &[], |tx| Operation::Action("tab.new".into(), tx, None), answer);
-        assert!(result.is_ok(), "{result:?}");
-        let seen = lock(&seen_busy).clone();
-        assert!(seen.iter().any(|(method, busy)| method == "terminal.run" && *busy), "{seen:?}");
-        assert!(seen.iter().any(|(method, busy)| method == "events.subscribe" && !*busy), "{seen:?}");
-        assert!(!owner.heard.is_busy(), "still busy after the answer");
-    }
-
     /// As `action_against`, for any operation the worker takes.
     fn operation_against(
         make: impl FnOnce(mpsc::SyncSender<Result<String>>) -> Operation,
@@ -4202,6 +4343,8 @@ mod connection_tests {
             focus: Mutex::new(None),
             heard: crate::remote::Heard::default(),
             visible: std::sync::atomic::AtomicBool::new(true),
+
+            input: std::sync::atomic::AtomicBool::new(true),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }
@@ -4242,6 +4385,12 @@ mod connection_tests {
             let Some(frame) = request else { break };
             let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
             let method = request["method"].as_str().unwrap_or("").to_owned();
+            if method == "server.status" {
+                // The link's own pings (`Ping`): answered at once, not what tests look at.
+                let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{}});
+                write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                continue;
+            }
             let nth = { let n = counts.entry(method.clone()).or_insert(0); *n += 1; *n };
             lock(log).push((method.clone(), request["params"].clone()));
             let reply = match answer(&method, &request["params"], nth) {
@@ -4276,28 +4425,79 @@ mod connection_tests {
         true
     }
 
-    /// A session with no pane attached, against [`two_terminals`]: when each
-    /// `terminal.list` reached the core, and how to stop it.
-    fn listing_session(visible: bool) -> (Arc<Session>, Arc<Mutex<Vec<Instant>>>, impl FnOnce()) {
+    /// A core that answers side by side, as herdr-core does: each call after
+    /// `delay(method)`, on its own thread. Logs each request's method with
+    /// when it arrived and when its reply went.
+    #[allow(clippy::type_complexity)]
+    fn side_by_side_core(
+        core: UnixStream,
+        delay: fn(&str) -> Duration,
+        log: Arc<Mutex<Vec<(String, Instant, Option<Instant>)>>>,
+    ) {
+        let mut reader = core.try_clone().unwrap();
+        let writer = Arc::new(Mutex::new(core));
+        let mut hello = String::new();
+        read_hello(&reader, &mut hello);
+        let mut answer_hello = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":0,"result":{
+            "generation":1,"core":{"id":"fixture"},"framed":true,"features":[]}})).unwrap();
+        answer_hello.push(b'\n');
+        lock(&writer).write_all(&answer_hello).unwrap();
+        let mut decoder = Decoder::default();
+        let mut replies = Vec::new();
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            let mut bytes = [0; 4096];
+            match reader.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(n) => decoder.bytes.extend_from_slice(&bytes[..n]),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+            while let Some(frame) = decoder.next().unwrap() {
+                if frame.channel != 0 {
+                    continue;
+                }
+                let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
+                let method = request["method"].as_str().unwrap_or("").to_owned();
+                let entry = {
+                    let mut log = lock(&log);
+                    log.push((method.clone(), Instant::now(), None));
+                    log.len() - 1
+                };
+                let (writer, log) = (writer.clone(), log.clone());
+                replies.push(std::thread::spawn(move || {
+                    std::thread::sleep(delay(&method));
+                    let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":two_terminals(&method)});
+                    let sent = write_frame(&mut *lock(&writer), 0, 0, &serde_json::to_vec(&reply).unwrap());
+                    if sent.is_ok() {
+                        lock(&log)[entry].2 = Some(Instant::now());
+                    }
+                }));
+            }
+        }
+        for reply in replies {
+            let _ = reply.join();
+        }
+    }
+
+    /// A session with no pane attached against [`side_by_side_core`], whose
+    /// document reads take `delay`: its log, and how to stop it.
+    #[allow(clippy::type_complexity)]
+    fn pinging_session(
+        visible: bool,
+        delay: fn(&str) -> Duration,
+    ) -> (Arc<Session>, Arc<Mutex<Vec<(String, Instant, Option<Instant>)>>>, impl FnOnce()) {
         let (commands, rx) = mpsc::sync_channel(256);
         let owner = operation_owner(commands);
         owner.visible.store(visible, Ordering::Relaxed);
         let (phone, core) = UnixStream::pair().unwrap();
-        core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        core.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
         let worker = owner.clone();
         let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, false, rx));
-        let lists = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(Mutex::new(Vec::new()));
         let peer = {
-            let lists = lists.clone();
-            std::thread::spawn(move || {
-                let log = Mutex::new(Vec::new());
-                mock_core(core, &[], |method, _, _| {
-                    if method == "terminal.list" {
-                        lock(&lists).push(Instant::now());
-                    }
-                    Ok(two_terminals(method))
-                }, &log);
-            })
+            let log = log.clone();
+            std::thread::spawn(move || side_by_side_core(core, delay, log))
         };
         let stop = {
             let owner = owner.clone();
@@ -4307,33 +4507,98 @@ mod connection_tests {
                 let _ = peer.join();
             }
         };
-        (owner, lists, stop)
+        (owner, log, stop)
     }
 
+    fn slow_documents(method: &str) -> Duration {
+        if method == "doc.get" { Duration::from_millis(1500) } else { Duration::ZERO }
+    }
+
+    fn count(log: &Mutex<Vec<(String, Instant, Option<Instant>)>>, method: &str) -> usize {
+        lock(log).iter().filter(|(called, _, _)| called == method).count()
+    }
+
+    /// Review of PR #135: a probe is proved by its own ping's reply, which
+    /// herdr-core sends beside a refresh whose document reads are slow; never
+    /// by the refresh, and never by a reply to anything sent before the ask.
     #[test]
-    fn a_probe_is_proved_by_a_round_trip_begun_after_it() {
-        let (owner, lists, stop) = listing_session(true);
-        assert!(within(Duration::from_secs(5), || lock(&lists).len() == 1));
-        // Past the first refresh's own bookkeeping.
-        std::thread::sleep(Duration::from_millis(100));
+    fn a_probe_is_proved_by_its_pings_reply_beside_a_slow_refresh() {
+        let (owner, log, stop) = pinging_session(true, slow_documents);
+        // The first refresh is waiting on its slow document read.
+        assert!(within(Duration::from_secs(5), || count(&log, "doc.get") == 1));
         let asked = Instant::now();
         owner.heard.ask_probe(1);
-        assert!(within(Duration::from_secs(1), || owner.heard.proved() == 1), "never proved");
-        let list = lock(&lists)[1];
-        assert!(list > asked, "the proof is a list sent after the probe");
-        assert!(list.duration_since(asked) < Duration::from_millis(500), "not at the 2 s turn");
+        assert!(within(Duration::from_millis(500), || owner.heard.proved() == 1), "the probe waited on the refresh");
+        let proved_at = Instant::now();
+        let log = lock(&log).clone();
+        let ping = log
+            .iter()
+            .find(|(method, at, _)| method == "server.status" && *at >= asked)
+            .expect("a ping sent after the ask");
+        let replied = ping.2.expect("its reply went");
+        assert!(replied <= proved_at, "proved before its reply");
+        let document = log.iter().find(|(method, _, _)| method == "doc.get").expect("the refresh's read");
+        assert!(document.2.is_none_or(|at| at > proved_at), "proved only after the slow read: {log:?}");
         stop();
     }
 
+    /// On screen, the link pings every second, also while a slow call holds
+    /// the RPC slot: bytes keep coming, so the phone never takes a busy link
+    /// for a dead one.
     #[test]
-    fn a_parked_session_refreshes_nothing_until_probed() {
-        let (owner, lists, stop) = listing_session(false);
-        assert!(within(Duration::from_secs(5), || lock(&lists).len() == 1));
+    fn a_session_on_screen_hears_its_core_every_second_while_a_call_is_slow() {
+        let (owner, log, stop) = pinging_session(true, slow_documents);
+        assert!(within(Duration::from_secs(5), || count(&log, "doc.get") == 1));
+        let mut loudest = 0;
+        let until = Instant::now() + Duration::from_millis(2_500);
+        while Instant::now() < until {
+            loudest = loudest.max(owner.heard.quiet_ms());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(count(&log, "server.status") >= 2, "{:?}", lock(&log));
+        assert!(loudest < 1_400, "quiet for {loudest} ms with pings every second");
+        stop();
+    }
+
+    /// Parked off screen: no refresh and no heartbeat, only the ping a probe asks for.
+    #[test]
+    fn a_parked_session_pings_only_when_probed() {
+        let (owner, log, stop) = pinging_session(false, |_| Duration::ZERO);
+        assert!(within(Duration::from_secs(5), || count(&log, "terminal.list") == 1));
         std::thread::sleep(Duration::from_millis(2_500));
-        assert_eq!(lock(&lists).len(), 1, "no refresh while parked");
+        assert_eq!(count(&log, "terminal.list"), 1, "no refresh while parked");
+        assert_eq!(count(&log, "server.status"), 0, "no heartbeat while parked");
         owner.heard.ask_probe(1);
         assert!(within(Duration::from_secs(1), || owner.heard.proved() == 1));
+        assert_eq!(count(&log, "server.status"), 1);
         stop();
+    }
+
+    /// A large request (a file put) moves the link piece by piece as the path
+    /// takes it; a small one moves nothing (taking it proves nothing).
+    #[test]
+    fn a_large_requests_write_moves_the_link_piece_by_piece() {
+        struct Slow(Vec<u8>);
+        impl Write for Slow {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let n = bytes.len().min(1000);
+                self.0.extend_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut moves = 0;
+        let mut slow = Slow(Vec::new());
+        let big = vec![7; WRITE_PIECE * 3 + 5];
+        write_frame_moving(&mut slow, 0, 0, &big, || moves += 1).unwrap();
+        assert_eq!(moves, 4);
+        let mut decoder = Decoder { bytes: slow.0 };
+        assert_eq!(decoder.next().unwrap().unwrap().bytes, big, "one frame, whole");
+        let mut small = Slow(Vec::new());
+        write_frame_moving(&mut small, 0, 0, b"{}", || moves += 1).unwrap();
+        assert_eq!(moves, 4);
     }
 
     /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).
@@ -4708,6 +4973,39 @@ mod connection_tests {
         });
         assert!(result.is_err());
         assert!(!seen.iter().any(|(m, _)| m == "terminal.run"));
+    }
+
+    /// Review of PR #135: the held frame stays through a poll that finds the
+    /// adopted pane ready with nothing drawn (activating input in between, as
+    /// Java does on that poll), goes on its first output, and a poll for an
+    /// older generation neither releases it nor installs anything.
+    #[test]
+    fn a_held_frame_waits_for_the_adopted_renders_first_output_and_ignores_a_stale_generation() {
+        let held = grid_with("kept while offline");
+        crate::remote::hold(held);
+        let mut mailbox = crate::model::Mailbox::default();
+        mailbox.hold(5);
+        mailbox.set_shell(5, 3, Some(crate::model::FrameTarget::new("h", "t1")));
+        let target = || Some(crate::model::FrameTarget::new("h", "t2"));
+        // Ready, no output yet; input opened for the generation (clears the input's held flag).
+        mailbox.set_active(5, true);
+        crate::remote::publish(&mut mailbox, 5, 8, false, target()).unwrap();
+        assert_eq!(mailbox.state().shell, 3, "the held frame is still the one drawn");
+        assert!(crate::remote::held_for_test(), "and its grid is kept");
+        // A poll of an older generation: refused, nothing changes.
+        assert!(matches!(
+            crate::remote::publish(&mut mailbox, 4, 8, true, target()),
+            Err(Error::StaleTarget)
+        ));
+        assert_eq!(mailbox.state().shell, 3);
+        assert!(crate::remote::held_for_test());
+        // The adopted render's first output: it is drawn, the held grid let go.
+        crate::remote::publish(&mut mailbox, 5, 8, true, target()).unwrap();
+        assert_eq!(mailbox.state().shell, 8);
+        assert!(!crate::remote::held_for_test());
+        // Nothing held: a pane switch draws at once, before its output.
+        crate::remote::publish(&mut mailbox, 5, 9, false, target()).unwrap();
+        assert_eq!(mailbox.state().shell, 9);
     }
 
     #[test]
@@ -5430,6 +5728,8 @@ mod claim_tests {
                 focus: Mutex::new(None),
                 heard: crate::remote::Heard::default(),
                 visible: AtomicBool::new(visible),
+
+                input: AtomicBool::new(true),
                 uses,
             });
             let worker = owner.clone();
@@ -5482,6 +5782,8 @@ mod claim_tests {
                                 {"address":"t1","state":"live","labels":{},"cwd":"/tmp"},
                                 {"address":"t2","state":"live","labels":{},"cwd":"/tmp"}]}),
                             "doc.get" => json!({"value":null,"version":0}),
+                            // The link's own pings (`Ping`).
+                            "server.status" => json!({}),
                             "terminal.read" => {
                                 let _ = tx.send(Seen::Read);
                                 reading = Some((Instant::now() + script.read_delay, request["id"].clone()));
@@ -6410,6 +6712,8 @@ mod focus_review_tests {
             focus: Mutex::new(None),
             heard: Heard::default(),
             visible: AtomicBool::new(true),
+
+            input: AtomicBool::new(true),
             uses: Box::leak(Box::new(crate::remote::LastUse::new())),
         })
     }
@@ -6453,6 +6757,7 @@ mod focus_review_tests {
                 ..Focus::default()
             },
             painted: false,
+            ping: Ping::new(),
         };
         (connection, peer)
     }

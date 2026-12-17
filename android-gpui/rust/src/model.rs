@@ -1374,6 +1374,11 @@ impl Default for Mailbox {
 }
 
 impl Mailbox {
+    /// The generation of the frame on screen.
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
     pub fn set_active(&mut self, generation: i64, active: bool) -> bool {
         if generation <= 0 || generation < self.generation {
             return false;

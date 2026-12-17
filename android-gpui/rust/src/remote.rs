@@ -34,6 +34,10 @@ pub enum Error {
     Busy,
     #[error("Select a current terminal before sending input")]
     StaleTarget,
+    /// The phone closed this session's input: its link is in doubt, or it is
+    /// parked off screen. Nothing was written.
+    #[error("Not sent: the link is reconnecting")]
+    InputClosed,
     #[error("A file to put on the host is empty or over 8 MB")]
     PutBounds,
     #[error("A file to put on the host needs one plain file name")]
@@ -114,7 +118,7 @@ impl Error {
                 ErrorKind::Invalid
             }
             Self::Closed => ErrorKind::Closed,
-            Self::Busy => ErrorKind::Busy,
+            Self::Busy | Self::InputClosed => ErrorKind::Busy,
             Self::Timeout { .. } => ErrorKind::Timeout,
             Self::Capacity => ErrorKind::Capacity,
             Self::Rpc { .. } | Self::WindowNotPlaced(_) => ErrorKind::Refused,
@@ -405,6 +409,12 @@ pub(crate) struct Session {
     /// Whether the phone shows this session: only a visible viewer may size
     /// the pane's grid (core_session's `Claim`).
     pub(crate) visible: AtomicBool,
+    /// Whether the phone lets input reach this session (its link machine's
+    /// `inputAllowed`): closed while the link is in doubt or parked. Checked
+    /// by the session thread just before every write of input (keys, a held
+    /// message, a send-now press, an action), so nothing queued while the
+    /// link was live is written after the phone closed it.
+    pub(crate) input: AtomicBool,
     /// Wolf's uses of the phone this session reports (item 71): the phone's
     /// own [`USE`], which every session shares, since one person holds one
     /// phone (a host switched to just now was just used). Tests give each
@@ -413,24 +423,22 @@ pub(crate) struct Session {
 }
 
 /// The last time bytes arrived, lock-free: the socket loop marks it on every
-/// read and the phone's poll asks how long the link has been quiet. herdr-core
-/// is refreshed every two seconds, so a long silence means the path is dead
-/// (a subway tunnel), which TCP alone would report only after many seconds.
+/// read (and as a large request's write drains), and the phone's poll asks how
+/// long the link has been quiet. A session on screen pings its core every
+/// second on a lane of its own, answered beside any slow call, so a silence of
+/// two seconds means the path is dead (a subway tunnel), which TCP alone would
+/// report only after many seconds.
 pub(crate) struct Heard {
     born: Instant,
     at_ms: AtomicU64,
     /// Bytes of pane output received so far (every pane this session showed):
     /// the phone checkpoints the pane on screen only while this moves.
     output: AtomicU64,
-    /// An operation the phone asked for (a command on the machine, a file
-    /// put, a transcript read, discovery) is waiting on the core, which may
-    /// say nothing until it answers: silence then is not a dead link.
-    busy: AtomicBool,
     /// The newest probe the phone asked for: proof the link is alive after
-    /// its network changed. The core is refreshed at once (a round trip).
+    /// its network changed. A ping goes at once (core_session's `Ping`).
     probe_asked: AtomicU64,
-    /// The newest probe whose round trip completed: asked before the refresh
-    /// began, so its answer crossed the link after the phone asked.
+    /// The newest probe answered: the reply to a ping sent after the phone
+    /// asked for it, so it crossed the link after the doubt began.
     probe_answered: AtomicU64,
     /// A terminal polled this session as the one it shows (an adopted one, not a candidate).
     shown: AtomicBool,
@@ -441,39 +449,23 @@ impl Default for Heard {
             born: Instant::now(),
             at_ms: AtomicU64::new(0),
             output: AtomicU64::new(0),
-            busy: AtomicBool::new(false),
             probe_asked: AtomicU64::new(0),
             probe_answered: AtomicU64::new(0),
             shown: AtomicBool::new(false),
         }
     }
 }
-/// Marks a session [`Heard::busy`] while it lives.
-pub(crate) struct Busy<'a>(&'a Heard);
-impl Drop for Busy<'_> {
-    fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Relaxed);
-    }
-}
 impl Heard {
-    /// Busy until the returned guard drops: the phone's silence check waits.
-    pub(crate) fn busy(&self) -> Busy<'_> {
-        self.busy.store(true, Ordering::Relaxed);
-        Busy(self)
-    }
-    pub(crate) fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::Relaxed)
-    }
     /// The phone asks for proof number `probe` (numbers only grow).
     pub(crate) fn ask_probe(&self, probe: u64) {
         self.probe_asked.fetch_max(probe, Ordering::Relaxed);
     }
-    /// The probe a round trip starting now answers, if one is waiting.
+    /// The probe a ping sent now answers, if one is waiting.
     pub(crate) fn probe_due(&self) -> Option<u64> {
         let asked = self.probe_asked.load(Ordering::Relaxed);
         (asked > self.probe_answered.load(Ordering::Relaxed)).then_some(asked)
     }
-    /// The round trip begun for `probe` completed.
+    /// The ping sent for `probe` was answered.
     pub(crate) fn probe_answered(&self, probe: u64) {
         self.probe_answered.fetch_max(probe, Ordering::Relaxed);
     }
@@ -688,6 +680,7 @@ pub fn connect_credentials_grid(
         focus: Mutex::new(None),
         heard: Heard::default(),
         visible: AtomicBool::new(true),
+        input: AtomicBool::new(true),
         uses: &USE,
     });
     let worker = owner.clone();
@@ -720,6 +713,18 @@ pub fn set_visible(id: u64, visible: bool) -> Result<()> {
         .visible
         .store(visible, Ordering::Relaxed);
     Ok(())
+}
+/// The phone opens (true) or closes (false) this session's input: see
+/// [`Session::input`]. Cheap: an atomic store, from the UI thread.
+pub fn set_input_allowed(id: u64, allowed: bool) -> Result<()> {
+    session(id)?.input.store(allowed, Ordering::SeqCst);
+    Ok(())
+}
+impl Session {
+    /// Whether input may be written now ([`Session::input`]).
+    pub(crate) fn takes_input(&self) -> bool {
+        self.input.load(Ordering::SeqCst)
+    }
 }
 /// Wolf just used the phone (item 71, latest-touched device wins): a touch
 /// anywhere in Herdr, a key, Herdr coming to the front, the keyboard showing,
@@ -898,13 +903,38 @@ fn cached() -> &'static Mutex<Cached> {
     }
     CACHED.with(|cached| *cached)
 }
-/// Whether the terminal that adopted a session shows its pane (`render_id`)
-/// now. A held frame (the pane kept while the link was down, or a saved one)
-/// stays until that pane has painted: one attached but not drawn yet would
-/// replace it with nothing.
+/// Shows session render `render_id` (with `target`) in the frame of
+/// `generation`, under the mailbox lock the caller holds. A held frame (the
+/// pane kept while the link was down, or a saved one) stays until that render
+/// has received its first output: an attach that is ready but has drawn
+/// nothing would replace it with an empty screen. Whether the frame is held
+/// is the held grid's own state, never the input flag (activating input does
+/// not end the hold). A poll for an older generation changes nothing.
 #[cfg(any(test, feature = "android-ui"))]
-pub(crate) fn shows_live(held: bool, render_id: u64, painted: bool) -> bool {
-    !held || render_id != 0 && painted
+pub(crate) fn publish(
+    mailbox: &mut model::Mailbox,
+    generation: i64,
+    render_id: u64,
+    painted: bool,
+    target: Option<model::FrameTarget>,
+) -> Result<()> {
+    if generation <= 0 || mailbox.generation() != generation {
+        return Err(Error::StaleTarget);
+    }
+    let live = render_id != 0 && painted;
+    if lock(held()).is_some() && !live {
+        return Ok(());
+    }
+    if live {
+        release_held();
+    }
+    mailbox.set_shell(generation, render_id, target);
+    Ok(())
+}
+/// Whether a held grid is kept (this test thread's).
+#[cfg(test)]
+pub(crate) fn held_for_test() -> bool {
+    lock(held()).is_some()
 }
 /// A new pane is shown: its live grid is the one to scroll and draw now.
 #[cfg(any(test, feature = "android-ui"))]
@@ -1021,7 +1051,6 @@ pub fn poll(id: u64, _since: u64, _mirror: bool) -> Result<String> {
         view
     };
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
-    view["busy"] = json!(owner.heard.is_busy());
     view["proved"] = json!(owner.heard.proved());
     Ok(view.to_string())
 }
@@ -1040,27 +1069,15 @@ pub fn poll_terminal(
     let owner = session(id)?;
     owner.heard.show();
     let state = lock(&owner.state);
-    {
-        let mut mailbox = model::mailbox();
-        // Before its pane attaches, a session draws nothing: a held frame (the
-        // last one, or a saved pane) stays until there is something live.
-        // The renderer is recorded with the host and pane it was attached
-        // for, under the same lock that installs it.
-        // Held, the frame on screen stays until this session (polled by the
-        // terminal that adopted it) has painted: a pane attached but not yet
-        // drawn, or a candidate never adopted, cannot clear it.
-        if shows_live(mailbox.state().held, state.render_id, state.painted) {
-            if state.render_id != 0 {
-                release_held();
-            }
-            let pane = state.view["pane_id"].as_str().unwrap_or("");
-            let target = model::FrameTarget {
-                footer_kind: state.footer_kind(),
-                ..model::FrameTarget::new(host, pane)
-            };
-            mailbox.set_shell(generation, state.render_id, Some(target));
-        }
-    }
+    // The renderer is recorded with the host and pane it was attached for,
+    // under the same lock that installs it, and only while `generation` is
+    // still the frame's (checked again under that lock: see `publish`).
+    let pane = state.view["pane_id"].as_str().unwrap_or("");
+    let target = model::FrameTarget {
+        footer_kind: state.footer_kind(),
+        ..model::FrameTarget::new(host, pane)
+    };
+    publish(&mut model::mailbox(), generation, state.render_id, state.painted, Some(target))?;
     // How far the local history is scrolled back, for a "jump to latest" control.
     let local_offset = state
         .terminal
@@ -1083,7 +1100,6 @@ pub fn poll_terminal(
             "fetch": view["fetch"],
             "local_offset": local_offset,
             "quiet_ms": owner.heard.quiet_ms(),
-            "busy": owner.heard.is_busy(),
             "proved": owner.heard.proved(),
             "output": owner.heard.output(),
         })
@@ -1094,7 +1110,6 @@ pub fn poll_terminal(
     view["painted"] = json!(state.painted);
     view["local_offset"] = json!(local_offset);
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
-    view["busy"] = json!(owner.heard.is_busy());
     view["proved"] = json!(owner.heard.proved());
     view["output"] = json!(owner.heard.output());
     Ok(view.to_string())
@@ -1132,6 +1147,10 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
 /// [`input`] on a session already found. The composer's message and its
 /// Enter button take the submit key of the agent the view shows there.
 pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
+    // Early out: the session thread checks again at the write.
+    if !owner.takes_input() {
+        return Err(Error::InputClosed);
+    }
     let state = lock(&owner.state);
     if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
         return Err(Error::StaleTarget);
@@ -1393,9 +1412,9 @@ fn run(
     result
 }
 
-/// The phone wants proof number `probe` that session `id`'s link is alive:
-/// the core is refreshed at once, and the poll's `proved` reaches `probe` when
-/// that round trip completes.
+/// The phone wants proof number `probe` that session `id`'s link is alive: a
+/// ping goes out at once on its own lane, and the poll's `proved` reaches
+/// `probe` when its reply arrives.
 pub fn probe(id: u64, probe: u64) -> Result<()> {
     session(id)?.heard.ask_probe(probe);
     Ok(())
@@ -1432,14 +1451,6 @@ mod last_use_tests {
         assert_eq!((refused.kind(), refused.core_kind()), (ErrorKind::Refused, Some("unavailable")));
         assert_eq!(Error::Rpc { kind: String::new(), message: "x".into() }.core_kind(), None);
         assert_eq!(Error::Busy.core_kind(), None);
-    }
-
-    #[test]
-    fn a_held_frame_stays_until_the_adopted_pane_has_painted() {
-        assert!(!shows_live(true, 0, false), "nothing attached yet");
-        assert!(!shows_live(true, 7, false), "attached, nothing drawn yet");
-        assert!(shows_live(true, 7, true));
-        assert!(shows_live(false, 0, false), "nothing held: the session draws as it comes");
     }
 
     #[test]

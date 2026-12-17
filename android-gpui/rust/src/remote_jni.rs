@@ -582,6 +582,20 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_setVisible(
     let _ = remote::set_visible(handle as u64, visible != 0);
 }
 
+/// The phone's link machine opens or closes this session's input: see
+/// [`remote::set_input_allowed`]. Cheap: an atomic store.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_setInputAllowed(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    allowed: jboolean,
+) {
+    // A session already closed takes nothing anyway.
+    let _ = remote::set_input_allowed(handle as u64, allowed != 0);
+}
+
 /// The phone wants proof number `probe` of this session's link: see [`remote::probe`].
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
