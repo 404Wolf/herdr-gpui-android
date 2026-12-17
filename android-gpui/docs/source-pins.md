@@ -12,6 +12,9 @@ The rules for new tests are in [TESTING.md](../TESTING.md#source-text). In short
 - Migrated pins read source only through `testing/SourceText`, so
   `grep -rn 'SourceText\.' app/src/test` finds them, and each has a comment above it that
   points to its section below.
+- `SourceText` reads Java without its comments (outside string and char literals), so a pin
+  matches only code that runs: commented-out wiring fails it, and rewording a comment never
+  does (`testing/SourceTextTest`).
 - Pins not yet migrated still use `TerminalSource` or their own readers
   (`Files.readAllBytes` on a source path). They are listed in the last section,
   [Not yet migrated](#not-yet-migrated).

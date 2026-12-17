@@ -98,11 +98,23 @@ public final class KbTalkRound2Test {
         // registered with the pane it starts in.
         String bar = SourceText.of("ComposerBar");
         assertTrue(SourceText.body(bar, "enter").startsWith("{\n        switch (routing.enterFor(dictationState)) {\n"));
-        assertFalse(SourceText.code(bar).contains("onEnter("));
-        String start = SourceText.body(bar, "startDictation");
-        assertTrue(start.contains("        final String pane = drafts.pane();\n"));
-        assertTrue(start.contains("        dictation.start(pane, routing.listener(pane));\n"));
-        assertEquals(1, SourceText.code(bar).split("routing\\.listener\\(", -1).length - 1);
+        assertFalse(bar.contains("onEnter("));
+        // The session starts after the start checks, in the body itself (under no other condition),
+        // its listener registered with the pane it starts in.
+        assertEquals("{\n"
+                + "        if (!composing || dictating() || Dictation.busyElsewhere(this)) return;\n"
+                + "        if (typing()) drafts.edit(field.getText().toString());\n"
+                + "        drafts.dictationStarted();\n"
+                + "        transcribedOnPhone = false;\n"
+                + "        nothingHeard = null;\n"
+                + "        desktopError = false;\n"
+                + "        clearing.commit();\n"
+                + "        final String pane = drafts.pane();\n"
+                + "        routing.forget();\n"
+                + "        Dictation.own(this);\n"
+                + "        dictation.start(pane, routing.listener(pane));\n"
+                + "    }", SourceText.body(bar, "startDictation"));
+        assertEquals(1, bar.split("routing\\.listener\\(", -1).length - 1);
     }
 
     // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
@@ -111,7 +123,6 @@ public final class KbTalkRound2Test {
         // appends them to that draft, not the one on screen, and the activity always names a pane.
         String bar = SourceText.of("ComposerBar");
         assertTrue(bar.contains("        @Override public void appendDictation(String hostId, String pane, String text, int[] unverifiedCuts) {\n"
-                + "            // A final for the computer and pane it was spoken on, whatever is on screen now.\n"
                 + "            String onHost = hostId == null ? \"\" : hostId;\n"
                 + "            String draft = drafts.append(onHost, pane, text, unverifiedCuts);\n"));
         String gta = SourceText.terminal();

@@ -61,7 +61,7 @@ public final class KbTalkTest {
         String tapped = SourceText.section(bar, "private void targetTapped(String id)", "private static String describe(");
         assertTrue(tapped.contains("case ControlLine.CANCEL: cancelDictation(); break;"));
         assertTrue(SourceText.section(bar, "private void cancelDictation()", "private void tapClear(").contains("cancelDictationForClear()"));
-        assertTrue(SourceText.section(bar, "private static String describe(", "/** Recordings the desktop gave up on").contains("case ControlLine.CANCEL"));
+        assertTrue(SourceText.body(bar, "describe").contains("case ControlLine.CANCEL"));
         // The draft as it was before the dictation began.
         ComposerDrafts drafts = new ComposerDrafts();
         drafts.switchTo("t1");
