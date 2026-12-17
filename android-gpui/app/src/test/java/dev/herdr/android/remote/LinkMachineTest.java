@@ -575,6 +575,31 @@ public class LinkMachineTest {
     }
 
     /**
+     * Review of PR #135: the physical callback was refused when the terminal came on screen,
+     * so Wi-Fi going meanwhile had no callback to say so. Once the callback registers, the
+     * phone's networks then (none) are reconciled: Wi-Fi is lost, and nothing dials with no
+     * network until one is back.
+     */
+    @Test
+    public void aNetworkLostWhileItsCallbackWasRefusedIsReconciledWhenItRegisters() {
+        LinkRig rig = new LinkRig();
+        rig.host = LinkRig.Host.BLACKHOLE;
+        rig.on(Event.foreground(0, nets(WIFI)));
+        assertEquals(1, rig.dialedAt.size());
+        // Wi-Fi goes with no callback; the registration's retry takes a second later.
+        rig.advance(1_000);
+        rig.on(Event.networks(none()));
+        assertEquals(Phase.NO_NETWORK, rig.machine.phase());
+        assertTrue("its dials cancelled", rig.inFlight.isEmpty());
+        int dials = rig.dialedAt.size();
+        rig.advance(5_000);
+        assertEquals("no dial with no network", dials, rig.dialedAt.size());
+        rig.on(Event.networks(nets(CELL)));
+        assertEquals(dials + 1, rig.dialedAt.size());
+        assertEquals(Phase.DIALING, rig.machine.phase());
+    }
+
+    /**
      * Review of PR #135: a probe sent over a path that then went (the last network lost while
      * racing) proves nothing; its late answer never makes the link live with no network. Only a
      * probe sent once a network is back can.

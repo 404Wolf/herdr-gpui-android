@@ -113,8 +113,8 @@ final class LinkMachine {
     enum Timer { RETRY, STALL, GRACE, DEADLINE, SPARE, PARK, MARK }
 
     enum EventKind {
-        FOREGROUND, BACKGROUND, AVAILABLE, LOST, SHAPE, HEARD, PROVED, LIVE_LOST, ADOPTED, NO_SESSION,
-        LISTED, FAILED, TIMER, USER_RETRY, HOST_CHANGED, HOST_GONE
+        FOREGROUND, BACKGROUND, AVAILABLE, LOST, SHAPE, NETWORKS, HEARD, PROVED, LIVE_LOST, ADOPTED,
+        NO_SESSION, LISTED, FAILED, TIMER, USER_RETRY, HOST_CHANGED, HOST_GONE
     }
 
     enum EffectKind {
@@ -194,7 +194,7 @@ final class LinkMachine {
         final int attempt;
         final Timer timer;
         final int token;
-        /** FOREGROUND: the physical networks the phone has now. */
+        /** FOREGROUND, NETWORKS: the physical networks the phone has now. */
         final Set<Long> networks;
 
         private Event(EventKind kind, Source source, long net, NetShape shape, long handle, long quietMs,
@@ -243,6 +243,16 @@ final class LinkMachine {
             return new Event(EventKind.SHAPE, source, net, shape, 0, 0, 0, 0, null, 0, null);
         }
 
+        /**
+         * The physical callback was registered after a refusal: these are the physical networks
+         * the phone has now. One lost meanwhile had no callback to say so; one new is reported
+         * by its own callback too.
+         */
+        static Event networks(Collection<Long> networks) {
+            return new Event(EventKind.NETWORKS, Source.PHYSICAL, 0, null, 0, 0, 0, 0, null, 0,
+                    new HashSet<>(networks));
+        }
+
         /** The poll: session {@code handle} last spoke {@code quietMs} ago. */
         static Event heard(long handle, long quietMs) {
             return new Event(EventKind.HEARD, null, 0, null, handle, quietMs, 0, 0, null, 0, null);
@@ -286,6 +296,7 @@ final class LinkMachine {
         @Override public String toString() {
             switch (kind) {
                 case FOREGROUND: return kind + "(" + (handle > 0 ? "@" + handle + " " : "") + networks.size() + " networks)";
+                case NETWORKS: return kind + "(" + networks.size() + ")";
                 case AVAILABLE: case LOST: return kind + "(" + source + " " + net + ")";
                 case SHAPE: return kind + "(" + source + " " + net + " " + shape + ")";
                 case HEARD: return kind + "(@" + handle + " " + quietMs + ")";
@@ -454,6 +465,7 @@ final class LinkMachine {
             case FOREGROUND: foreground(event.handle, event.networks, nowMs, out); break;
             case BACKGROUND: background(nowMs, out); break;
             case AVAILABLE: case LOST: case SHAPE: network(event, nowMs, out); break;
+            case NETWORKS: reconcile(event.networks, nowMs, out); break;
             case HEARD: heard(event.handle, event.quietMs, nowMs, out); break;
             case PROVED: proved(event.handle, event.probe, out); break;
             case LIVE_LOST: liveLost(event.handle, nowMs, out); break;
@@ -669,6 +681,21 @@ final class LinkMachine {
         if (before && !after) networkGone(now, out);
         else if (!before && after) networkEvent(now, out);
         else if (after && changed && !baseline(now)) networkEvent(now, out);
+    }
+
+    /**
+     * The physical networks the phone has now, against the ones known: each one gone is lost,
+     * then each one new is available, as their callbacks would have said, so a network lost
+     * while no callback was registered never lingers as a path to dial over.
+     */
+    private void reconcile(Set<Long> networks, long now, List<Effect> out) {
+        if (phase == Phase.OFF_SCREEN) return;
+        for (Long net : new ArrayList<>(physical)) {
+            if (!networks.contains(net)) network(Event.lost(Source.PHYSICAL, net), now, out);
+        }
+        for (Long net : networks) {
+            if (!physical.contains(net)) network(Event.available(Source.PHYSICAL, net), now, out);
+        }
     }
 
     /** A real network change, with a network present. */

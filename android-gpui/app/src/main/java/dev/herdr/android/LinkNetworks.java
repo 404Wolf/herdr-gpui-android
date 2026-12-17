@@ -53,6 +53,12 @@ final class LinkNetworks {
     private final Watch defaults = new Watch(LinkMachine.Source.DEFAULT);
     /** The callbacks should be registered (the terminal is on screen, or its session parked). */
     private boolean listening;
+    /**
+     * The physical callback was refused since it last listened: the networks it would have
+     * reported meanwhile are unknown, so its next registration is followed by the phone's
+     * networks then (a network lost meanwhile has no callback to say so).
+     */
+    private boolean physicalMissed;
     /** The wait before the next try at a refused registration; 0 while none is pending. */
     private long retryMs;
     private final Runnable retry = () -> {
@@ -75,6 +81,8 @@ final class LinkNetworks {
         if (!on) {
             main.removeCallbacks(retry);
             retryMs = 0;
+            // Listening again starts from the phone's networks then (a FOREGROUND's).
+            physicalMissed = false;
             unregister(physical);
             unregister(defaults);
             return;
@@ -83,6 +91,15 @@ final class LinkNetworks {
             register(physical, () -> connectivity.registerNetworkCallback(new NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .build(), physical, main));
+            if (!physical.registered) {
+                physicalMissed = true;
+            } else if (physicalMissed) {
+                physicalMissed = false;
+                // Posted: listen may run inside a machine step, which must not take another.
+                main.post(() -> {
+                    if (listening) sink.accept(LinkMachine.Event.networks(physicalNow()));
+                });
+            }
         }
         if (!defaults.registered) register(defaults, () -> connectivity.registerDefaultNetworkCallback(defaults, main));
         main.removeCallbacks(retry);
