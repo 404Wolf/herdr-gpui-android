@@ -20,8 +20,5 @@ public final class ToolbarTest {
         // One ⋮ on screen: the top bar's; the bar has its own only for a raw shell, which has no top bar.
         assertTrue(shortcut.contains("if (shellMode()) {\n            pinned.addView(iconButton(R.drawable.ic_bar_more"));
         assertTrue(rail.contains("tabMenu.setVisibility(shellMode() ? View.GONE : View.VISIBLE)"));
-        int more = rail.indexOf("private void showMoreActions(");
-        String menu = rail.substring(more, rail.indexOf("menu.setForceShowIcon(true);", more));
-        assertTrue(menu.indexOf("\"Spaces & panes\"") < menu.indexOf("if (navigation && !shellMode())"));
     }
 }
