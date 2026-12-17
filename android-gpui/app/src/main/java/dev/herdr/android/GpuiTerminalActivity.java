@@ -2718,8 +2718,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (previous != null) previous.close();
             // Resuming the same host keeps the last frame, the strip and the
             // keyboard until the new session paints; another host starts clean.
+            // The same profile with the same connection revision: an edited endpoint or session is
+            // another target, whose old lists would name its panes wrongly.
             boolean resume = previous != null && (previous.remoteHandle > 0 || previous.offline)
-                    && host.id.equals(currentHostId);
+                    && host.id.equals(currentHostId)
+                    && java.util.Objects.equals(host.connectionRevision, previous.connectionRevision);
             checkpoint.reset();
             next = new Connection(GENERATIONS.incrementAndGet(), handle);
             if (resume) {
