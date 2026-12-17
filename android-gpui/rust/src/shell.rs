@@ -161,8 +161,8 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Text { text } => session.type_text(text),
         Command::Keys { keys } => keys.iter().all(|key| send_key(session, key)),
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
-        Command::Compose { text } => compose(session, text, Key::Enter),
-        Command::Enter {} => session.key(&Key::Enter.press()),
+        Command::Compose { text, .. } => compose(session, text, Key::Enter),
+        Command::Enter { .. } => session.key(&Key::Enter.press()),
         Command::Close => false,
     }
 }
@@ -248,11 +248,12 @@ mod tests {
         assert!(send(
             &session,
             &Command::Compose {
-                text: "a\nb\x1b".into()
+                text: "a\nb\x1b".into(),
+                owner: None,
             }
         ));
         // The composer's Enter button: a shell's submit key is Enter.
-        assert!(send(&session, &Command::Enter {}));
+        assert!(send(&session, &Command::Enter { owner: None }));
         let expected = "\x03\x1b\x1bx y7\x1b[Z\x1b[A\x1b[15~\x7fls\réa\rb\r\r".as_bytes();
         let mut received = vec![0; expected.len()];
         remote.read_exact(&mut received).unwrap();

@@ -675,16 +675,41 @@ pub enum Command {
     /// it) followed by Enter, in one FIFO slot so nothing can interleave.
     Compose {
         text: String,
+        /// The pane its draft was typed for, checked at the tap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<Owner>,
     },
     /// The composer's Enter button: the key that submits what the prompt
     /// holds to the program on screen (Antigravity's Ctrl+Enter, else
     /// Enter), chosen where it is written (`provider.rs`). A raw Enter is
     /// `Keys` with "enter". A struct with no fields, so that an unknown field
     /// is refused (serde lets a tagged unit variant ignore them).
-    Enter {},
+    Enter {
+        /// The pane it was tapped for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<Owner>,
+    },
+}
+
+/// The pane and attach a composer Send or Enter was made for: the pane whose
+/// draft it came from, on screen at the tap. It is written into that attach
+/// or refused, never into a pane switched to while it waited in the queue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub pane: String,
+    pub attach: u64,
 }
 
 impl Command {
+    /// The pane and attach a composer command must be written into, if it names one.
+    pub fn owner(&self) -> Option<&Owner> {
+        match self {
+            Self::Compose { owner, .. } | Self::Enter { owner } => owner.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Text { text } if text.is_empty() || text.len() > MAX_TEXT_BYTES => {
@@ -699,7 +724,7 @@ impl Command {
             {
                 Err(Error::InvalidCommand)
             }
-            Self::Compose { text } if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES => {
+            Self::Compose { text, .. } if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES => {
                 Err(Error::InvalidText)
             }
             Self::Keys { keys }
@@ -3042,10 +3067,23 @@ mod tests {
             Err(Error::InvalidCommand)
         ));
         // The composer's Enter button: no fields of its own.
-        assert_eq!(parse_command(r#"{"type":"enter"}"#).unwrap(), Command::Enter {});
+        assert_eq!(parse_command(r#"{"type":"enter"}"#).unwrap(), Command::Enter { owner: None });
+        // Owned: the pane and attach it was tapped for, nothing else.
+        let owner = Some(Owner { pane: "t1".into(), attach: 4 });
+        assert_eq!(
+            parse_command(r#"{"type":"enter","owner":{"pane":"t1","attach":4}}"#).unwrap(),
+            Command::Enter { owner: owner.clone() }
+        );
+        assert_eq!(
+            parse_command(r#"{"type":"compose","text":"hi","owner":{"pane":"t1","attach":4}}"#).unwrap(),
+            Command::Compose { text: "hi".into(), owner }
+        );
         for bad in [
             r#"{"type":"enter","keys":["enter"]}"#,
             r#"{"type":"enter","text":"x"}"#,
+            r#"{"type":"enter","owner":{"pane":"t1"}}"#,
+            r#"{"type":"enter","owner":{"pane":"t1","attach":4,"epoch":1}}"#,
+            r#"{"type":"text","text":"x","owner":{"pane":"t1","attach":4}}"#,
             r#"{"type":"text","text":"x","submit":true}"#,
             r#"{"type":"keys","keys":["ctrl+c"],"text":"x"}"#,
             r#"{"type":"keys","keys":["C-c"]}"#,
@@ -3066,7 +3104,8 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"compose","text":"two\nlines"}"#).unwrap(),
             Command::Compose {
-                text: "two\nlines".into()
+                text: "two\nlines".into(),
+                owner: None,
             }
         );
         for bad in [
@@ -3079,6 +3118,7 @@ mod tests {
         }
         let long = serde_json::to_string(&Command::Compose {
             text: "a".repeat(MAX_TEXT_BYTES + 1),
+            owner: None,
         })
         .unwrap();
         assert!(matches!(parse_command(&long), Err(Error::InvalidText)));

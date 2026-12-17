@@ -4271,6 +4271,31 @@ mod connection_tests {
         assert!(matches!(input_on(&owner, "t2", r#"{"type":"enter"}"#), Err(Error::StaleTarget)));
         fixture.finish();
     }
+    /// A composer Send or Enter names the pane and attach it was tapped for:
+    /// written there, and refused (not failed, nothing written) once another
+    /// pane or attach is on screen, whatever the pump thinks is shown.
+    #[test]
+    fn an_owned_composer_command_is_written_only_into_its_attach() {
+        use crate::remote::input_on;
+        let fixture = HeldFixture::start_terminal(json!({"labels":{},"status":{"app":"antigravity","state":"idle"}}));
+        fixture.paint(AGY_NORMAL, "Idle.");
+        let owner = fixture.owner.clone();
+        let attach = fixture.attach();
+        let owned = |pane: &str, attach: u64| {
+            input_on(&owner, "t1", &format!(r#"{{"type":"compose","text":"hi","owner":{{"pane":"{pane}","attach":{attach}}}}}"#))
+                .unwrap()
+        };
+        let stale = r#"{"queued":false,"why":"stale"}"#;
+        assert_eq!(owned("t2", attach), stale, "another pane");
+        assert_eq!(owned("t1", attach + 1), stale, "another attach");
+        let enter = format!(r#"{{"type":"enter","owner":{{"pane":"t1","attach":{}}}}}"#, attach + 1);
+        assert_eq!(input_on(&owner, "t1", &enter).unwrap(), stale);
+        assert_eq!(owned("t1", attach), r#"{"queued":true}"#);
+        // The refused ones wrote nothing: the first frame is the owned message, pasted.
+        assert_eq!(fixture.next().1, b"\x1b[200~hi\x1b[201~");
+        assert_eq!(fixture.next().1, b"\x1b[27;5;13~", "its agent's submit key");
+        fixture.finish();
+    }
     /// The send-now key after a flush is written only while its intent
     /// holds where it is written: the attach tapped over is still on screen,
     /// its pane still runs that agent, still working, before the deadline.

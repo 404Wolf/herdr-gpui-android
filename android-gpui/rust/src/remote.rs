@@ -1383,18 +1383,26 @@ pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<Str
     if owner.input.ticket().is_none() {
         return Err(Error::InputClosed);
     }
+    let command = model::parse_command(raw)?;
     let state = lock(&owner.state);
+    // A composer Send or Enter goes into the attach it was tapped for, or
+    // nowhere: one switched away from while it waited is refused, not failed.
+    if let Some(to) = command.owner()
+        && (state.view["pane_id"] != to.pane.as_str() || state.render_id != to.attach || state.view["state"] != "ready")
+    {
+        return Ok(json!({"queued":false,"why":"stale"}).to_string());
+    }
     if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
         return Err(Error::StaleTarget);
     }
     let terminal = state.terminal.as_ref().ok_or(Error::StaleTarget)?;
-    let sent = match model::parse_command(raw)? {
+    let sent = match command {
         // A composer message submits as the program on screen needs.
-        model::Command::Compose { text } => {
+        model::Command::Compose { text, .. } => {
             let submit = Provider::for_view(&state.view).input().submit;
             crate::shell::compose(terminal, &text, submit)
         }
-        model::Command::Enter {} => terminal.key(&Provider::for_view(&state.view).input().submit.press()),
+        model::Command::Enter { .. } => terminal.key(&Provider::for_view(&state.view).input().submit.press()),
         command => crate::shell::send(terminal, &command),
     };
     Ok(json!({"queued":sent}).to_string())

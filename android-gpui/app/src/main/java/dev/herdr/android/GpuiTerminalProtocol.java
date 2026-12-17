@@ -26,7 +26,7 @@ final class GpuiTerminalProtocol {
 
     static Command command(String source) throws IOException {
         if (source == null || source.length() > MAX_COMMAND_JSON_CHARS) throw invalid();
-        String type = null, text = null;
+        String type = null, text = null, ownerPane = null;
         List<String> keys = null;
         try (JsonReader reader = reader(source)) {
             reader.beginObject();
@@ -42,11 +42,23 @@ final class GpuiTerminalProtocol {
                         keys.add(string(reader));
                     }
                     reader.endArray();
+                } else if ("owner".equals(field) && ownerPane == null) {
+                    // Checked by the native mailbox ({"pane","attach"}); the pane is what the pump needs.
+                    reader.beginObject();
+                    while (reader.hasNext()) {
+                        String part = reader.nextName();
+                        if ("pane".equals(part) && ownerPane == null) ownerPane = string(reader);
+                        else if ("attach".equals(part)) reader.nextLong();
+                        else throw invalid();
+                    }
+                    reader.endObject();
+                    if (ownerPane == null) throw invalid();
                 } else throw invalid();
             }
             reader.endObject();
             end(reader);
         }
+        if (ownerPane != null && !"compose".equals(type) && !"enter".equals(type)) throw invalid();
         if ("close".equals(type) && text == null && keys == null) {
             return new Command(type, null, Collections.<String>emptyList());
         }
@@ -61,10 +73,10 @@ final class GpuiTerminalProtocol {
         if ("compose".equals(type) && text != null && keys == null) {
             Shortcut.validateText(text);
             if (text.trim().isEmpty()) throw invalid();
-            return new Command(type, text, Collections.<String>emptyList());
+            return new Command(type, text, Collections.<String>emptyList(), ownerPane);
         }
         if ("enter".equals(type) && text == null && keys == null) {
-            return new Command(type, null, Collections.<String>emptyList());
+            return new Command(type, null, Collections.<String>emptyList(), ownerPane);
         }
         if ("keys".equals(type) && text == null && keys != null) {
             return new Command(type, null, KeyChord.validate(keys));
@@ -134,6 +146,15 @@ final class GpuiTerminalProtocol {
         Shortcut.validateText(text);
         if (text.trim().isEmpty()) throw new IllegalArgumentException("Nothing to send");
         return new JSONObject().put("type", "compose").put("text", text).toString();
+    }
+
+    /**
+     * {@code commandJson} (a composer "compose" or "enter") for {@code owner}'s pane and attach
+     * only: the pump writes it there, and refuses it once another pane or attach is on screen.
+     */
+    static String owned(String commandJson, dev.herdr.android.composer.SendOwner owner) throws JSONException {
+        return new JSONObject(commandJson).put("owner",
+                new JSONObject().put("pane", owner.pane).put("attach", owner.attach)).toString();
     }
 
     static String shortcuts(String configuration) throws JSONException {
@@ -210,11 +231,18 @@ final class GpuiTerminalProtocol {
         final String type;
         final String text;
         final List<String> keys;
+        /** The pane a composer Send or Enter was tapped for; null for any other input. */
+        final String ownerPane;
 
         Command(String type, String text, List<String> keys) {
+            this(type, text, keys, null);
+        }
+
+        Command(String type, String text, List<String> keys, String ownerPane) {
             this.type = type;
             this.text = text;
             this.keys = keys;
+            this.ownerPane = ownerPane;
         }
     }
 }
