@@ -56,8 +56,6 @@ final class HostLanding {
     private final Memory memory;
     private final java.util.function.LongSupplier clock;
     private final Pause pause;
-    /** The pane {@link #await} returned waits to be shown (see {@link #parked()}). */
-    private boolean parked;
 
     HostLanding(Link link, Memory memory, java.util.function.LongSupplier clock, Pause pause) {
         this.link = link;
@@ -111,50 +109,6 @@ final class HostLanding {
         return land(hostId, link.poll(), null, machineSwitch, clock.getAsLong() + LANDING_MS, true);
     }
 
-    /**
-     * Whether the pane {@link #await} returned has not attached yet but waits to be shown: a
-     * switch's hidden candidate on a core that cannot attach a hidden viewer. Nothing is
-     * remembered for it then; once the adoption shows it, {@link #settle} sees it land.
-     */
-    boolean parked() {
-        return parked;
-    }
-
-    /**
-     * After the adoption showed a switch whose pick was {@link #parked()}: waits for that pick to
-     * attach and remembers it; if herdr-core refuses it, lands as a refused switch does, on that
-     * computer's Deacon (a machine switch) or with {@link Refused}. Only a pane that attached is
-     * remembered, so a refused pick is never where the next reconnect lands.
-     */
-    String settle(String hostId, String pane, boolean machineSwitch) throws Exception {
-        long until = clock.getAsLong() + FOCUS_MS;
-        boolean fellBack = false;
-        while (clock.getAsLong() < until) {
-            JSONObject state = link.poll();
-            if ("closed".equals(state.optString("state"))) {
-                throw new IllegalStateException("closed: " + state.optString("status"));
-            }
-            if (pane.equals(state.optString("pane_id")) && "ready".equals(state.optString("state"))) {
-                memory.remember(hostId, pane);
-                return pane;
-            }
-            String refused = refusedReason(state, pane);
-            if (refused != null) {
-                String deacon = machineSwitch && !fellBack ? FleetPanes.switchLanding(state, null) : "";
-                if (deacon.isEmpty() || deacon.equals(pane) || refusedReason(state, deacon) != null) {
-                    throw new Refused(pane, refused);
-                }
-                pane = deacon;
-                fellBack = true;
-                link.focus(pane);
-                until = clock.getAsLong() + FOCUS_MS;
-                continue;
-            }
-            pause.sleep(STEP_MS);
-        }
-        throw new IllegalStateException(pane + " never attached");
-    }
-
     private String land(String hostId, JSONObject state, String forcedPane, boolean machineSwitch, long overall,
             boolean reconnect) throws Exception {
         long until;
@@ -167,7 +121,7 @@ final class HostLanding {
         if (panes == null || panes.length() == 0) throw new IllegalStateException("no panes");
         String pane = choose(state, panes, forcedPane, machineSwitch, memory.remembered(hostId));
         // A pick is remembered at once, so one made while this lands is seen (below); a machine
-        // switch, which follows no later pick, remembers only where it lands.
+        // switch, which follows no later pick, remembers only a pane a poll reported attached.
         if (!reconnect && !machineSwitch) memory.remember(hostId, pane);
         if (pane.isEmpty()) throw new IllegalStateException("no pane id");
         // A pane picked offline while this connected (item 77) is where it lands. Only a pane
@@ -183,13 +137,6 @@ final class HostLanding {
                     throw new IllegalStateException("closed: " + state.optString("status"));
                 }
                 landed = pane.equals(state.optString("pane_id")) && "ready".equals(state.optString("state"));
-                // A switch's candidate is hidden until adopted; a core that cannot attach a hidden
-                // viewer keeps the pick parked until then (core_session's `parked_pane`). Nothing
-                // more can land before the adoption shows it, so it is not waited for.
-                if (!landed && !reconnect && pane.equals(state.optString("parked_pane"))) {
-                    parked = true;
-                    return pane;
-                }
                 // herdr-core refused it (audit A3): say why now, never wait out the 20 s.
                 String refused = refusedReason(state, pane);
                 if (refused != null) {
@@ -207,10 +154,9 @@ final class HostLanding {
             }
             if (!landed) {
                 if (reconnect) throw new IllegalStateException(pane + " never attached");
-                // A switch keeps its permissive wait: the pane it asked for, attached or not.
-                String waited = attached.isEmpty() ? pane : attached;
-                if (machineSwitch) memory.remember(hostId, waited);
-                return waited;
+                // A switch keeps its permissive wait: the pane it asked for, attached or not
+                // (remembered only if it attached: a machine switch saves nothing here).
+                return attached.isEmpty() ? pane : attached;
             }
             attached = pane;
             if (machineSwitch) {

@@ -73,74 +73,25 @@ public final class HostLandingTest {
     }
 
     /**
-     * An on-screen switch to a core that cannot attach a hidden viewer: the hidden candidate parks
-     * its pick until it is adopted, so the landing returns that pick at once, never waiting out
-     * {@link HostLanding#FOCUS_MS} for an attach that only the adoption can bring.
+     * A machine switch whose pane never attaches keeps its permissive wait (it returns the pane it
+     * asked for) but saves nothing: only a pane a poll reported attached is remembered.
      */
-    @Test public void aSwitchWhosePickWaitsToBeShownReturnsItWithoutWaiting() throws Exception {
+    @Test public void aMachineSwitchWhosePaneNeverAttachesSavesNothing() throws Exception {
         Script s = new Script();
-        s.views.add(view("connecting", ""));
         s.views.add(view("ready", ""));
-        s.onFocus = pane -> {
-            try {
-                return view("ready", "").put("parked_pane", pane);
-            } catch (Exception e) {
-                throw new AssertionError(e);
-            }
-        };
-        long began = s.now;
-        assertEquals("t3", s.landing().await("server", "t3", false, 10_000));
+        s.onFocus = pane -> view("ready", "");
+        assertEquals("t3", s.landing().await("laptop", "t3", true, 10_000));
         assertEquals(List.of("t3"), s.focused);
-        assertTrue("waited " + (s.now - began) + " ms", s.now - began <= HostLanding.STEP_MS);
+        assertTrue("it waited out the landing", s.now >= HostLanding.FOCUS_MS);
+        assertEquals(null, s.remembered.get("laptop"));
     }
 
-    /** A computer's view with a Deacon (t1) beside t2, and {@code key} set to {@code value} unless null. */
-    private static JSONObject withDeacon(String paneId, String key, Object value) {
-        try {
-            JSONObject v = new JSONObject().put("state", "ready").put("pane_id", paneId)
-                    .put("workspaces", new JSONArray())
-                    .put("panes", new JSONArray().put(pane("t1", "idle").put("role", "deacon")).put(pane("t2", "working")));
-            return key == null ? v : v.put(key, value);
-        } catch (Exception e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    /**
-     * Round 6: a switch's pick parked on a core that cannot attach hidden, then refused once the
-     * adoption shows it, lands as an ordinary refused switch does: on that computer's Deacon. The
-     * refused pick is never remembered, so the next reconnect does not land on it again.
-     */
-    @Test public void aParkedPickRefusedOnceShownFallsBackToTheDeaconAndIsNeverRemembered() throws Exception {
+    /** A machine switch whose pane attaches remembers it. */
+    @Test public void aMachineSwitchRemembersThePaneThatAttached() throws Exception {
         Script s = new Script();
-        s.views.add(withDeacon("", null, null));
-        s.onFocus = pane -> withDeacon("", "parked_pane", pane);
-        HostLanding landing = s.landing();
-        assertEquals("t2", landing.await("laptop", "t2", true, 10_000));
-        assertTrue(landing.parked());
-        assertEquals("nothing remembered before it lands", null, s.remembered.get("laptop"));
-        // Adopted and shown: herdr-core refuses t2; the Deacon is focused and attaches.
-        s.views.clear();
-        s.views.add(withDeacon("", "refused", new JSONObject().put("terminal", "t2").put("reason", "t2 has finished")));
-        s.onFocus = pane -> withDeacon(pane, null, null);
-        assertEquals("t1", landing.settle("laptop", "t2", true));
-        assertEquals(List.of("t2", "t1"), s.focused);
-        assertEquals("only the pane that attached", "t1", s.remembered.get("laptop"));
-        assertTrue("no landing wait", s.now < 1_000);
-    }
-
-    /** A parked pick that attaches once shown is remembered then, and nothing else is focused. */
-    @Test public void aParkedPickThatAttachesOnceShownIsRememberedThen() throws Exception {
-        Script s = new Script();
-        s.views.add(withDeacon("", null, null));
-        s.onFocus = pane -> withDeacon("", "parked_pane", pane);
-        HostLanding landing = s.landing();
-        assertEquals("t2", landing.await("laptop", "t2", true, 10_000));
-        s.views.clear();
-        s.views.add(withDeacon("t2", null, null));
-        assertEquals("t2", landing.settle("laptop", "t2", true));
-        assertEquals(List.of("t2"), s.focused);
-        assertEquals("t2", s.remembered.get("laptop"));
+        s.views.add(view("ready", ""));
+        assertEquals("t3", s.landing().await("laptop", "t3", true, 10_000));
+        assertEquals("t3", s.remembered.get("laptop"));
     }
 
     @Test public void aSpareListsWithoutFocusingAnythingAndLandsOnlyWhenAskedOnThePaneRememberedThen()

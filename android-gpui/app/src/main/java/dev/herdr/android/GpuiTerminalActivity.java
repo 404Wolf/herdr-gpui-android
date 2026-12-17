@@ -2929,17 +2929,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (hostEpoch.stale(epoch)) throw new java.util.concurrent.CancellationException("left the screen");
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
-                // A candidate, hidden until adopted (before its first focus, which only this
-                // thread sends): its focus attaches hidden and unfocused, or (a core that cannot
-                // say hidden) parks, so a focus queued just before a pause claims no pane on the
-                // desktop. The adoption is what shows it.
-                RemoteNative.setVisible(handle, false);
                 fenced = hostEpoch.hold(epoch, handle);
                 if (!fenced) throw new java.util.concurrent.CancellationException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
                 final HostLanding landing = switchLanding(handle, epoch);
                 String chosen = landing.await(host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
-                final boolean parked = landing.parked();
                 final long readyHandle = handle;
                 final String readyPane = chosen;
                 runOnUiThread(() -> {
@@ -2947,13 +2941,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     if (claim == HostEpoch.Claim.ADOPT && picked && readyPane.equals(forcedPane)) {
                         rail.requestRailReveal(host.id, readyPane);
                     }
-                    // Shown (sized, focused; attached now on a core that parked the pick while it
-                    // was hidden) only once it is this screen's connection: a finishing screen
-                    // closes it unshown. A pick parked lands, or falls back, once shown.
-                    HostEpoch.decide(claim, () -> adoptHost(host, readyHandle, readyPane), () -> {
-                        RemoteNative.setVisible(readyHandle, true);
-                        if (parked) settleParked(host, landing, readyPane);
-                    }, () -> RemoteNative.close(readyHandle));
+                    // Shown (sized, focused) only once it is this screen's connection: a finishing
+                    // screen closes it unshown.
+                    HostEpoch.decide(claim, () -> adoptHost(host, readyHandle, readyPane),
+                            () -> RemoteNative.setVisible(readyHandle, true), () -> RemoteNative.close(readyHandle));
                     if (claim == HostEpoch.Claim.ADOPT) return;
                     switchingHost = false;
                     switchingTo = null;
@@ -3030,27 +3021,32 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /**
      * Where a switch's new session lands (HostLanding), on this phone's native session and saved
      * panes; begun at {@code epoch}, it focuses nothing once that is stale.
+     *
+     * <p>A candidate until adopted: on a core that can attach a hidden viewer it is hidden before
+     * each focus (its list, which comes first, says whether it can), so its attach is hidden and
+     * unfocused, and a focus queued just before a pause claims no pane on the desktop; adoption
+     * shows it. Known limit: a core without {@code viewer_visibility} attaches the pick as it
+     * always did, visibly, before the claim, so there a switch landing just as the app leaves the
+     * screen may attach (and size) the pane on the desktop before its close runs. Hiding it there
+     * would park the pick until shown, which the landing cannot wait for.
      */
     private HostLanding switchLanding(long handle, int epoch) {
-        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, focus));
+        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, () -> {
+            if (attachesHidden(handle)) RemoteNative.setVisible(handle, false);
+            focus.run();
+        }));
     }
 
-    /**
-     * A switch whose pick waited to be shown (HostLanding.parked), now adopted and shown: sees
-     * the pick land, or, refused, falls back as a refused switch does (its Deacon), remembering
-     * only a pane that attached. Main thread; the wait runs on the connector.
-     */
-    private void settleParked(SavedRemoteHost host, HostLanding landing, String pane) {
-        connector.execute(() -> {
-            try {
-                landing.settle(host.id, pane, true);
-            } catch (HostLanding.Refused refused) {
-                runOnUiThread(() -> note(host.name + " refused that terminal: " + refused.reason));
-            } catch (Exception | LinkageError ended) {
-                // The session ended, or the screen was left: the link owns what follows.
-                android.util.Log.i("herdr-link", "switch to " + host.name + " did not settle: " + ended);
-            }
-        });
+    /** Whether session {@code handle}'s core can attach a hidden viewer (its hello's viewer_visibility). */
+    private static boolean attachesHidden(long handle) {
+        try {
+            String view = RemoteNative.poll(handle, 0, false);
+            if (view == null) return false;
+            JSONObject features = new JSONObject(view).optJSONObject("features");
+            return features != null && features.optBoolean("viewer_visibility");
+        } catch (org.json.JSONException unreadable) {
+            return false;
+        }
     }
 
     private HostLanding hostLanding(long handle) {
