@@ -3015,10 +3015,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             Connection previous = connection;
             connection = null;
             if (previous != null) {
-                // No longer the one on screen from here on; its native close runs off this thread.
+                // No longer the one on screen from here on; its native close runs off this thread,
+                // once the frame it showed is held (below).
                 previous.closed = true;
                 if (previous.poll != null) previous.poll.cancel(false);
-                linkCloser.execute(previous::close);
             }
             // Resuming the same host keeps the last frame, the strip and the
             // keyboard until the new session paints; another host starts clean.
@@ -3050,9 +3050,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             lastSnapshotTitle = lastSnapshotText = lastSnapshotStatus = lastSnapshotShortcuts = null;
             // A saved pane on screen stays, like a resumed frame, until this one paints.
             if (next.resumed || host.id.equals(savedShownHost)) {
+                // Holds the renderer on screen now, before its session's close can run.
                 nativeHold(next.generation);
                 if (imeSession > 0) nativeSetImeSession(next.generation, imeSession);
             } else nativeSetActive(next.generation, false);
+            if (previous != null) linkCloser.execute(previous::close);
             publish(next, "Connecting to " + host.name + "…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
         }
