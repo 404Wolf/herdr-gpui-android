@@ -63,6 +63,15 @@ final class WorkPanel {
     interface Host {
         /** One phone op on the connection on screen; blocks; throws HostSwitched once it is another's. */
         String op(String json);
+
+        /**
+         * One phone op on connection {@code connection} ({@link #liveConnection}'s identity); blocks;
+         * throws HostSwitched when the connection on screen is not that one, or once it is gone.
+         */
+        String opOn(long connection, String json);
+
+        /** The connection on screen's identity while it is usable for {@link #op}; 0 when there is none. */
+        long liveConnection();
         void note(String text);
         /** Puts {@code text}, quoted, in the draft of the agent on screen (never sends). */
         void quote(String header, String text);
@@ -123,7 +132,7 @@ final class WorkPanel {
     private PanelModel.Agent agent;
     private String hostId = "", machine = "";
     private PanelModel.Tab tab = PanelModel.Tab.OVERVIEW;
-    private boolean shown, paused, inFlight;
+    private boolean shown, paused;
     private final int[] scrollOf = new int[2];
 
     // What was read, per machine and agent (doc) or project (stores).
@@ -139,9 +148,8 @@ final class WorkPanel {
     /** The deacon's Tasks: projects unfolded, and beads opened or folded, per machine and project. */
     private final Set<String> deaconProjects = new HashSet<>();
     private final Map<String, Set<String>> deaconOpen = new HashMap<>(), deaconFolded = new HashMap<>();
-    /** Beads read this open, beads confirmed with bd, and the one being read. */
-    private final Set<String> refreshed = new HashSet<>(), confirmed = new HashSet<>();
-    private String reading = "";
+    /** The reads of one bead alone: which next, and what each answer does. */
+    private final BeadReads reads = new BeadReads();
     /** When a bead was opened (elapsed), and which of its firsts were logged. */
     private final Map<String, Long> openedAt = new HashMap<>();
     private final Set<String> loggedPlan = new HashSet<>(), loggedComments = new HashSet<>();
@@ -403,8 +411,7 @@ final class WorkPanel {
             stores.forget();
             beadsNow = null;
             visible.clear();
-            refreshed.clear();
-            confirmed.clear();
+            reads.machineChanged();
         }
         this.hostId = hostId == null ? "" : hostId;
         agent = next;
@@ -436,14 +443,15 @@ final class WorkPanel {
         sync.select(host.machine(), machine);
         syncReads();
         sync.tick();
-        PanelModel.BeadRead next = PanelModel.nextBeadRead(inFlight, paused, host.typing(),
-                PanelModel.tab(tab, agent) == PanelModel.Tab.TASKS && !deacon(), open, visible, refreshed, confirmed,
-                beadsKept, System::currentTimeMillis);
-        if (next != null) readBead(next.id, next.confirm);
+        reads.connection(host.liveConnection());
+        BeadReads.Read next = reads.next(paused, host.typing(),
+                PanelModel.tab(tab, agent) == PanelModel.Tab.TASKS && !deacon(), open, visible, beadsKept,
+                System::currentTimeMillis, SystemClock.elapsedRealtime());
+        if (next != null) readBead(next);
     }
 
-    /** The panel's beads, as {@link PanelModel#nextBeadRead} asks after them. */
-    private final PanelModel.BeadsKept beadsKept = new PanelModel.BeadsKept() {
+    /** The panel's beads and cache, as {@link BeadReads} asks after them. */
+    private final BeadReads.Kept beadsKept = new BeadReads.Kept() {
         @Override public boolean mirrored(String id) {
             return WorkPanel.this.mirrored(id);
         }
@@ -458,6 +466,10 @@ final class WorkPanel {
 
         @Override public String storeFp(String id) {
             return WorkPanel.this.storeFp(id);
+        }
+
+        @Override public boolean keep(String key, BeadCache.Entry entry) {
+            return cache.put(key, entry, thread);
         }
     };
 
@@ -499,7 +511,7 @@ final class WorkPanel {
         return m != null ? m : cache.get(beadKey(id));
     }
 
-    /** Beads in view are read ahead ({@link PanelModel#PREFETCH_MS}); at most this many of them. */
+    /** Beads in view are read ahead ({@link BeadReads#PREFETCH_MS}); at most this many of them. */
     static final int PREFETCH = 8;
     /** The open beads' ids in view, top first, as last drawn: what is read ahead. */
     private final List<String> visible = new java.util.ArrayList<>();
@@ -519,38 +531,27 @@ final class WorkPanel {
         return store == null || store.fp == null ? "" : store.fp;
     }
 
-    /** One bead's plan and comments together, in one exec; kept, then drawn. */
-    private void readBead(String id, boolean confirm) {
-        JSONObject op = json("beads.read");
-        put(op, "project", storeOf(id));
-        put(op, "id", id);
-        if (confirm) put(op, "confirm", true);
-        String key = beadKey(id), fp = storeFp(id);
-        reading = key;
-        run(op, reply -> {
-            reading = "";
-            String text = textOf(reply);
-            if (text == null) {
-                // A failed read keeps what was kept; with nothing kept, it says why.
-                if (cache.get(key) == null) beadErrors.put(key, errorOf(reply));
-                return;
-            }
-            beadErrors.remove(key);
-            cache.put(key, new BeadCache.Entry(text, System.currentTimeMillis(), fp), thread);
-        });
+    /** A bead of this machine's project was opened: timed from now, and read at once even if its last read failed. */
+    private void opened(String id) {
+        openedAt.put(id, SystemClock.elapsedRealtime());
+        reads.askNow(beadKey(id));
     }
 
-    private final Map<String, String> beadErrors = new HashMap<>();
-
-    /** Runs {@code op} on the panel's thread; {@code done} gets the reply (null: unreachable) on the main thread. */
-    private void run(JSONObject op, java.util.function.Consumer<JSONObject> done) {
-        inFlight = true;
-        String asked = hostId;
+    /**
+     * One bead's plan and comments together, in one exec on the panel's thread; its answer
+     * (null: none came) goes to {@link BeadReads#done} on the main thread, which keeps it or makes
+     * the bead wait, then the panel draws and steps again.
+     */
+    private void readBead(BeadReads.Read read) {
+        JSONObject op = json("beads.read");
+        put(op, "project", storeOf(read.id));
+        put(op, "id", read.id);
+        if (read.confirm) put(op, "confirm", true);
         String json = op.toString();
         thread.execute(() -> {
             JSONObject reply;
             try {
-                reply = new JSONObject(host.op(json));
+                reply = new JSONObject(host.opOn(read.connection, json));
             } catch (HostSwitched gone) {
                 reply = null;
             } catch (RuntimeException | JSONException e) {
@@ -561,23 +562,12 @@ final class WorkPanel {
             }
             JSONObject answer = reply;
             main.post(() -> {
-                inFlight = false;
-                if (!asked.equals(hostId)) return;
-                if (answer != null) done.accept(answer);
+                reads.done(read, answer, host.liveConnection(), beadsKept, System::currentTimeMillis,
+                        SystemClock.elapsedRealtime());
                 redraw(false);
                 main.post(tick);
             });
         });
-    }
-
-    private static String textOf(JSONObject reply) {
-        if (!reply.optBoolean("queued", false) || reply.has("error")) return null;
-        return reply.optString("text", "");
-    }
-
-    private static String errorOf(JSONObject reply) {
-        String e = reply.optString("error", "");
-        return e.isEmpty() ? "can't reach the machine" : e;
     }
 
     private static JSONObject json(String op) {
@@ -655,7 +645,7 @@ final class WorkPanel {
                 String bead = beadKey(id);
                 BeadCache.Entry kept = kept(id);
                 s.append('|').append(kept == null ? "-" : kept.atMs + BeadCache.age(kept.atMs, nowMs));
-                s.append(reading.equals(bead)).append(beadErrors.get(bead));
+                s.append(reads.reading(bead)).append(reads.error(bead));
             }
         }
         return s.toString();
@@ -724,7 +714,7 @@ final class WorkPanel {
         if (own != null && !own.equals(ownOpened)) {
             ownOpened = own;
             for (String p : PanelModel.parentsOf(roots, own)) folded.remove(p);
-            if (open.add(own)) openedAt.put(own, SystemClock.elapsedRealtime());
+            if (open.add(own)) opened(own);
             main.post(tick);
         }
         View ownRow = null;
@@ -817,8 +807,10 @@ final class WorkPanel {
         // The title opens it (its plan, and its beads), and the same tap again closes it.
         row.setOnClickListener(v -> {
             if (PanelModel.toggle(id, kids, at.open, at.folded)) {
-                // Timed from this tap (its first draw after the tap is logged).
+                // Timed from this tap (its first draw after the tap is logged); a bead read alone
+                // here is asked at once, a mirror-only row's wait is not this panel's.
                 openedAt.put(id, SystemClock.elapsedRealtime());
+                if (at.readsAlone) reads.askNow(at.key.apply(id));
                 loggedPlan.remove(id);
                 loggedComments.remove(id);
                 if (on.size() == 1) host.focus(on.get(0).id);
@@ -841,10 +833,19 @@ final class WorkPanel {
         if (on.size() > 1) box.addView(workedOnBy(on));
         BeadCache.Entry kept = at.kept.apply(id);
         if (kept == null) {
-            String error = beadErrors.get(key);
+            String error = at.readsAlone ? reads.error(key) : null;
+            if (error != null) {
+                // Waiting after a failure: a tap asks again now.
+                TextView again = warn("Can't read it: " + error + " \u00b7 tap to try again");
+                again.setOnClickListener(v -> {
+                    reads.askNow(key);
+                    main.post(tick);
+                });
+                box.addView(again);
+                return box;
+            }
             // Nothing reads a bead alone on another machine: say so rather than a skeleton that never ends.
-            box.addView(error != null ? warn("Can't read it: " + error)
-                    : at.readsAlone ? new Skeleton(activity, chrome, 3, TEXT_SHAPE) : dim("Its plan comes with that machine's next read."));
+            box.addView(at.readsAlone ? new Skeleton(activity, chrome, 3, TEXT_SHAPE) : dim("Its plan comes with that machine's next read."));
             return box;
         }
         BeadsModel.Detail d = BeadCache.detail(kept.text);
@@ -1073,7 +1074,7 @@ final class WorkPanel {
         Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores.map);
         BeadsModel.ProjectBeads mine = byProject.get(agent.project);
         if (mine != null && mine.beads != null) for (String p : PanelModel.parentsOf(BeadsModel.beadTree(mine.beads), id)) folded.remove(p);
-        if (open.add(id)) openedAt.put(id, SystemClock.elapsedRealtime());
+        if (open.add(id)) opened(id);
         redraw(true);
         main.post(tick);
     }

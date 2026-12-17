@@ -155,7 +155,7 @@ public final class TasksLookTest {
         String panel = SourceText.of("WorkPanel");
         assertTrue(panel.contains("this::kept, this::beadKey, true);"));
         assertTrue(panel.contains("id -> scope + \"\\n\" + id, false);"));
-        assertTrue(panel.contains(": at.readsAlone ? new Skeleton(activity, chrome, 3, TEXT_SHAPE) : dim("));
+        assertTrue(panel.contains("box.addView(at.readsAlone ? new Skeleton(activity, chrome, 3, TEXT_SHAPE) : dim("));
         assertFalse(panel.contains("DOC_MS") || panel.contains("STORES_MS"));
     }
 
