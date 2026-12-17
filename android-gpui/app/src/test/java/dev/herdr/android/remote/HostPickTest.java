@@ -25,15 +25,43 @@ public final class HostPickTest {
         assertEquals("Still switching to another computer…", HostPick.note("", null));
     }
 
-    // Source-text pin: docs/source-pins.md, "remote".
+    @Test public void aSwitchInFlightHoldsEveryPickThenTheMachineOnScreenThenTrust() {
+        java.util.function.BooleanSupplier never = () -> { throw new AssertionError("offline asked too soon"); };
+        assertEquals(HostPick.Now.WAIT, HostPick.now(true, true, false, never));
+        assertEquals(HostPick.Now.HERE, HostPick.now(false, true, false, never));
+        assertEquals(HostPick.Now.TRUST_FIRST, HostPick.now(false, false, false, never));
+        assertEquals(HostPick.Now.OFFLINE, HostPick.now(false, false, true, () -> true));
+        assertEquals(HostPick.Now.CONNECT, HostPick.now(false, false, true, () -> false));
+    }
+
+    @Test public void aFailedSwitchShowsTheCacheOnlyWhenTheMachineWasUnreachable() {
+        Exception refused = new HostLanding.Refused("t1", "it ended");
+        Exception down = new IllegalStateException("connection refused");
+        assertEquals("the screen is gone", HostPick.Failed.DROPPED, HostPick.failed(true, false, down));
+        assertEquals("another pick came since", HostPick.Failed.DROPPED, HostPick.failed(false, true, refused));
+        assertEquals(HostPick.Failed.REFUSED, HostPick.failed(false, false, refused));
+        assertEquals(HostPick.Failed.OFFLINE, HostPick.failed(false, false, down));
+        assertEquals("a missing native library", HostPick.Failed.OFFLINE, HostPick.failed(false, false, new UnsatisfiedLinkError("x")));
+    }
+
+    // Source-text pin: docs/source-pins.md, "remote". Wiring, needs a device test.
     @Test public void everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState() throws IOException {
         String gta = SourceText.terminal();
         int start = gta.indexOf("    void switchHost(SavedRemoteHost host, String pane, boolean picked) {");
         String head = gta.substring(start, gta.indexOf("pendingShell.clear();", start));
-        // A switch in flight keeps the pick instead of returning with nothing done.
-        assertTrue(head.contains("hostPicks.keep(new HostPick(host.id, pane, picked, null));"));
-        // Four ends of a switch, and the refused one (audit A3).
-        assertEquals(5, count(gta, "runWaitingPick();"));
+        // What a pick does is HostPick.now's (tested above); a waiting one is kept, not dropped.
+        assertTrue(head.contains("HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), "
+                + "!host.expectedFingerprint.isEmpty(),\n                () -> monitor != null && monitor.offline());"));
+        assertTrue(head.contains("if (now == HostPick.Now.WAIT) {\n"
+                + "            // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.\n"
+                + "            hostPicks.keep(new HostPick(host.id, pane, picked, null));"));
+        assertTrue(head.contains("if (now == HostPick.Now.HERE) return;"));
+        // Every end of a switch runs the waiting pick (audit A3): a stale landing, every failure
+        // after HostPick.failed sorts it, and adoptHost.
+        String failed = SourceText.section(gta, "switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {",
+                "});");
+        assertTrue(failed.trim().endsWith("}\n                    runWaitingPick();"));
+        assertEquals(3, count(gta, "runWaitingPick();"));
         String pin = gta.substring(gta.indexOf("    void openPin(Pins.Pin pin)"), gta.indexOf("    volatile Pins.Pin pinAwaitingHello;"));
         assertTrue(pin.contains("hostPicks.keep(new HostPick(pin.profile, pin.key.address, true, pin));"));
         assertTrue(pin.contains("pinAwaitingHello = pin;"));
