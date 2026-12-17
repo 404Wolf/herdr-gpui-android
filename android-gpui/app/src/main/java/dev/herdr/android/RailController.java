@@ -841,15 +841,14 @@ final class RailController {
         if (host == null) return;
         HostSample sample = a.hostSamples.get(host.id);
         boolean mirrored = sample != null && sample.connected && sample.panes != null;
-        if (mirrored || paneId == null || paneId.isEmpty()) { a.switchHost(host, paneId); return; }
-        JSONArray[] last = a.lastLists(host.id);
-        JSONArray panes = last == null ? null : last[2];
-        railArriving = new RailArrival(host.id, paneId, RailArrival.createdOf(panes, paneId), cachedName(panes, paneId));
-        a.switchHost(host, null);
+        a.switchHost(host, railArrivals.tap(host.id, paneId, mirrored, () -> {
+            JSONArray[] last = a.lastLists(host.id);
+            return last == null ? null : last[2];
+        }, panes -> cachedName(panes, paneId)));
     }
 
     /** A cached row tapped before its machine answered: checked against that machine's first own list. */
-    private volatile RailArrival railArriving;
+    private final RailArrival.Waiting railArrivals = new RailArrival.Waiting();
 
     private static String cachedName(JSONArray panes, String paneId) {
         for (FleetTree.Member m : FleetPanes.members(null, null, panes, FleetTree.Member::new)) {
@@ -859,9 +858,8 @@ final class RailController {
     }
 
     void checkRailArrival(Connection current) {
-        RailArrival arrival = railArriving;
-        if (arrival == null || current.hostId == null || !current.hostId.equals(arrival.hostId)) return;
-        railArriving = null;
+        RailArrival arrival = railArrivals.arrived(current.hostId);
+        if (arrival == null) return;
         RailArrival.Verdict verdict = arrival.check(current.panes);
         String machine = current.hostName;
         a.main.post(() -> {

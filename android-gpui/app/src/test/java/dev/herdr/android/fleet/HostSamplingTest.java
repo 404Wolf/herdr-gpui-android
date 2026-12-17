@@ -5,7 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.SourceText;
-import java.io.IOException;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.junit.Test;
 
 /** The rail's mirrors read only what it shows, at full pace (factory audit, PR 8, Java side). */
@@ -23,14 +24,35 @@ public final class HostSamplingTest {
         assertEquals(20_000, HostSampling.every(false));
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
-    @Test public void aHiddenMachinesChangeNeverRebuildsTheRail() throws IOException {
-        String gta = SourceText.terminal();
-        String sample = gta.substring(gta.indexOf("private void sampleHost(String hostId, HostSample sample) {"), gta.indexOf("private void sampleHost(String hostId, HostSample sample) {") + 4000);
-        assertTrue(sample.contains("sample.nextPollAt = now + HostSampling.every(shown) - 500;"));
-        assertTrue(sample.contains("if (shown) {\n                    sidebarSignature = \"\";"));
-        assertFalse(sample.contains("if (sample.connected) sample.connected = true;"));
-        // The rail's signature skips machines it doesn't show.
-        assertTrue(gta.contains("if (!a.railShows(host.id)) continue;"));
+    @Test public void aHiddenMachinesNewListNeverRebuildsTheRail() throws JSONException {
+        HostSampling.Reply listed = HostSampling.Reply.read(new JSONObject(
+                "{\"panes\":[{\"id\":\"t1\"}],\"workspaces\":[],\"tabs\":[],\"token\":42}"));
+        assertEquals(HostSampling.Reply.Kind.LISTED, listed.kind);
+        assertEquals(42, listed.revision);
+        assertEquals("t1", listed.panes.getJSONObject(0).getString("id"));
+        assertTrue(listed.rebuildsRail(true));
+        assertFalse("its picker counts it; the rail waits", listed.rebuildsRail(false));
+    }
+
+    @Test public void aReplyIsUnchangedClosedEmptyOrANewList() throws JSONException {
+        assertEquals(HostSampling.Reply.Kind.UNCHANGED, HostSampling.Reply.read(new JSONObject("{\"unchanged\":true}")).kind);
+        assertEquals(HostSampling.Reply.Kind.CLOSED, HostSampling.Reply.read(new JSONObject("{\"state\":\"closed\"}")).kind);
+        assertEquals(HostSampling.Reply.Kind.EMPTY, HostSampling.Reply.read(new JSONObject("{\"panes\":[]}")).kind);
+        assertEquals(HostSampling.Reply.Kind.EMPTY, HostSampling.Reply.read(new JSONObject("{}")).kind);
+        // Older cores say revision, not token.
+        assertEquals(7, HostSampling.Reply.read(new JSONObject("{\"panes\":[{\"id\":\"t1\"}],\"revision\":7}")).revision);
+        for (String nothingNew : new String[] {"{\"unchanged\":true}", "{\"state\":\"closed\"}", "{}"}) {
+            assertFalse(nothingNew, HostSampling.Reply.read(new JSONObject(nothingNew)).rebuildsRail(true));
+        }
+    }
+
+    @Test public void theNextReadComesAtItsPaceSlightlyEarly() {
+        assertEquals(10_000 + HostSampling.SHOWN_MS - 500, HostSampling.nextPoll(10_000, true));
+        assertEquals(10_000 + HostSampling.HIDDEN_MS - 500, HostSampling.nextPoll(10_000, false));
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void theRailsSignatureSkipsMachinesItDoesNotShow() {
+        assertTrue(SourceText.of("RailController").contains("if (!a.railShows(host.id)) continue;"));
     }
 }

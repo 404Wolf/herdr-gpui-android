@@ -2557,7 +2557,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A machine the rail doesn't show (the picker names it) is read slower: its counts, not its rows.
         boolean shown = railShows(hostId);
         if (now < sample.nextPollAt) return;
-        sample.nextPollAt = now + HostSampling.every(shown) - 500;
+        sample.nextPollAt = HostSampling.nextPoll(now, shown);
         if (sample.handle == 0) {
             if (now < sample.nextAttemptAt) return;
             try {
@@ -2591,24 +2591,27 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             }
         }
         try {
-            JSONObject state = new JSONObject(RemoteNative.poll(sample.handle, sample.revision, true));
-            if (state.optBoolean("unchanged", false)) {
-                sample.connected = true;
-                return;
-            }
-            if ("closed".equals(state.optString("state"))) throw new IllegalStateException("closed");
-            JSONArray panes = state.optJSONArray("panes");
-            if (panes != null && panes.length() > 0) {
-                sample.panes = panes;
-                sample.workspaces = state.optJSONArray("workspaces");
-                sample.tabs = state.optJSONArray("tabs");
-                sample.revision = state.optLong("token", state.optLong("revision", 0));
-                sample.connected = true;
-                // Only a machine the rail shows rebuilds it; a hidden one's new list waits for its picker.
-                if (shown) {
-                    sidebarSignature = "";
-                    if (!destroyed) runOnUiThread(() -> rail.refreshSidebar(false));
-                }
+            HostSampling.Reply reply = HostSampling.Reply.read(
+                    new JSONObject(RemoteNative.poll(sample.handle, sample.revision, true)));
+            switch (reply.kind) {
+                case UNCHANGED:
+                    sample.connected = true;
+                    return;
+                case CLOSED:
+                    throw new IllegalStateException("closed");
+                case EMPTY:
+                    return;
+                case LISTED:
+                    sample.panes = reply.panes;
+                    sample.workspaces = reply.workspaces;
+                    sample.tabs = reply.tabs;
+                    sample.revision = reply.revision;
+                    sample.connected = true;
+                    if (reply.rebuildsRail(shown)) {
+                        sidebarSignature = "";
+                        if (!destroyed) runOnUiThread(() -> rail.refreshSidebar(false));
+                    }
+                    return;
             }
         } catch (Exception | LinkageError failure) {
             closeSample(sample);
