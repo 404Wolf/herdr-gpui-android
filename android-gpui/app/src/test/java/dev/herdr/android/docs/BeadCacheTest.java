@@ -125,4 +125,26 @@ public final class BeadCacheTest {
         assertEquals("x-1", BeadCache.detail(cache.get(key).text).id);
         assertEquals("its comments weren't read", BeadCache.comments(cache.get(key).text).error);
     }
+
+    @Test public void anOpenBeadIsReadAgainWhenNoneIsKeptItIsOldOrItsStoreMoved() {
+        long fresh = WorkPanel.BEAD_FRESH_MS, now = 1_000_000;
+        BeadCache.Entry young = new BeadCache.Entry("{}", now - fresh, "fp1");
+        BeadCache.Entry old = new BeadCache.Entry("{}", now - fresh - 1, "fp1");
+        assertTrue("nothing kept", BeadCache.Entry.stale(null, true, now, fresh, ""));
+        assertFalse("young enough", BeadCache.Entry.stale(young, false, now, fresh, "fp1"));
+        assertTrue("old, first time since it opened", BeadCache.Entry.stale(old, false, now, fresh, "fp1"));
+        assertFalse("old, but read again since it opened", BeadCache.Entry.stale(old, true, now, fresh, "fp1"));
+        assertTrue("its store moved, however young", BeadCache.Entry.stale(young, true, now, fresh, "fp2"));
+        assertFalse("no store fingerprint known", BeadCache.Entry.stale(young, true, now, fresh, ""));
+        assertTrue("a kept read without a fingerprint, the store has one",
+                BeadCache.Entry.stale(new BeadCache.Entry("{}", now, null), true, now, fresh, "fp1"));
+    }
+
+    @Test public void aBeadInViewIsReadAheadOncePerOpenWhenItsKeptReadIsOld() {
+        long ahead = WorkPanel.PREFETCH_MS, now = 10_000_000;
+        assertTrue("nothing kept", BeadCache.Entry.readAhead(null, false, now, ahead));
+        assertFalse("once per open", BeadCache.Entry.readAhead(null, true, now, ahead));
+        assertFalse("kept recently", BeadCache.Entry.readAhead(new BeadCache.Entry("{}", now - ahead + 1, ""), false, now, ahead));
+        assertTrue("kept exactly that long ago", BeadCache.Entry.readAhead(new BeadCache.Entry("{}", now - ahead, ""), false, now, ahead));
+    }
 }

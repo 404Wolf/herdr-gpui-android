@@ -5,20 +5,14 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import org.json.JSONObject;
 import org.junit.Test;
 
 /** Dragging the rail's groups, repos and PMs (factory-r8f.8), without a window. */
 public final class RailDragTest {
-    private static String source(String name) throws IOException {
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
-    }
-
     @Test public void theRailScrollsNearItsEdgesFasterNearerThem() {
         int h = 1000, edge = 100, max = 36;
         assertEquals(0f, RailDrag.scrollStep(500, h, edge, max), 0f);
@@ -29,9 +23,10 @@ public final class RailDragTest {
         assertEquals(0f, RailDrag.scrollStep(10, 0, edge, max), 0f);
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void aStillFingerAtAnEdgeKeepsScrollingAndTheTargetFollows() throws IOException {
         // Audit t483: the finger was kept in content terms, so scrolling moved it out of the edge zone.
-        String drag = source("RailDrag");
+        String drag = SourceText.of("RailDrag");
         assertTrue(drag.contains("viewY = e.getY() - scroll.getScrollY();"));
         assertTrue(drag.contains("return scrollStep(viewY, scroll.getHeight(), dp(EDGE_DP), dp(MAX_SCROLL_DP));"));
         assertTrue(drag.contains("show(dragging, viewY + scroll.getScrollY());"));
@@ -54,8 +49,9 @@ public final class RailDragTest {
         assertTrue(RailOrder.applied(order, new RailOrder.Move("groups", "herdr", "herdr", true, Arrays.asList("herdr"))) == order);
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void aLongPressArmsTheDragAndALiftInPlaceStillOpensTheMenu() throws IOException {
-        String drag = source("RailDrag");
+        String drag = SourceText.of("RailDrag");
         assertTrue(drag.contains("row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);"));
         assertTrue(drag.contains("row.getParent().requestDisallowInterceptTouchEvent(true);"));
         assertTrue(drag.contains("getScaledTouchSlop()"));
@@ -67,7 +63,7 @@ public final class RailDragTest {
         int ended = drag.indexOf("case DragEvent.ACTION_DRAG_ENDED:");
         assertTrue(drag.substring(ended, ended + 400).contains("dragged.setAlpha(1f)"));
         assertFalse(drag.substring(ended, ended + 400).contains("planner.drop"));
-        String rail = source("RailController");
+        String rail = SourceText.of("RailController");
         assertTrue(rail.contains("if (!drag().arm(view, menu)) menu.run();"));
         assertTrue(rail.contains("if (!drag().arm(view, () -> showPaneActions(holder))) showPaneActions(holder);"));
         // Only a reachable machine's rows drag; a refusal is said; the move goes through order.move.

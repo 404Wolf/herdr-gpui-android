@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.RailPanel.Mode;
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /**
@@ -117,44 +115,47 @@ public final class RailPanelTest {
         assertEquals("99+", RailPanel.badge(140));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void eachActionHasAButtonAndAKey() throws IOException {
-        String ui = source("GpuiTerminalActivity");
-        String header = section(ui, "private LinearLayout createRailControls(", "private TextView railControl(");
+        String ui = SourceText.terminal();
+        String header = SourceText.section(ui, "private LinearLayout createRailControls(", "private TextView railControl(");
         assertTrue(header.contains("RailPanel.Mode.MINIMIZED"));
         assertTrue(header.contains("RailPanel.Mode.CLOSED"));
-        String strip = section(ui, "private LinearLayout createRailStrip(", "private TextView needYouBadge(");
+        String strip = SourceText.section(ui, "private LinearLayout createRailStrip(", "private TextView needYouBadge(");
         assertTrue("the strip opens the rail", strip.contains("RailPanel.Mode.OPEN"));
         // ctrl-alt-w and ctrl-alt-b, caught before any key goes to the terminal.
-        String keys = section(ui, "static boolean railKeyCode(", "@Override public boolean dispatchKeyEvent(");
+        String keys = SourceText.section(ui, "static boolean railKeyCode(", "@Override public boolean dispatchKeyEvent(");
         assertTrue(keys.contains("KEYCODE_W") && keys.contains("KEYCODE_B"));
         assertTrue(keys.contains("isCtrlPressed()") && keys.contains("isAltPressed()"));
-        String dispatch = section(ui, "@Override public boolean dispatchKeyEvent(", "nativeSendKey(");
+        String dispatch = SourceText.section(ui, "@Override public boolean dispatchKeyEvent(", "nativeSendKey(");
         assertTrue("the rail keys come before the terminal's", dispatch.contains("railKey(code == KeyEvent.KEYCODE_W)"));
-        String key = section(ui, "private void railKey(", "private LinearLayout createRailControls(");
+        String key = SourceText.section(ui, "private void railKey(", "private LinearLayout createRailControls(");
         assertTrue(key.contains(".toggle()") && key.contains(".minimize()"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theTerminalTakesTheFreedWidthAndTheBadgeStaysInSight() throws IOException {
-        String ui = source("GpuiTerminalActivity");
+        String ui = SourceText.terminal();
         // Closed: no width; minimized: the strip's (SplitScreenTest); the terminal column (weight 1) takes the rest.
         assertTrue(ui.contains("railColumns.addView(column, new LinearLayout.LayoutParams(0, -1, 1));"));
-        String badge = section(ui, "private void updateRailBadge(", "private void applySidebarWidth(");
+        String badge = SourceText.section(ui, "private void updateRailBadge(", "private void applySidebarWidth(");
         assertTrue(badge.contains("railStripBadge") && badge.contains("sidebarBadge"));
         assertTrue("the toolbar keeps the badge while the rail is not open", badge.contains("!sidebarOpen"));
-        String bar = section(ui, "    void refreshTabStrip(", "private boolean tabCompact;");
+        String bar = SourceText.section(ui, "    void refreshTabStrip(", "private boolean tabCompact;");
         assertTrue("the badge is the bar's own count", bar.contains("barNeedYou = needYou;"));
         // Closing hides the rail's rows; it never drops them, and opening rebuilds them at once.
-        String set = section(ui, "private void setRailPanel(", "private void railKey(");
+        String set = SourceText.section(ui, "private void setRailPanel(", "private void railKey(");
         assertTrue(set.contains("refreshSidebar(true)"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void everyRailChangeGoesThroughTheTestedTransitions() throws IOException {
-        String ui = source("GpuiTerminalActivity");
-        assertTrue(section(ui, "private void showRailOverlay(", "private RailPanel.Shown railShown(")
+        String ui = SourceText.terminal();
+        assertTrue(SourceText.section(ui, "private void showRailOverlay(", "private RailPanel.Shown railShown(")
                 .contains(".floated(railCompact())"));
-        assertTrue(section(ui, "private void setSidebarOpen(", "private RailPanel storedRailPanel(")
+        assertTrue(SourceText.section(ui, "private void setSidebarOpen(", "private RailPanel storedRailPanel(")
                 .contains(".toggled(open, railCompact())"));
-        assertTrue(section(ui, "private void setRailPanel(", "private void railKey(")
+        assertTrue(SourceText.section(ui, "private void setRailPanel(", "private void railKey(")
                 .contains("RailPanel.Shown.docked(next)"));
         // The three fields change in one place only.
         for (String field : new String[] {"railOverlay = ", "railMinimized = ", "sidebarOpen = "}) {
@@ -162,16 +163,18 @@ public final class RailPanelTest {
         }
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void aRebuiltToolbarKeepsTheBadge() throws IOException {
         // t20y: a theme or posture rebuild made a new, hidden badge; the count had not changed,
         // so nothing showed it again.
-        String bar = section(source("GpuiTerminalActivity"), "private View createShortcutBar(", "return bar;");
+        String bar = SourceText.section(SourceText.terminal(), "private View createShortcutBar(", "return bar;");
         assertTrue(bar.indexOf("sidebarBadge = needYouBadge(") < bar.lastIndexOf("updateRailBadge();"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theRailsButtonsAreFullTouchTargets() throws IOException {
-        String ui = source("GpuiTerminalActivity");
-        assertTrue(section(ui, "private TextView railControl(", "private LinearLayout createRailStrip(")
+        String ui = SourceText.terminal();
+        assertTrue(SourceText.section(ui, "private TextView railControl(", "private LinearLayout createRailStrip(")
                 .contains("new LinearLayout.LayoutParams(dp(48), dp(48))"));
         assertTrue(ui.contains("railBody.addView(railControls, new LinearLayout.LayoutParams(-1, dp(48)));"));
     }
@@ -182,17 +185,4 @@ public final class RailPanelTest {
         return n;
     }
 
-    private static String source(String name) throws IOException {
-        if (name.equals("GpuiTerminalActivity")) return TerminalSource.text();
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")),
-                StandardCharsets.UTF_8);
-    }
-
-    private static String section(String source, String start, String end) {
-        int first = source.indexOf(start);
-        assertTrue(start, first >= 0);
-        int last = source.indexOf(end, first);
-        assertTrue(end, last > first);
-        return source.substring(first, last);
-    }
 }
