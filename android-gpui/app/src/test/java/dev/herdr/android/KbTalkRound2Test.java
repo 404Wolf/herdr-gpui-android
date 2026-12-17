@@ -1,30 +1,16 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.DictationEngine;
-import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import dev.herdr.android.testing.SourceText;
 import java.util.List;
 import org.junit.Test;
 
 /** Review of #48: the dictation controls never drop on narrow grids, img stays, Cancel and Send keep their pane. */
 public final class KbTalkRound2Test {
-    private static String source(String name) throws Exception {
-        return new String(Files.readAllBytes(new File("src/main/java/dev/herdr/android/" + name + ".java").toPath()),
-                StandardCharsets.UTF_8);
-    }
-
-    private static String section(String text, String start, String end) {
-        int first = text.indexOf(start);
-        assertTrue(start, first >= 0);
-        int last = text.indexOf(end, first + start.length());
-        assertTrue(end, last > first);
-        return text.substring(first, last);
-    }
-
     private static String ids(List<GhostText.Control> line) {
         StringBuilder out = new StringBuilder();
         for (GhostText.Control c : line) out.append(out.length() == 0 ? "" : " ").append(c.id);
@@ -105,18 +91,42 @@ public final class KbTalkRound2Test {
         assertEquals("hello there more wordz", drafts.dictationCancelled());
     }
 
-    @Test public void aPaneSwitchTakesThePartialOutOfTheOldDraftAndTheFinalLandsOnceNotWithIt() throws Exception {
-        String bar = source("ComposerBar");
-        String setPane = section(bar, "void setPane(String hostId, String revision", "String next = paneKind");
-        assertTrue(setPane.contains("drafts.dictationCancelled()"));
-        String routing = source("DictationRouting");
-        assertTrue("an error after a switch still lands the spoken words", routing.contains("lastPartial"));
+    // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
+    @Test public void theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting() {
+        // Enter asks the owner-aware decision (DictationRouting.enterFor, tested in
+        // KbTalkRound2NewApiTest), never the owner-blind onEnter; a session's listener is
+        // registered with the pane it starts in.
+        String bar = SourceText.of("ComposerBar");
+        assertTrue(SourceText.body(bar, "enter").startsWith("{\n        switch (routing.enterFor(dictationState)) {\n"));
+        assertFalse(bar.contains("onEnter("));
+        // The session starts after the start checks, in the body itself (under no other condition),
+        // its listener registered with the pane it starts in.
+        assertEquals("{\n"
+                + "        if (!composing || dictating() || Dictation.busyElsewhere(this)) return;\n"
+                + "        if (typing()) drafts.edit(field.getText().toString());\n"
+                + "        drafts.dictationStarted();\n"
+                + "        transcribedOnPhone = false;\n"
+                + "        nothingHeard = null;\n"
+                + "        desktopError = false;\n"
+                + "        clearing.commit();\n"
+                + "        final String pane = drafts.pane();\n"
+                + "        routing.forget();\n"
+                + "        Dictation.own(this);\n"
+                + "        dictation.start(pane, routing.listener(pane));\n"
+                + "    }", SourceText.body(bar, "startDictation"));
+        assertEquals(1, bar.split("routing\\.listener\\(", -1).length - 1);
     }
 
-    @Test public void aSessionAndItsEnterAreBoundToTheOwnerOfTheDraftNotJustThePaneId() throws Exception {
-        String routing = source("DictationRouting");
-        assertTrue(routing.contains("sessionOwner"));
-        assertTrue(routing.contains("drafts.owner()"));
-        assertTrue("an Enter on another pane never waits on this session", routing.contains("enterFor("));
+    // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
+    @Test public void aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor() {
+        // DictationRouting hands the words their own host and pane (DictationRoutingTest); the bar
+        // appends them to that draft, not the one on screen, and the activity always names a pane.
+        String bar = SourceText.of("ComposerBar");
+        assertTrue(bar.contains("        @Override public void appendDictation(String hostId, String pane, String text, int[] unverifiedCuts) {\n"
+                + "            String onHost = hostId == null ? \"\" : hostId;\n"
+                + "            String draft = drafts.append(onHost, pane, text, unverifiedCuts);\n"));
+        String gta = SourceText.terminal();
+        assertTrue(gta.contains("                paneId = current == null ? \"\" : current.paneId;\n"));
+        assertTrue(gta.contains("            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen, PaneProvider.of(row).prompt);"));
     }
 }

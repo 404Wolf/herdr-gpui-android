@@ -65,6 +65,11 @@ public final class DictationRoutingTest {
             drafts.append(pane, text);
         }
 
+        /** As ComposerBar's: into the draft of the computer and pane it was spoken on. */
+        @Override public void appendDictation(String hostId, String pane, String text, int[] cuts) {
+            drafts.append(hostId == null ? "" : hostId, pane, text, cuts);
+        }
+
         @Override public String paneName(String hostId, String pane) {
             return "PM " + pane;
         }
@@ -144,6 +149,52 @@ public final class DictationRoutingTest {
         DictationEngine.Listener same = here.routing.listener("A");
         same.onFinal("words", true);
         for (String n : here.notices) assertFalse(n, n.startsWith("Dictation added to"));
+    }
+
+    @Test public void anErrorAfterAPaneSwitchLandsTheLastWordsHeardInTheirOwnPaneOnce() {
+        Composer c = new Composer();
+        c.drafts.switchTo("A");
+        c.drafts.edit("before");
+        c.drafts.dictationStarted();
+        DictationEngine.Listener a = c.routing.listener("A");
+        a.onPartial("first words");
+        a.onPartial("the last words");
+        // Wolf switches to B: the partial leaves A's draft (ComposerBar.setPane), the session goes on.
+        c.drafts.dictationCancelled();
+        c.drafts.switchTo("B");
+        c.drafts.edit("beta");
+        a.onError(new DictationException(DictationException.Reason.UNREACHABLE, "The desktop went away"));
+        c.drafts.switchTo("A");
+        assertEquals("the words heard last, once, after what was there", "before the last words", c.drafts.outgoing());
+        c.drafts.switchTo("B");
+        assertEquals("beta", c.drafts.outgoing());
+        assertTrue(c.notices.toString(), c.notices.contains("Dictation added to PM A's draft"));
+        // Nothing heard before the error: nothing is added, and nothing said about it.
+        Composer quiet = new Composer();
+        quiet.drafts.switchTo("A");
+        DictationEngine.Listener q = quiet.routing.listener("A");
+        quiet.drafts.switchTo("B");
+        q.onError(new DictationException(DictationException.Reason.UNREACHABLE, "The desktop went away"));
+        quiet.drafts.switchTo("A");
+        assertEquals(null, quiet.drafts.outgoing());
+        for (String n : quiet.notices) assertFalse(n, n.startsWith("Dictation added to"));
+        // The same pane id on two computers: the words go to the one they were spoken on.
+        Composer two = new Composer();
+        two.drafts.setHost("hostA");
+        two.drafts.switchTo("t1");
+        two.drafts.edit("on A");
+        two.drafts.dictationStarted();
+        DictationEngine.Listener onA = two.routing.listener("t1");
+        onA.onPartial("spoken on A");
+        two.drafts.dictationCancelled();
+        two.drafts.setHost("hostB");
+        two.drafts.switchTo("t1");
+        two.drafts.edit("on B");
+        onA.onError(new DictationException(DictationException.Reason.UNREACHABLE, "The desktop went away"));
+        assertEquals("on B", two.drafts.outgoing());
+        two.drafts.setHost("hostA");
+        two.drafts.switchTo("t1");
+        assertEquals("on A spoken on A", two.drafts.outgoing());
     }
 
     /** factory-9zz.16: the composer learns whether the phone's words come as it hears or later. */

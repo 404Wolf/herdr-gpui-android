@@ -12,6 +12,9 @@ The rules for new tests are in [TESTING.md](../TESTING.md#source-text). In short
 - Migrated pins read source only through `testing/SourceText`, so
   `grep -rn 'SourceText\.' app/src/test` finds them, and each has a comment above it that
   points to its section below.
+- `SourceText` reads Java without its comments (outside string and char literals), so a pin
+  matches only code that runs: commented-out wiring fails it, and rewording a comment never
+  does (`testing/SourceTextTest`).
 - Pins not yet migrated still use `TerminalSource` or their own readers
   (`Files.readAllBytes` on a source path). They are listed in the last section,
   [Not yet migrated](#not-yet-migrated).
@@ -58,6 +61,8 @@ A pin is retired in one of three ways:
 | `UsageModelTest.theMenuOffersUsageOnlyWithHerdrAndAsksTheSameMachine`, the menu part (Usage added unless a raw shell, with `ic_bar_usage`) | (a) `MoreMenuTest.aRawShellOffersOnlyItsOwn` (no Usage in a raw shell), `aPaneOffersPanesUsageAndThePanelAndANavigationOneHostsAndGestures` (its words) and `eachEntryHasItsIconAndTheRestNone` (its icon). Call site still pinned: `MoreMenuTest.theMenuIsBuiltFromItsItemsAndEachRunsItsAction` (each entry's icon set and tinted). The rest of the test (the sheet asks the machine on screen) stays a pin. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
+| `KbTalkRound2Test.aPaneSwitchTakesThePartialOutOfTheOldDraftAndTheFinalLandsOnceNotWithIt`, the error's words (`DictationRouting` names `lastPartial`) | (a) `DictationRoutingTest.anErrorAfterAPaneSwitchLandsTheLastWordsHeardInTheirOwnPaneOnce`: after a switch, an error lands the last words heard in their own pane's draft, once, after what was there, and says where; nothing heard adds nothing; with the same pane id on two computers, into the one it was spoken on. Still pinned, wiring: the switch's own part (the partial leaves the old draft), now exact for both of its branches (`KbTalkRound3Test.switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft`); the bar appending the words to the host and pane they are handed, and the activity always naming a pane (`KbTalkRound2Test.aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor`). |
+| `KbTalkRound2Test.aSessionAndItsEnterAreBoundToTheOwnerOfTheDraftNotJustThePaneId` (`DictationRouting` names `sessionOwner`, `drafts.owner()`, `enterFor(`) | (a) `KbTalkRound2NewApiTest.enterOnAnotherPaneNeverWaitsOnTheOldPanesSession` (an Enter waits only in the session's own pane) and `theSameIdOnAnotherHostIsAnotherPane` (the owner is host and pane); a late final's own host is `KbTalkRound3Test.aLateFinalNeverLandsInAnotherHostsDraftOfTheSamePaneId`. Still pinned, wiring: the bar's Enter asks `enterFor` (never `onEnter`) and a session's listener is registered with the pane it starts in (`KbTalkRound2Test.theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting`). |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneThroughItsSession` | (a) `HeldScrollEntryTest.aLivePaneScrollsThroughItsSession`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneInDoubtOnThePhoneOnly` | (a) `HeldScrollEntryTest.aLivePaneInDoubtScrollsOnThePhoneOnlyAndAHeldOneStaysHeld`. |
@@ -86,6 +91,15 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `attach/PasteWiringTest` (9): the clear's undo owner, legacy draft adoption, native paste newlines, mixed clips, the paste menu off the UI thread, paste cancelled by a pane or draft change, the upload's revision check | (a) A paste job class that owns the stamps, the mixed-clip choice and the revision check, used by both `ComposerBar` and the activity. This waits for the bar-layout work, which changes `ComposerBar`. |
+
+### composer
+
+| Pins | Replace with |
+| --- | --- |
+| `KbTalkTest.cancelStopsAndDiscardsWhatWasDictatedKeepingTheEarlierText`: the control line's Cancel tap runs `cancelDictation`, which cancels as the clear does, and is described; what the draft keeps is tested in the same test | Wiring, needs a device test (the tap's dispatch in `ComposerBar`). |
+| `KbTalkRound3Test.switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft`: `setPane`'s two switch branches, exactly: a kept session stops recording and withdraws its partial; any other dictation is cancelled, its Enter forgotten and its partial withdrawn | (a) A pane-switch decision beside `DictationRouting` (keep or cancel the session; withdraw the partial), when `ComposerBar` is reworked with the bar's layout. Where the words then land is `DictationRoutingTest`'s. |
+| `KbTalkRound2Test.theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting`: `ComposerBar.enter` switches on `routing.enterFor`, nothing calls `onEnter`, and `startDictation` registers the one listener with its own pane; `KbTalkRound2Test.aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor`: the bar's `appendDictation(hostId, pane, …)` appends to that host and pane, and the activity's `setPane` gets a pane ("" for none, never null) | Wiring, needs a device test: the call sites of `DictationRouting`, whose decisions are tested in `KbTalkRound2NewApiTest` and `DictationRoutingTest`. |
+| `KbTalkTest.backPutsTheKeyboardAwayFirstOnEveryScreen`, `KbTalkTest.aDownwardSwipeAlsoPutsTheKeyboardAwayOnHome` | Wiring, needs a device test: each activity's Back and Home's touch dispatch call `KeyboardHide`. |
 
 ### docs
 
@@ -192,6 +206,6 @@ These still use their own readers. They move to `SourceText` and get an entry ab
 theme is worked on.
 
 - Free since #129 merged (the GTA send paths wait for the send-owner rework):
-  `AttachRound3Test`, `AttachWiringTest`, `HeldFlushTest`, `KbTalk*Test`,
+  `AttachRound3Test`, `AttachWiringTest`, `HeldFlushTest`,
   `composer/NativeInputTest` (ComposerBar).
 - With the bar's layout work: `ActionBarTest`, `ControlLineTest`, `PaletteRolesTest`.
