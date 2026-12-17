@@ -1,62 +1,125 @@
 package dev.herdr.android;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
- * Decides when the phone's path changed, to tell every Iroh connection (RemoteNative.networkChanged):
- * Android tells only Java of network changes, so an Iroh endpoint never looks for a new path by
- * itself.
+ * Decides when the phone's path changed, and then tells every Iroh connection
+ * ({@code tell}, RemoteNative.networkChanged in the app): Android tells only Java of network
+ * changes, so an Iroh endpoint never looks for a new path by itself.
  *
  * <p>A change is a physical network gained or lost (the last one too), a different default network
  * (also while another stays up), the default gone, or a new shape for a network already seen (a new
  * address, validation, transports). The same state reported again is none: callbacks registered
  * again report the networks the phone still has, and a network's first shape only describes it.
  *
+ * <p>Callbacks say only what changed while they were registered, so on each resume, and once a
+ * refused callback registers, the phone's networks then ({@code now}: the physical ones, the
+ * default, their shapes) are compared with what was last known. A default that went away meanwhile
+ * is a change, and so its return is one too.
+ *
+ * <p>Shapes are kept for the networks the phone has (the physical ones and the default, which is
+ * a VPN's alone) and forgotten when they go.
+ *
  * <p>Independent of {@link LinkMachine}: its phase, its races and its baseline after a callback
- * starts decide nothing here, so a change is told while a dial is still in flight. One per process,
- * as the native hints it feeds are. Main thread.
+ * starts decide nothing here, so a change is told while a dial is still in flight. One per process
+ * ({@link NetworkWatch}), as the native hints it feeds are. Main thread.
  */
 final class NetworkHints {
+    /** The phone's networks at one moment. */
+    static final class Snapshot {
+        final Set<Long> physical;
+        /** 0 for none. */
+        final long defaultNet;
+        /** The shapes known, of the physical networks and the default. */
+        final Map<Long, LinkMachine.NetShape> shapes;
+
+        Snapshot(Set<Long> physical, long defaultNet, Map<Long, LinkMachine.NetShape> shapes) {
+            this.physical = Collections.unmodifiableSet(new HashSet<>(physical));
+            this.defaultNet = defaultNet;
+            this.shapes = Collections.unmodifiableMap(new HashMap<>(shapes));
+        }
+    }
+
+    private final Supplier<Snapshot> now;
+    private final Runnable tell;
     private final Set<Long> physical = new HashSet<>();
     /** The default network, 0 for none. */
     private long defaultNet;
     private final Map<Long, LinkMachine.NetShape> shapes = new HashMap<>();
 
-    /** Takes {@code event} in; whether the phone's path changed with it. */
-    boolean changed(LinkMachine.Event event) {
+    NetworkHints(Supplier<Snapshot> now, Runnable tell) {
+        this.now = now;
+        this.tell = tell;
+    }
+
+    /** The phone is in front again: what changed while callbacks may have been held back. */
+    void resume() {
+        if (reconcile(now.get())) tell.run();
+    }
+
+    /** A callback's {@code event}. */
+    void take(LinkMachine.Event event) {
+        if (changed(event)) tell.run();
+    }
+
+    private boolean changed(LinkMachine.Event event) {
         switch (event.kind) {
             case AVAILABLE:
                 if (event.source == LinkMachine.Source.PHYSICAL) return physical.add(event.net);
                 if (event.net == defaultNet) return false;
+                retireDefault();
                 defaultNet = event.net;
                 return true;
             case LOST:
                 if (event.source == LinkMachine.Source.PHYSICAL) {
-                    shapes.remove(event.net);
-                    return physical.remove(event.net);
+                    if (!physical.remove(event.net)) return false;
+                    if (event.net != defaultNet) shapes.remove(event.net);
+                    return true;
                 }
                 if (event.net != defaultNet) return false;
-                defaultNet = 0;
+                retireDefault();
                 return true;
             case SHAPE: {
-                if (event.shape == null) return false;
+                if (event.shape == null || !known(event.net)) return false;
                 LinkMachine.NetShape was = shapes.put(event.net, event.shape);
                 return was != null && !was.equals(event.shape);
             }
-            case FOREGROUND:
             case NETWORKS:
-                // The physical networks the phone has now: one lost while no callback was
-                // registered is gone, one gained meanwhile is new.
-                if (event.networks == null || physical.equals(event.networks)) return false;
-                shapes.keySet().retainAll(event.networks);
-                physical.clear();
-                physical.addAll(event.networks);
-                return true;
+                // A refused callback registered: what it missed is in the phone's networks now.
+                return reconcile(now.get());
             default:
                 return false;
         }
+    }
+
+    private boolean reconcile(Snapshot snapshot) {
+        boolean changed = !physical.equals(snapshot.physical) || defaultNet != snapshot.defaultNet;
+        for (Map.Entry<Long, LinkMachine.NetShape> entry : snapshot.shapes.entrySet()) {
+            LinkMachine.NetShape was = shapes.get(entry.getKey());
+            if (was != null && !was.equals(entry.getValue())) changed = true;
+        }
+        physical.clear();
+        physical.addAll(snapshot.physical);
+        defaultNet = snapshot.defaultNet;
+        shapes.clear();
+        for (Map.Entry<Long, LinkMachine.NetShape> entry : snapshot.shapes.entrySet()) {
+            if (known(entry.getKey())) shapes.put(entry.getKey(), entry.getValue());
+        }
+        return changed;
+    }
+
+    /** The default is no longer: its shape goes too, unless it is physical as well. */
+    private void retireDefault() {
+        if (defaultNet != 0 && !physical.contains(defaultNet)) shapes.remove(defaultNet);
+        defaultNet = 0;
+    }
+
+    private boolean known(long net) {
+        return physical.contains(net) || net != 0 && net == defaultNet;
     }
 }

@@ -6110,6 +6110,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         super.onResume();
         if (isFinishing() || launch == null || shortcutJson == null || !hostStarted) return;
         hostResumed = true;
+        // Every Iroh connection follows the phone's network, whichever screen came first.
+        NetworkWatch.resume(this);
         boolean firstOpen = !openedOnce;
         openedOnce = true;
         nativeResumed();
