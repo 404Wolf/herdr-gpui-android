@@ -6,7 +6,7 @@ use crate::{
     remote::{self, Error, Result},
     provider::Key,
 };
-use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
+use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme, Then};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
 use std::{
     collections::HashMap,
@@ -169,9 +169,15 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
 
 /// A composer message: one paste, then `submit`, the key that submits to
 /// the program on screen (`provider::Input::submit`), encoded for the
-/// keyboard mode the program asked for.
+/// keyboard mode the program asked for. Both are admitted to the input queue
+/// as one item, written in order as two writes: false means neither was, so
+/// nothing of the message is ever typed after a refusal.
 pub(crate) fn compose(session: &Session, text: &str, submit: Key) -> bool {
-    session.paste(text) && session.key(&submit.press())
+    let Some(submit) = session.key_bytes(&submit.press()) else {
+        return false;
+    };
+    let paste = session.paste_bytes(text);
+    session.then(move |_| vec![Then::Write(paste), Then::Write(submit)])
 }
 
 /// One of the app's key names (see `model::valid_key`) as a terminal key.
@@ -309,6 +315,70 @@ mod tests {
         read(b"\x1b[109;3u");
         assert!(compose(&session, "c", Key::Enter));
         read(b"c\r");
+    }
+
+    /// A message and its submit key are admitted together or not at all: with
+    /// the input queue full, the compose is refused and none of it is ever
+    /// written, even once the queue drains; with room for one more item, the
+    /// whole message goes.
+    #[test]
+    fn a_compose_is_admitted_whole_or_not_at_all() {
+        use std::io::{self, Write};
+        use std::sync::{Arc, Condvar, Mutex};
+        /// A writer that holds every write until it is opened.
+        struct Held(Arc<(Mutex<bool>, Condvar)>, Arc<Mutex<Vec<u8>>>);
+        impl Write for Held {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let (open, wake) = &*self.0;
+                let mut opened = open.lock().unwrap();
+                while !*opened {
+                    opened = wake.wait(opened).unwrap();
+                }
+                self.1.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (local, _remote) = UnixStream::pair().unwrap();
+        local.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let session = Session::start(
+            local,
+            Held(gate.clone(), written.clone()),
+            |_, _| {},
+            theme(&model::palette()),
+            80,
+            24,
+        )
+        .unwrap();
+        // The writer takes "x" and holds it; the queue then fills with "y"s.
+        let mut queued = 0;
+        while session.type_text(if queued == 0 { "x" } else { "y" }) {
+            queued += 1;
+            assert!(queued < 10_000, "the input queue never filled");
+        }
+        assert!(!compose(&session, "lost", Key::Enter), "a full queue admits none of it");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        // Every typed item drains; the refused message never follows.
+        let expected = queued;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while written.lock().unwrap().len() < expected {
+            assert!(std::time::Instant::now() < deadline, "the queue never drained");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Room again: the whole message goes, after everything typed before it.
+        assert!(compose(&session, "kept", Key::Enter));
+        while written.lock().unwrap().len() < expected + 5 {
+            assert!(std::time::Instant::now() < deadline, "the message never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let bytes = written.lock().unwrap().clone();
+        assert!(!bytes.windows(4).any(|w| w == b"lost"), "a refused message wrote nothing");
+        assert_eq!(&bytes[expected..], b"kept\r");
     }
 
     /// Alt+letter is ESC and the key, unless the program pushed a kitty

@@ -3123,6 +3123,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 nativeHold(next.generation);
                 if (imeSession > 0) nativeSetImeSession(next.generation, imeSession);
             } else nativeSetActive(next.generation, false);
+            // The new generation's mailbox discarded the old one's: its messages go back.
+            liveSends.drained(next.generation - 1);
             if (previous != null) linkCloser.execute(previous::close);
             publish(next, "Connecting to " + host.name + "…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
@@ -6173,6 +6175,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             } else next = new Connection(GENERATIONS.incrementAndGet(), new CompanionClient(launch.host.profile));
             connection = next;
             nativeSetActive(next.generation, false);
+            liveSends.drained(next.generation - 1);
             publish(next, "Connecting…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
         }
@@ -6250,6 +6253,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         elicitation.destroy();
         attachWorker.shutdownNow();
         if (outbox != null) outbox.unlisten(outboxChanged);
+        synchronized (stateLock) {
+            // Before the drafts are saved for the last time: a live-only message still queued
+            // goes back to its draft (stopConnection, below, finds nothing left).
+            if (connection != null) liveSends.retire(connection.generation, generation -> nativeSetActive(generation, false));
+        }
         if (composer != null) composer.destroy();
         if (usageFeed != null) usageFeed.detach(this);
         if (workPanel != null) workPanel.detach();
@@ -6982,7 +6990,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (old == null) return;
             old.cancel();
             if (old.poll != null) old.poll.cancel(false);
-            nativeSetActive(old.generation, false);
+            // Its queued input is discarded; a live-only message in it goes back to its draft now.
+            liveSends.retire(old.generation, generation -> nativeSetActive(generation, false));
             old.text = "";
             old.remotePainted = false;
             publish(old, "Disconnected; unsent input discarded");
@@ -7071,7 +7080,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** Live-only messages queued for a core pane, given back to their drafts unless written. */
     private final dev.herdr.android.composer.LiveSends liveSends = new dev.herdr.android.composer.LiveSends(
-            (host, pane, text) -> main.post(() -> { if (composer != null) composer.unsent(host, pane, text); }));
+            (host, pane, text) -> {
+                Runnable back = () -> { if (composer != null) composer.unsent(host, pane, text); };
+                // On main (a stop, the window going): at once, so the drafts saved next hold it.
+                if (Looper.myLooper() == Looper.getMainLooper()) back.run();
+                else main.post(back);
+            });
 
     /**
      * Enter twice in quick succession, with nothing typed between, sends a message the agent
@@ -7150,7 +7164,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     synchronized (stateLock) {
                         if (!current(current)) return;
                         current.ready = false;
-                        nativeSetActive(current.generation, false);
+                        // Leaving: a live-only message still queued goes back to its draft first.
+                        liveSends.retire(current.generation, generation -> nativeSetActive(generation, false));
                         if (current.poll != null) current.poll.cancel(false);
                     }
                     main.post(() -> { if (current(current)) finish(); });
@@ -7160,14 +7175,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     liveSends.giveBack(taken);
                     return;
                 }
-                if (!current.ready || !linkInputAllowed(current)) {
+                boolean open = current.ready && linkInputAllowed(current);
+                if (!open && taken == null) {
                     // Taken in the moment the pane stopped being ready, or while its link is in
                     // doubt: what a key
                     // means depends on the screen at that moment, so it is never
-                    // replayed later (messages are held by the outbox instead).
-                    if (taken != null) liveSends.giveBack(taken);
-                    else main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
-                    taken = null;
+                    // replayed later (messages are held by the outbox instead). A message goes
+                    // back to its draft (below).
+                    main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
                     return;
                 }
                 mutation = true;
@@ -7178,7 +7193,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 // the link fine, and a message goes back to its draft (as on any other failure).
                 dev.herdr.android.composer.LiveSends.Sent writing = taken;
                 taken = null;
-                if (!liveSends.write(writing, command.ownerPane, current.paneId, raw,
+                if (!liveSends.write(writing, open, command.ownerPane, current.paneId, raw,
                         (terminal, input) -> RemoteNative.input(current.remoteHandle, terminal, input))) {
                     mutation = false;
                     if (writing == null) note(ComposerBar.NOT_ITS_PANE);
@@ -7588,6 +7603,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             connection = offline;
             checkpoint.reset();
             nativeHold(offline.generation);
+            liveSends.drained(offline.generation - 1);
             if (imeSession > 0) nativeSetImeSession(offline.generation, imeSession);
             publish(offline, "Offline");
         }
@@ -7971,6 +7987,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             Connection next = new Connection(GENERATIONS.incrementAndGet());
             connection = next;
             nativeSetActive(next.generation, false);
+            liveSends.drained(next.generation - 1);
             publish(next, "Opening a shell…");
             // Connecting holds the worker; the pump below runs once it is done.
             worker.execute(() -> connectShell(next, host, grid));

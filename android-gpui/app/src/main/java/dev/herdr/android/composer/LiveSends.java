@@ -22,6 +22,11 @@ public final class LiveSends {
         void unsent(String host, String pane, String text);
     }
 
+    /** The mailbox's side of a retirement: closes it, discarding what it held. */
+    public interface Mailbox {
+        void deactivate(long generation);
+    }
+
     /** The native write of {@code raw}, for {@code terminal} as the caller shows it: its reply JSON. */
     public interface Write {
         String input(String terminal, String raw) throws IOException;
@@ -90,13 +95,32 @@ public final class LiveSends {
     }
 
     /**
-     * Writes {@code raw}, taken from the mailbox as {@code taken} (null when it is no queued
-     * message), through {@code write}. An owned command ({@code ownerPane} not null) is written
-     * for its owner's pane, not the one the caller shows: native decides once, and a stale one
-     * is refused, its message given back. True when it was written; false when refused. A failed
-     * write gives the message back and throws: the link fails as before.
+     * Retires the mailbox of {@code generation} for good (the connection stops, the window goes):
+     * it is closed through {@code mailbox}, which discards its commands, and then every message
+     * of it, or of an older generation, still waiting here goes back to its draft, before the
+     * caller saves the drafts.
      */
-    public boolean write(Sent taken, String ownerPane, String shownPane, String raw, Write write) throws IOException {
+    public void retire(long generation, Mailbox mailbox) {
+        mailbox.deactivate(generation);
+        drained(generation);
+    }
+
+    /**
+     * Writes {@code raw}, taken from the mailbox as {@code taken} (null when it is no queued
+     * message), through {@code write}, if the link's input is {@code open}; if not, nothing is
+     * written and the message goes back. An owned command ({@code ownerPane} not null) is written
+     * for its owner's pane, not the one the caller shows: native decides once, and a stale one
+     * is refused, its message given back. Native admits a message whole or not at all, so a
+     * refusal or a {@code queued:false} means none of it was typed. True when it was written;
+     * false when refused. A failed write gives the message back and throws: the link fails as
+     * before.
+     */
+    public boolean write(Sent taken, boolean open, String ownerPane, String shownPane, String raw, Write write)
+            throws IOException {
+        if (!open) {
+            giveBack(taken);
+            return false;
+        }
         JSONObject reply;
         try {
             reply = new JSONObject(write.input(ownerPane != null ? ownerPane : shownPane, raw));
