@@ -1,9 +1,11 @@
 package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.DictationEngine;
+import dev.herdr.android.testing.SourceText;
 import java.util.List;
 import org.junit.Test;
 
@@ -87,5 +89,33 @@ public final class KbTalkRound2Test {
         drafts.dictationPartial("more words");
         drafts.edit("hello there more wordz");
         assertEquals("hello there more wordz", drafts.dictationCancelled());
+    }
+
+    // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
+    @Test public void theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting() {
+        // Enter asks the owner-aware decision (DictationRouting.enterFor, tested in
+        // KbTalkRound2NewApiTest), never the owner-blind onEnter; a session's listener is
+        // registered with the pane it starts in.
+        String bar = SourceText.of("ComposerBar");
+        assertTrue(SourceText.body(bar, "enter").startsWith("{\n        switch (routing.enterFor(dictationState)) {\n"));
+        assertFalse(SourceText.code(bar).contains("onEnter("));
+        String start = SourceText.body(bar, "startDictation");
+        assertTrue(start.contains("        final String pane = drafts.pane();\n"));
+        assertTrue(start.contains("        dictation.start(pane, routing.listener(pane));\n"));
+        assertEquals(1, SourceText.code(bar).split("routing\\.listener\\(", -1).length - 1);
+    }
+
+    // Source-text pin: docs/source-pins.md, "composer". Wiring, needs a device test.
+    @Test public void aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor() {
+        // DictationRouting hands the words their own host and pane (DictationRoutingTest); the bar
+        // appends them to that draft, not the one on screen, and the activity always names a pane.
+        String bar = SourceText.of("ComposerBar");
+        assertTrue(bar.contains("        @Override public void appendDictation(String hostId, String pane, String text, int[] unverifiedCuts) {\n"
+                + "            // A final for the computer and pane it was spoken on, whatever is on screen now.\n"
+                + "            String onHost = hostId == null ? \"\" : hostId;\n"
+                + "            String draft = drafts.append(onHost, pane, text, unverifiedCuts);\n"));
+        String gta = SourceText.terminal();
+        assertTrue(gta.contains("                paneId = current == null ? \"\" : current.paneId;\n"));
+        assertTrue(gta.contains("            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen, PaneProvider.of(row).prompt);"));
     }
 }
