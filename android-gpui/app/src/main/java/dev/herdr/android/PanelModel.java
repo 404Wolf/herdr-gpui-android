@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * What the right panel (Overview | Tasks) shows, pure so it can be tested:
@@ -15,6 +16,126 @@ import java.util.Set;
  */
 final class PanelModel {
     private PanelModel() { }
+
+    /** A kept read this young is not read again on open. */
+    static final long BEAD_FRESH_MS = 20_000;
+    /** Beads in view are read ahead when their kept read is older than this. */
+    static final long PREFETCH_MS = 5 * 60_000;
+
+    /** How old kept beads may be before they say their age. */
+    static final long BEADS_AGE_SHOWN_MS = 2 * SyncEngine.Kind.BEADS.ttlMs;
+
+    /** The project's beads stores as the Tasks tab draws them: the engine's mirror, as last taken. */
+    static final class TaskStores {
+        Map<String, BeadsModel.Store> map = new HashMap<>();
+        /** Why the last read failed, or null. */
+        String error;
+        /** When the beads drawn were read, while that is old enough to say (wall clock; 0: fresh). */
+        long keptAt;
+        /** Whether a read has answered: until one does, nothing kept and nothing wrong is the skeleton. */
+        private boolean answered;
+
+        /** Another machine: back to the skeleton. */
+        void forget() {
+            map = new HashMap<>();
+            error = null;
+            keptAt = 0;
+            answered = false;
+        }
+
+        /**
+         * The mirror's beads, unless nothing is kept and nothing is wrong yet (the skeleton's rule,
+         * {@link PanelSync.Beads#loading}). A read that answers with no stores and no error still
+         * ends the skeleton (t46v). Kept beads say how old they are once older than
+         * {@link #BEADS_AGE_SHOWN_MS}: the {@code clock} is read for that, after the stores are taken.
+         * A loading mirror after an answer (the connection gone, say) keeps what was taken.
+         */
+        void take(PanelSync.Beads b, LongSupplier clock) {
+            if (b.loading()) return;
+            map = b.stores();
+            error = b.error;
+            answered = true;
+            keptAt = b.atMs > 0 && clock.getAsLong() - b.atMs > BEADS_AGE_SHOWN_MS ? b.atMs : 0;
+        }
+
+        /** Nothing to draw yet: the Tasks skeleton. */
+        boolean skeleton() {
+            return map.isEmpty() && !answered;
+        }
+
+        /** What a redraw compares: each store's fingerprint, the error, the age said and whether a read answered. */
+        String signature() {
+            StringBuilder s = new StringBuilder();
+            for (Map.Entry<String, BeadsModel.Store> e : map.entrySet()) s.append('|').append(e.getKey()).append(e.getValue().fp);
+            return s.append('|').append(error).append('|').append(keptAt).append('|').append(answered).toString();
+        }
+    }
+
+    /** The panel's next read of one bead alone: which, and whether it confirms a maybe-stale read. */
+    static final class BeadRead {
+        final String id;
+        final boolean confirm;
+
+        BeadRead(String id, boolean confirm) {
+            this.id = id;
+            this.confirm = confirm;
+        }
+    }
+
+    /** What the panel knows of a bead it might read alone. */
+    interface BeadsKept {
+        /** The machine's mirror has it: it opens with no read of its own. */
+        boolean mirrored(String id);
+
+        /** Its {@link BeadCache} key (machine, store, id). */
+        String key(String id);
+
+        /** Its last read alone, by key; null when none is kept. */
+        BeadCache.Entry cached(String key);
+
+        /** The fingerprint of its store as the last stores read saw it ("" unknown). */
+        String storeFp(String id);
+    }
+
+    /**
+     * The bead the panel reads alone next, or null: one at a time (none while a read is
+     * {@code inFlight}), none while the panel is {@code paused} or Wolf is {@code typing}, and only
+     * on a project's Tasks ({@code tasks}). First an open bead the mirror lacks whose kept read is
+     * stale, or that says it may be stale (confirmed once); then a bead in view, read ahead once
+     * when its kept read is older than {@link #PREFETCH_MS}. A bead picked is marked in
+     * {@code refreshed} (or {@code confirmed}): the panel's sets, which last as long as the panel
+     * and are cleared only when its saved host changes, so closing and opening a bead again does
+     * not clear them. A stale read is still read again when its store moves, and a bead with nothing
+     * kept whenever it is picked. The {@code clock} is read for each bead's age after its lookups,
+     * as the panel's loop did.
+     */
+    static BeadRead nextBeadRead(boolean inFlight, boolean paused, boolean typing, boolean tasks,
+            Iterable<String> open, Iterable<String> visible, Set<String> refreshed, Set<String> confirmed,
+            BeadsKept beads, LongSupplier clock) {
+        if (inFlight || paused || typing || !tasks) return null;
+        for (String id : open) {
+            if (beads.mirrored(id)) continue;
+            String key = beads.key(id);
+            BeadCache.Entry kept = beads.cached(key);
+            String fp = beads.storeFp(id);
+            // Kept: shown at once; read again once when it is not fresh, and whenever its store moved.
+            if (BeadCache.Entry.stale(kept, refreshed.contains(key), clock.getAsLong(), BEAD_FRESH_MS, fp)) {
+                refreshed.add(key);
+                return new BeadRead(id, false);
+            }
+            BeadsModel.Detail d = BeadCache.detail(kept.text);
+            if (d.error == null && d.maybeStale && confirmed.add(key)) return new BeadRead(id, true);
+        }
+        // Then the beads in view, one at a time, so a tap on one finds it read.
+        for (String id : visible) {
+            if (beads.mirrored(id)) continue;
+            String key = beads.key(id);
+            if (!BeadCache.Entry.readAhead(beads.cached(key), refreshed.contains(key), clock.getAsLong(), PREFETCH_MS)) continue;
+            refreshed.add(key);
+            return new BeadRead(id, false);
+        }
+        return null;
+    }
 
     /** The agent the panel is for: the one on screen. */
     static final class Agent {

@@ -176,6 +176,14 @@ public final class GpuiLaunch {
             this.revealFleetSelection = false;
         }
 
+        /**
+         * Whether Wolf's use of the phone is reported (item 71): only in a Herdr session that has
+         * {@code started}; a raw shell has no daemon to tell, and nothing has before the start.
+         */
+        static boolean reportsUse(Session launch, boolean started) {
+            return launch != null && !launch.shell && started;
+        }
+
         synchronized long takeRemoteHandle() {
             long result = remoteHandle;
             remoteHandle = 0;
