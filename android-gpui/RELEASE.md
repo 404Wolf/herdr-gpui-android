@@ -94,7 +94,7 @@ keyboard/IME, a real Herdr SSH session, Iroh where supported, and background/
 disconnect behavior on a disposable ARM64 API 29+ device. Record device/OS, source
 commit, APK hash, certificate and actual results in the draft notes. Complete the
 open binary redistribution notice review. Only then manually publish the draft.
-The existing source-preview limitations in README and REMOTE-VALIDATION still apply.
+The existing source-preview limitations in README and docs/history/REMOTE-VALIDATION.md still apply.
 If signing is disabled the draft contains debug/unsigned artifacts only; provision
 an approved existing identity and use a new version/tag after validation, or sign
 the verified unsigned artifact offline and verify it before uploading manually.

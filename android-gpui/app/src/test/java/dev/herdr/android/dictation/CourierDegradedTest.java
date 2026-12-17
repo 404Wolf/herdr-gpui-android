@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import dev.herdr.android.testing.FakeClock;
+import dev.herdr.android.testing.FakeScheduler;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -16,16 +18,8 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.AbstractExecutorService;
-import java.util.concurrent.Callable;
-import java.util.concurrent.Delayed;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
@@ -46,11 +40,11 @@ public final class CourierDegradedTest {
     /** 124.6 s of PCM16 16 kHz mono: the clip from Wolf's log. */
     static final int LONG_CLIP_BYTES = 1246 * ClipStore.BYTES_PER_SECOND / 10;
 
-    private final AtomicLong now = new AtomicLong(1_000_000);
-    private final Scheduler worker = new Scheduler(now);
+    private final FakeClock clock = new FakeClock(1_000_000);
+    private final FakeScheduler worker = new FakeScheduler(clock);
 
     private ClipStore store() {
-        return new ClipStore(new File(dir.getRoot(), "pending"), now::get);
+        return new ClipStore(new File(dir.getRoot(), "pending"), clock);
     }
 
     private static PendingClip record(ClipStore store, String target, int bytes) {
@@ -72,10 +66,10 @@ public final class CourierDegradedTest {
         PendingClip clip = record(store, "pane", LONG_CLIP_BYTES);
         List<Long> sends = new ArrayList<>();
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
-            sends.add(now.get());
+            sends.add(clock.now());
             assertEquals(LONG_CLIP_BYTES, file.length());
             throw slow();
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.saved();
         // Two hours: live sessions keep finding the desktop on its CPU, the network flaps.
         for (int s = 0; s < 2 * 60 * 60; s++) {
@@ -103,9 +97,9 @@ public final class CourierDegradedTest {
         record(store, "pane", 10);
         List<Long> sends = new ArrayList<>();
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
-            sends.add(now.get());
+            sends.add(clock.now());
             throw slow();
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.saved();
         worker.advance(PendingDictations.FIRST_RETRY_MS);
         assertEquals(1, sends.size());
@@ -129,10 +123,10 @@ public final class CourierDegradedTest {
         boolean[] gpu = {false};
         List<Long> sends = new ArrayList<>();
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
-            sends.add(now.get());
+            sends.add(clock.now());
             if (!gpu[0]) throw slow();
             return "the whole dictation";
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         List<String> placed = new ArrayList<>();
         pending.setListener(new PendingDictations.Listener() {
             @Override public void onTranscribed(PendingClip c, String text) {
@@ -170,7 +164,7 @@ public final class CourierDegradedTest {
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
             tries[0]++;
             throw new UploadFailure(UploadFailure.Kind.DEGRADED, false, "backend cpu: not sent");
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.saved();
         worker.advance(24L * 60 * 60 * 1000);
         assertTrue("it keeps trying, slowly: " + tries[0], tries[0] >= 3 && tries[0] < 60);
@@ -184,10 +178,10 @@ public final class CourierDegradedTest {
         boolean[] slow = {true};
         List<Long> sends = new ArrayList<>();
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
-            sends.add(now.get());
+            sends.add(clock.now());
             if (slow[0]) throw slow();
             return "finally";
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.saved();
         worker.advance(2 * 60 * 60 * 1000);
         assertEquals(ClipStore.MAX_ATTEMPTS, sends.size());
@@ -210,7 +204,7 @@ public final class CourierDegradedTest {
             if (sends[0] < 3) throw slow();
             // The third upload is charged on disk; the app is killed before its answer.
             throw new IllegalStateException("killed");
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         first.saved();
         try {
             worker.advance(2 * 60 * 60 * 1000);
@@ -227,7 +221,7 @@ public final class CourierDegradedTest {
         PendingDictations second = new PendingDictations(restarted, (c, file) -> {
             sends[0]++;
             return "a fourth upload";
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         second.desktopReady(true);
         second.kick(0);
         worker.advance(60 * 60 * 1000);
@@ -247,7 +241,7 @@ public final class CourierDegradedTest {
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
             sent.add(c.id);
             return "text";
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.desktopReady(true);
         pending.kick(0);
         worker.advance(10 * 60 * 1000);
@@ -317,7 +311,7 @@ public final class CourierDegradedTest {
             // What a fresh process would read now, mid-upload.
             seenAttempts[0] = store().attempts(c.id);
             throw new IllegalStateException("killed mid-upload");
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         try {
             crashing.pass();
             fail("crashed");
@@ -330,7 +324,7 @@ public final class CourierDegradedTest {
         ClipStore again = store();
         PendingDictations refusing = new PendingDictations(again, (c, file) -> {
             throw new UploadFailure(UploadFailure.Kind.DEGRADED, false, "backend cpu: not sent");
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         refusing.pass();
         assertEquals(1, again.attempts(clip.id));
         assertEquals(1, store().attempts(clip.id));
@@ -346,7 +340,7 @@ public final class CourierDegradedTest {
         PendingDictations pending = new PendingDictations(store, (c, file) -> {
             sends[0]++;
             return "text";
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         pending.pass();
         assertEquals("an uncounted upload could repeat without end", 0, sends[0]);
         // Room again: it goes.
@@ -397,7 +391,7 @@ public final class CourierDegradedTest {
                 }
                 d.close();
             }
-        }, worker, Runnable::run, line -> { }, now::get);
+        }, worker, Runnable::run, line -> { }, clock);
         List<String> placed = new ArrayList<>();
         pending.setListener(new PendingDictations.Listener() {
             @Override public void onTranscribed(PendingClip c, String text) {
@@ -516,99 +510,4 @@ public final class CourierDegradedTest {
         }
     }
 
-    /** A scheduler on a fake clock: work runs inline, delayed work when {@link #advance} passes it. */
-    static final class Scheduler extends AbstractExecutorService implements ScheduledExecutorService {
-        private final AtomicLong clock;
-        private final List<Task> tasks = new ArrayList<>();
-
-        Scheduler(AtomicLong clock) {
-            this.clock = clock;
-        }
-
-        /** Moves time on by {@code ms}, running what falls due, in order. */
-        void advance(long ms) {
-            long until = clock.get() + ms;
-            while (true) {
-                Task next = null;
-                for (Task t : tasks) if (!t.cancelled && t.due <= until && (next == null || t.due < next.due)) next = t;
-                if (next == null) break;
-                tasks.remove(next);
-                clock.set(Math.max(clock.get(), next.due));
-                next.done = true;
-                next.run.run();
-            }
-            clock.set(until);
-            tasks.removeIf(t -> t.cancelled);
-        }
-
-        private final class Task implements ScheduledFuture<Object> {
-            final long due;
-            final Runnable run;
-            boolean cancelled, done;
-
-            Task(long due, Runnable run) {
-                this.due = due;
-                this.run = run;
-            }
-
-            @Override public long getDelay(TimeUnit unit) {
-                return unit.convert(due - clock.get(), TimeUnit.MILLISECONDS);
-            }
-
-            @Override public int compareTo(Delayed o) {
-                return Long.compare(getDelay(TimeUnit.MILLISECONDS), o.getDelay(TimeUnit.MILLISECONDS));
-            }
-
-            @Override public boolean cancel(boolean interrupt) {
-                if (done) return false;
-                cancelled = true;
-                return true;
-            }
-
-            @Override public boolean isCancelled() { return cancelled; }
-
-            @Override public boolean isDone() { return done || cancelled; }
-
-            @Override public Object get() { return null; }
-
-            @Override public Object get(long timeout, TimeUnit unit) { return null; }
-        }
-
-        @Override public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
-            Task t = new Task(clock.get() + unit.toMillis(delay), command);
-            tasks.add(t);
-            return t;
-        }
-
-        @Override public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long initialDelay, long period,
-                TimeUnit unit) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long initialDelay, long delay,
-                TimeUnit unit) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override public void execute(Runnable command) {
-            command.run();
-        }
-
-        @Override public void shutdown() { }
-
-        @Override public List<Runnable> shutdownNow() { return Collections.emptyList(); }
-
-        @Override public boolean isShutdown() { return false; }
-
-        @Override public boolean isTerminated() { return false; }
-
-        @Override public boolean awaitTermination(long timeout, TimeUnit unit) { return true; }
-
-        @SuppressWarnings("unused")
-        private static void unused(Collection<?> c) { }
-    }
 }
