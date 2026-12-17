@@ -3,13 +3,15 @@ package dev.herdr.android;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
 import org.junit.Test;
 
 /** One toolbar at every width: rail, keyboard and >_, with the rest in the top bar's ⋮ (factory-setup.29). */
 public final class ToolbarTest {
+    // Source-text pin: docs/source-pins.md, "terminal".
     @Test public void theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes() throws IOException {
-        String rail = PendingShellTest.source();
+        String rail = SourceText.terminal();
         int bar = rail.indexOf("private View createShortcutBar(");
         String shortcut = rail.substring(bar, rail.indexOf("LinearLayout keys = new LinearLayout(this);", bar));
         assertFalse(shortcut.contains("ic_bar_panes"));

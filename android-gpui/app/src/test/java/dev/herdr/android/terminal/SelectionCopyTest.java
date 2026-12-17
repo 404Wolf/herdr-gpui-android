@@ -5,10 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** What a finished selection copies and says, and when a panel's settles (factory-9zz.4). */
@@ -54,17 +53,14 @@ public final class SelectionCopyTest {
         assertNull(settle.ended());
     }
 
+    // Source-text pin: docs/source-pins.md, "terminal".
     @Test public void theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection() throws IOException {
-        String text = read("SelectableText");
+        String text = SourceText.of("SelectableText");
         assertTrue(text.contains("ClipData.newPlainText(SelectionCopy.LABEL, clip.text)"));
         assertTrue(text.contains("extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);"));
         assertTrue(text.contains("catch (RuntimeException e)"));
         assertTrue(text.contains("menu.add(Menu.NONE, QUOTE, Menu.FIRST, \"Quote\")"));
         assertTrue(text.contains("setTextIsSelectable(true);"));
-        assertTrue(read("RailScrollView").contains("!SelectableText.anySelected(this)"));
-    }
-
-    private static String read(String name) throws IOException {
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
+        assertTrue(SourceText.of("RailScrollView").contains("!SelectableText.anySelected(this)"));
     }
 }

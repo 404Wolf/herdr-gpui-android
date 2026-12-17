@@ -2,18 +2,17 @@ package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-
 import org.junit.Test;
 
 /** The per-computer Fleet tree, per the desktop's Fleet tree contract. */
@@ -712,8 +711,9 @@ public final class FleetTreeTest {
         assertEquals("web · 2", FleetTree.groupName("web · 2"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theRailDrawsNamedGroupsAfterTheDeaconAndBeforeTheRepositories() throws Exception {
-        String rail = TerminalSource.text();
+        String rail = SourceText.terminal();
         int deacon = rail.indexOf("FleetTree.Member deacon = fleet.deacon;");
         int groups = rail.indexOf("for (FleetTree.RepoRow group : tree.groups) {\n            String key = railFold(railKey(host, \"group/\" + group.key), FleetTree.Fold.GROUP);");
         int repos = rail.indexOf("String key = railFold(railKey(host, \"repo/\" + repo.key), FleetTree.Fold.REPO);");

@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -68,8 +66,9 @@ public final class PendingShellTest {
         assertEquals(PendingShell.State.FAILED, shell.state());
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theStripShowsItAndItsTimerLeavesOtherHostsAlone() throws IOException {
-        String rail = source();
+        String rail = SourceText.terminal();
         int start = rail.indexOf("    void refreshTabStrip(");
         String strip = rail.substring(start, rail.indexOf("private boolean tabCompact;", start));
         assertTrue(strip.contains("+ \"|\" + pending"));
@@ -81,9 +80,5 @@ public final class PendingShellTest {
         int quick = rail.indexOf("private void startQuickShell(");
         String timer = rail.substring(quick, rail.indexOf("private void showPendingShellFailure(", quick));
         assertTrue(timer.contains("if (destroyed || host == null || !host.equals(currentHostId)) return;"));
-    }
-
-    static String source() throws IOException {
-        return TerminalSource.text();
     }
 }

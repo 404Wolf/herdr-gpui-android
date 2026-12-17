@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -179,9 +177,10 @@ public final class FleetReposTest {
         assertFalse(stored.contains(repoB));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void homeAndRailUseTheSameRepoProjectionAndCounts() throws IOException {
         for (String activity : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
-            String source = activity.equals("GpuiTerminalActivity") ? TerminalSource.text() : new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + activity + ".java")), StandardCharsets.UTF_8);
+            String source = activity.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(activity);
             assertTrue(activity, source.contains("FleetTree.RepoRow repo : tree.repos"));
             assertTrue(activity, source.contains("FleetTree.PmRow pm : repo.projects"));
             assertTrue(activity, source.contains("repo.label("));

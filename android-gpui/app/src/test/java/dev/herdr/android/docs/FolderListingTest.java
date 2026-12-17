@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.util.TimeZone;
 import org.junit.Test;
 
@@ -40,17 +41,15 @@ public final class FolderListingTest {
         assertEquals("sub/", FileDocument.row(namesOnly, 10, utc, 0));
     }
 
+    // Source-text pin: docs/source-pins.md, "docs".
     @Test public void backReturnsToTheFolderAndAFreshOpenForgetsTheWalk() throws Exception {
-        String pager = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/FilePager.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String pager = SourceText.of("FilePager");
         assertTrue(pager.contains("trail.push(new Step(openTerminal, openThrough, doc, list.getFirstVisiblePosition()));"));
         assertTrue(pager.contains("Step step = trail.poll();\n        if (step == null) return hide();"));
         assertTrue(pager.contains("trail.clear();\n        read(terminal, path, line, through);"));
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue("system Back steps out of a folder's entry first", gta.contains("!filePager.back()) leaveByBack();"));
-        String refs = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/RefFiles.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String refs = SourceText.of("RefFiles");
         assertTrue("a listing is never saved as an empty file", refs.contains("if (reply.optBoolean(\"folder\", false)) return false;"));
     }
 }

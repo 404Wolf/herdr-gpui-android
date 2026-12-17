@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.time.ZoneId;
 import org.junit.Test;
 
@@ -181,11 +182,10 @@ public final class UsageModelTest {
         assertFalse(UsageModel.Sheet.recent(now + 5_000, now));
     }
 
+    // Source-text pin: docs/source-pins.md, "usage".
     @Test public void theSheetDrawsTheFeedAndClosesOnAMachineSwitch() throws java.io.IOException {
-        String usage = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/UsageView.java")), java.nio.charset.StandardCharsets.UTF_8);
-        String feed = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/UsageFeed.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String usage = SourceText.of("UsageView");
+        String feed = SourceText.of("UsageFeed");
         // The feed pauses with the app and asks on a thread of its own, never the terminal's action worker.
         assertTrue(feed.contains("PauseWatch.on(activity"));
         assertTrue(feed.contains("catch (HostSwitched gone)"));
@@ -197,8 +197,9 @@ public final class UsageModelTest {
         assertTrue(usage.contains("note.setAccessibilityLiveRegion("));
     }
 
+    // Source-text pin: docs/source-pins.md, "usage".
     @Test public void theMenuOffersUsageOnlyWithHerdrAndAsksTheSameMachine() throws java.io.IOException {
-        String rail = TerminalSource.text();
+        String rail = SourceText.terminal();
         int start = rail.indexOf("private void showUsage(");
         String usage = rail.substring(start, rail.indexOf("private ImageButton iconButton(", start));
         assertTrue(usage.contains("!hostId.equals(now.hostId)"));

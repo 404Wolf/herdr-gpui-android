@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
@@ -43,8 +41,9 @@ public final class BeadsLinkTest {
         assertEquals("factory", BeadsModel.projectOf("t3", m));
     }
 
+    // Source-text pin: docs/source-pins.md, "docs".
     @Test public void theRailShowsNoBeads() throws IOException {
-        String rail = TerminalSource.text();
+        String rail = SourceText.terminal();
         for (String beads : new String[] {"BeadsRail", "beads.stores", "beads.detail", "☰ Beads", "☰!"}) {
             assertFalse(beads, rail.contains(beads));
         }

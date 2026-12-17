@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** The question sheet's layout rules (review P1-3), without a window (synthetic dialogs). */
@@ -34,17 +32,18 @@ public final class ElicitationSheetTest {
         assertEquals(0, ElicitationSheet.cardWidth(10, density));
     }
 
+    // Source-text pin: docs/source-pins.md, "elicitation".
     @Test public void rowsRadiosAndButtonsAreTouchSizedAndCancelIsNotRed() throws IOException {
         assertEquals(56, ElicitationSheet.ROW_DP);
         assertEquals(20, ElicitationSheet.RADIO_DP);
         assertEquals(48, ElicitationSheet.BUTTON_DP);
         assertEquals(3, ElicitationSheet.CONTEXT_LINES);
-        String sheet = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/ElicitationSheet.java")), StandardCharsets.UTF_8);
+        String sheet = SourceText.of("ElicitationSheet");
         assertTrue(sheet.contains("ActionSheet.button(activity, chrome, \"Cancel\", chrome.onSurfaceVariant)"));
         // The scrim is the sheet's own window over the asking pane, not a whole-window dim.
         assertTrue(sheet.contains("w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);"));
         assertTrue(sheet.contains("over.setBackgroundColor(SCRIM);"));
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         assertTrue(gta.contains("terminalColumn.getLocationOnScreen(at);"));
     }
 }

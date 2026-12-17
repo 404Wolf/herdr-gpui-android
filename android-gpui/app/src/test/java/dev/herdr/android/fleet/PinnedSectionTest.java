@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Collections;
@@ -117,15 +115,15 @@ public final class PinnedSectionTest {
         assertEquals(FleetTree.LEAD_ROW_DP, PinnedSection.ROW_DP);
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void thePinIsWhiteAndSitsAtTheWholeScreensRightWhenThePanelIsDocked() throws Exception {
         // Wolf: white, not grey, pinned or not; the outline/filled glyph tells them apart.
         assertEquals(0xFFFFFFFF, PinButton.tint(0xFFFFFFFF));
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         assertTrue(gta.contains("placeTopRight(layout.shown && !layout.overlay);"));
         assertTrue(gta.contains("android.view.ViewGroup to = docked ? workPanel.trailing() : tabRow;"));
         for (String glyph : new String[] {"ic_pin_outline", "ic_pin_filled"}) {
-            String xml = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                    "../../android/app/src/main/res/drawable/" + glyph + ".xml")), java.nio.charset.StandardCharsets.UTF_8);
+            String xml = SourceText.file("../../android/app/src/main/res/drawable/" + glyph + ".xml");
             assertTrue(glyph, xml.contains("android:width=\"20dp\"") && xml.contains("android:height=\"20dp\""));
         }
     }
@@ -149,8 +147,9 @@ public final class PinnedSectionTest {
         assertEquals(Pins.Verify.ENDED, Pins.verify(p.key, "core-desk", "SHA256:desk", panes));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theActivityWiresTheButtonTheSectionTheObserveAndTheOpen() throws IOException {
-        String rail = TerminalSource.text();
+        String rail = SourceText.terminal();
         assertTrue(rail.contains("tabRow.addView(rail.pinsRail.button().view()"));
         assertTrue(rail.contains("rail.pinsRail.button().extendTouch(crumb, tabMenu);"));
         // Right under the machine chooser, the first host's row (Wolf, 9zz.10).

@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import org.json.JSONArray;
@@ -101,8 +99,9 @@ public final class TabMenuTest {
         assertTrue(TabMenu.panes(null, "s1", "a").isEmpty());
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theSheetAndToolbarUseIt() throws IOException {
-        String rail = TerminalSource.text();
+        String rail = SourceText.terminal();
         int start = rail.indexOf("private void showTabActions(");
         String sheet = rail.substring(start, rail.indexOf("private boolean stillOwned(", start));
         assertTrue(sheet.contains("TabMenu.closeLabel(inTab)"));

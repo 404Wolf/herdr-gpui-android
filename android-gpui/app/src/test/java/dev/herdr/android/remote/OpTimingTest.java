@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.FakeClock;
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -27,15 +25,12 @@ public final class OpTimingTest {
         for (String line : log) assertTrue(!line.contains("secret"));
     }
 
+    // Source-text pin: docs/source-pins.md, "remote".
     @Test public void theUsageLookIsTimed() throws IOException {
         // Split into where its time went (UsageTiming), never with the reply itself.
-        String usage = read("UsageView") + (Files.exists(Paths.get("src/main/java/dev/herdr/android/UsageFeed.java")) ? read("UsageFeed") : "");
+        String usage = SourceText.of("UsageView") + SourceText.of("UsageFeed");
         assertTrue(usage.contains("UsageTiming.of("));
         assertTrue(!usage.contains("log(reply") && !usage.contains("+ reply"));
-    }
-
-    private static String read(String name) throws IOException {
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
     }
 
     @Test public void aFailedLookSaysWhatHappenedByItsKindNeverItsText() {

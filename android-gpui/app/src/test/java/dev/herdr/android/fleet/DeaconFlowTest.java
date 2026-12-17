@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.List;
 import org.junit.Test;
@@ -72,9 +70,10 @@ public final class DeaconFlowTest {
         assertEquals("", flow.of("server").askError);
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void homeAndTheRailDriveTheSameSharedFlow() throws IOException {
-        String home = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/HomeActivity.java")), StandardCharsets.UTF_8);
-        String rail = TerminalSource.text();
+        String home = SourceText.of("HomeActivity");
+        String rail = SourceText.terminal();
         assertTrue(home.contains("private final DeaconFlow deaconFlow = DeaconFlow.shared();"));
         assertTrue(rail.contains("private final DeaconFlow deaconFlow = DeaconFlow.shared();"));
         for (String gone : new String[] {"railDeaconPending", "railDeaconBusy", "railProjectBusy"}) assertFalse(rail.contains(gone));

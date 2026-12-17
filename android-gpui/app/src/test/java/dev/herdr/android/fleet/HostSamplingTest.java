@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** The rail's mirrors read only what it shows, at full pace (factory audit, PR 8, Java side). */
@@ -25,8 +23,9 @@ public final class HostSamplingTest {
         assertEquals(20_000, HostSampling.every(false));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void aHiddenMachinesChangeNeverRebuildsTheRail() throws IOException {
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         String sample = gta.substring(gta.indexOf("private void sampleHost(String hostId, HostSample sample) {"), gta.indexOf("private void sampleHost(String hostId, HostSample sample) {") + 4000);
         assertTrue(sample.contains("sample.nextPollAt = now + HostSampling.every(shown) - 500;"));
         assertTrue(sample.contains("if (shown) {\n                    sidebarSignature = \"\";"));

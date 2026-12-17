@@ -3,6 +3,7 @@ package dev.herdr.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import dev.herdr.android.testing.SourceText;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -19,11 +20,11 @@ public final class RefusedAttachTest {
         assertEquals("it gave no reason", HostLanding.refusedReason(bare, "t1"));
     }
 
+    // Source-text pin: docs/source-pins.md, "remote".
     @Test public void aFileReadOnAClosedSessionIsAnAnswerNotACrash() throws Exception {
         // The phone crashed in prefetchRefs (11-22): sessionAction threw on a closed session
         // inside the background prefetch, uncaught.
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         int read = gta.indexOf("private String readFile(Connection target, String terminal, String path, int limit) {");
         int end = gta.indexOf("\n    }\n", read);
         String body = gta.substring(read, end);

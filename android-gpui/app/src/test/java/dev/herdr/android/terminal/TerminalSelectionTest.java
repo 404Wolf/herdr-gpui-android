@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import org.junit.Test;
 
 /** Who owns a terminal touch while selecting (factory-9zz.4): pure, so tested here. */
@@ -62,9 +63,9 @@ public final class TerminalSelectionTest {
         assertNull(TerminalSelection.Places.parse("not json"));
     }
 
+    // Source-text pin: docs/source-pins.md, "terminal".
     @Test public void theActivityAsksSelectionFirstAndNeverForwardsItsTouches() throws Exception {
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         int dispatch = gta.indexOf("private boolean dispatchTerminalTouch(MotionEvent event, int masked) {");
         int first = gta.indexOf("selection.onTouch(event)", dispatch);
         int forward = gta.indexOf("return nativeTouch(", dispatch);

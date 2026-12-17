@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import org.junit.Test;
@@ -143,17 +141,12 @@ public final class FleetGitCountsTest {
         assertTrue(row.countsLabel().contains("↑2147483648"));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void bothWorkerRenderersReadTheirOwnFolderNumbers() throws IOException {
-        String home = source("HomeActivity");
-        String rail = source("GpuiTerminalActivity");
+        String home = SourceText.of("HomeActivity");
+        String rail = SourceText.terminal();
         assertTrue(home.contains("FleetTree.changes(agent.machine.git, agent.cwd)"));
         assertTrue(rail.contains("FleetTree.changes(FleetPanes.LOOKS.get(host.id), m.cwd)"));
         assertTrue(rail.contains("String shownSub = sub +"));
-    }
-
-    private static String source(String name) throws IOException {
-        if (name.equals("GpuiTerminalActivity")) return TerminalSource.text();
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")),
-                StandardCharsets.UTF_8);
     }
 }

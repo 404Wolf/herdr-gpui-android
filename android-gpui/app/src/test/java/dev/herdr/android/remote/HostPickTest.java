@@ -5,10 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** A pick during a switch is kept, not dropped (factory audit, PR 6). */
@@ -27,8 +25,9 @@ public final class HostPickTest {
         assertEquals("Still switching to another computer…", HostPick.note("", null));
     }
 
+    // Source-text pin: docs/source-pins.md, "remote".
     @Test public void everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState() throws IOException {
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         int start = gta.indexOf("    void switchHost(SavedRemoteHost host, String pane, boolean picked) {");
         String head = gta.substring(start, gta.indexOf("pendingShell.clear();", start));
         // A switch in flight keeps the pick instead of returning with nothing done.

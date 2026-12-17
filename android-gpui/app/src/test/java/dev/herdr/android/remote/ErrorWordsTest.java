@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.junit.Test;
 
 /** A remote failure's words come from its kind alone (factory audit, PR 9). */
@@ -37,13 +35,19 @@ public final class ErrorWordsTest {
         assertFalse(ErrorWords.retries(new RemoteError(RemoteError.TIMEOUT, "", "")));
     }
 
+    @Test public void aFailedOpsReasonIsItsKindsWordsNeverItsMessage() {
+        String secret = "token=hunter2 at /home/wolf/private";
+        assertEquals("Something went wrong on this phone",
+                OpTiming.reason("beads.stores", new RemoteError(RemoteError.LOCAL, "", secret)));
+        assertEquals("Can't reach the computer", OpTiming.reason("usage.look", new IllegalStateException(secret)));
+        assertFalse(OpTiming.reason("x", new RemoteError(RemoteError.REFUSED, "denied", secret)).contains("hunter2"));
+    }
+
+    // Source-text pin on the rail's and Home's call sites: docs/source-pins.md, "remote".
     @Test public void theRailAndHomeSayItByKind() throws IOException {
-        String gta = TerminalSource.text();
-        String home = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/HomeActivity.java")), StandardCharsets.UTF_8);
+        String gta = SourceText.terminal();
+        String home = SourceText.of("HomeActivity");
         assertTrue(gta.contains("failure = ErrorWords.of(error, target.hostName);"));
         assertTrue(home.contains("failure = ErrorWords.of(error, host.name);"));
-        String timing = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/OpTiming.java")), StandardCharsets.UTF_8);
-        String reason = timing.substring(timing.indexOf("static String reason("), timing.indexOf("static final long BUSY_FIRST_MS"));
-        assertFalse(reason.contains("getMessage()"));
     }
 }

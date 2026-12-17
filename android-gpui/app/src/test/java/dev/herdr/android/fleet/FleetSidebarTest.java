@@ -6,10 +6,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -80,8 +78,9 @@ public final class FleetSidebarTest {
         assertEquals("expanded", FleetTree.foldState(false));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theActiveAgentsPathUnfoldsWhenTheRailOpensAndItsRowShows() throws java.io.IOException {
-        String ui = TerminalSource.text();
+        String ui = SourceText.terminal();
         // Every way the rail opens asks for the reveal a switch gets (its group or repo and its PM unfold).
         int opens = 0;
         for (int at = ui.indexOf("revealedPane = \"\";"); at >= 0; at = ui.indexOf("revealedPane = \"\";", at + 1)) {
@@ -90,8 +89,7 @@ public final class FleetSidebarTest {
         assertEquals(3, opens);
         assertTrue(ui.contains("if (current != null) requestRailReveal(a.currentHostId, current.paneId);"));
         // No disclosure square any more: only the chevron is drawn.
-        String disclosure = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/RailDisclosure.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String disclosure = SourceText.of("RailDisclosure");
         assertFalse(disclosure.contains("drawRoundRect"));
     }
 
@@ -387,9 +385,10 @@ public final class FleetSidebarTest {
         assertEquals("≡1 1~", project(first, "beta").countsLabel());
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void bothViewsConsumeTheSharedPlacementAndCountsWithoutAPmOverflow() throws IOException {
         for (String name : Arrays.asList("HomeActivity", "GpuiTerminalActivity")) {
-            String source = name.equals("GpuiTerminalActivity") ? TerminalSource.text() : new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
+            String source = name.equals("GpuiTerminalActivity") ? SourceText.terminal() : SourceText.of(name);
             assertTrue(name, source.contains("pm.countsLabel()"));
             assertTrue(name, source.contains("repo.label("));
             assertTrue(name, source.contains("repo.idle"));

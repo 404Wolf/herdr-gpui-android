@@ -3,6 +3,7 @@ package dev.herdr.android;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import org.junit.Test;
 
 /** Wolf 11-22: the file viewer comes down from the top and an upward swipe sends it back. */
@@ -24,20 +25,19 @@ public final class FilePagerDismissTest {
         assertFalse(FilePager.Dismiss.claims(false, -80, 5, SLOP, false, false, true));
     }
 
+    // Source-text pin: docs/source-pins.md, "docs".
     @Test public void itMovesVerticallyAndAnotherMachinesFileReadsThroughThatMachine() throws Exception {
-        String pager = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/FilePager.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String pager = SourceText.of("FilePager");
         assertTrue(pager.contains("page.animate().translationY(open ? 0 : -getHeight())"));
         assertFalse("no slide from the right any more", pager.contains("translationX(open ? 0 : getWidth())"));
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue(gta.contains("String reply = readThrough(handle, t, p);"));
         assertTrue("the cover's panel comes back as it was", gta.contains("toggleWorkPanel(true);") && gta.contains("reopenPanelAfterFile = true;"));
     }
 
+    // Source-text pin: docs/source-pins.md, "docs".
     @Test public void anotherMachinesDocIsKeptWithItsMachineAndOpensFromThatCopyOffline() throws Exception {
-        String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         assertTrue(gta.contains("refFiles.save(docMachine, DOC_FILES, p, reply, System.currentTimeMillis());"));
         assertTrue(gta.contains("refFiles.open(docMachine, DOC_FILES, path, System.currentTimeMillis())"));
         assertTrue("the machine is the doc's own, by its binding", gta.contains("bindings.machine(source.id, source.connectionRevision)"));

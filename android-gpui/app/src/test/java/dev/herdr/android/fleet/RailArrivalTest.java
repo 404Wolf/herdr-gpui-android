@@ -4,10 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import org.json.JSONArray;
 import org.junit.Test;
 
@@ -28,8 +26,9 @@ public final class RailArrivalTest {
         assertEquals("That terminal isn't on that computer any more", bare.refusal(""));
     }
 
+    // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void cachedRowsNeverForceTheirIdOnASwitch() throws IOException {
-        String gta = TerminalSource.text();
+        String gta = SourceText.terminal();
         String to = gta.substring(gta.indexOf("private void switchToRailPane("), gta.indexOf("private volatile RailArrival railArriving;"));
         // Mirrored (live) rows open directly; cached ones switch without the id and are checked on arrival.
         assertTrue(to.contains("if (mirrored || paneId == null || paneId.isEmpty()) { a.switchHost(host, paneId); return; }"));

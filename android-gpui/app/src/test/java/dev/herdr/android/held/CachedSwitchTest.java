@@ -1,16 +1,13 @@
 package dev.herdr.android;
 
-
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import dev.herdr.android.testing.SourceText;
 import org.junit.Test;
 
 /** Wolf 11-22: a switch to another computer shows its pane from cache at once, live behind it. */
 public final class CachedSwitchTest {
+    // Source-text pin: docs/source-pins.md, "held".
     @Test public void theCachedPaneIsShownBeforeTheConnectionIsOpened() throws Exception {
-        String gta = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/GpuiTerminalActivity.java")),
-                StandardCharsets.UTF_8);
+        String gta = SourceText.of("GpuiTerminalActivity");
         int sw = gta.indexOf("    void switchHost(SavedRemoteHost host, String pane, boolean picked) {");
         int cached = gta.indexOf("String cached = cachedLanding(host.id, pane);", sw);
         int shown = gta.indexOf("showSaved(host.id, cached);", sw);
