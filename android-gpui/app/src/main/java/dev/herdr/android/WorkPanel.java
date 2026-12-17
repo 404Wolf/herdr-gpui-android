@@ -129,11 +129,7 @@ final class WorkPanel {
     // What was read, per machine and agent (doc) or project (stores).
     private final Map<String, DocModel.Read> docs = new HashMap<>();
     private final Map<String, String> docErrors = new HashMap<>();
-    private Map<String, BeadsModel.Store> stores = new HashMap<>();
-    private String storesHost = "", storesError;
-    private long storesAt = -1;
-    /** When the beads drawn were read, while that is old enough to say (wall clock; 0: fresh). */
-    private long storesKeptAt;
+    private final PanelModel.TaskStores stores = new PanelModel.TaskStores();
     /** Each bead's last read (plan and comments together), kept across opens and restarts. */
     private final BeadCache cache;
     /** The sync engine's view of the panel's machine: its beads mirror and its agents' docs. */
@@ -404,10 +400,7 @@ final class WorkPanel {
         this.machine = machine == null ? "" : machine;
         if (was.equals(now)) return;
         if (!this.hostId.equals(hostId == null ? "" : hostId)) {
-            stores = new HashMap<>();
-            storesAt = -1;
-            storesKeptAt = 0;
-            storesError = null;
+            stores.forget();
             beadsNow = null;
             visible.clear();
             refreshed.clear();
@@ -488,24 +481,11 @@ final class WorkPanel {
         return agent != null && "deacon".equals(agent.role);
     }
 
-    /** How old kept beads may be before they say their age. */
-    static final long BEADS_AGE_SHOWN_MS = 2 * SyncEngine.Kind.BEADS.ttlMs;
-
-    /**
-     * The machine's beads from the engine's mirror, into the fields the tree
-     * draws from; nothing changes while nothing is kept and nothing is wrong
-     * (the skeleton's rule).
-     */
+    /** The machine's beads from the engine's mirror, into what the tree draws from ({@link PanelModel.TaskStores#take}). */
     private void syncStores(SyncEngine.Priority priority) {
         PanelSync.Beads b = sync.beads(PanelSync.HERE, priority);
         beadsNow = b;
-        if (b.loading()) return;
-        stores = b.stores();
-        storesHost = hostId;
-        storesAt = 0;
-        storesError = b.error;
-        // Kept beads say how old they are once they are older than a fresh read would be.
-        storesKeptAt = b.atMs > 0 && System.currentTimeMillis() - b.atMs > BEADS_AGE_SHOWN_MS ? b.atMs : 0;
+        stores.take(b, System.currentTimeMillis());
     }
 
     /** The mirror has this bead: it opens with no read of its own. */
@@ -525,7 +505,7 @@ final class WorkPanel {
     private final List<String> visible = new java.util.ArrayList<>();
 
     private String storeOf(String id) {
-        String store = BeadsModel.storeOf(agent.project, id, stores);
+        String store = BeadsModel.storeOf(agent.project, id, stores.map);
         return store == null ? agent.project : store;
     }
 
@@ -535,7 +515,7 @@ final class WorkPanel {
 
     /** The fingerprint of the store a bead is in, as the last stores read saw it ("" unknown). */
     private String storeFp(String id) {
-        BeadsModel.Store store = stores.get(storeOf(id));
+        BeadsModel.Store store = stores.map.get(storeOf(id));
         return store == null || store.fp == null ? "" : store.fp;
     }
 
@@ -669,9 +649,7 @@ final class WorkPanel {
         // Anything the engine changed (the deacon's other machines too).
         s.append('|').append(sync.version()).append(deaconProjects).append(deaconOpen).append(deaconFolded);
         if (now == PanelModel.Tab.TASKS) {
-            for (Map.Entry<String, BeadsModel.Store> e : stores.entrySet()) s.append('|').append(e.getKey()).append(e.getValue().fp);
-            // storesAt too: a read that answers with no stores and no error still ends the skeleton (t46v).
-            s.append('|').append(storesError).append(folded).append(open).append(storesKeptAt).append('|').append(storesAt);
+            s.append('|').append(stores.signature()).append('|').append(folded).append(open);
             long nowMs = System.currentTimeMillis();
             for (String id : open) {
                 String bead = beadKey(id);
@@ -730,12 +708,12 @@ final class WorkPanel {
         if (deacon()) { deaconTasks(); return; }
         // The kept mirror first, so its beads (not "No epics or beads") draw on the first frame (t46v).
         syncStores(SyncEngine.Priority.VISIBLE);
-        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores);
+        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores.map);
         BeadsModel.ProjectBeads mine = byProject.get(agent.project);
-        if (stores.isEmpty() && storesAt < 0 && storesError == null) { body.addView(new Skeleton(activity, chrome, 6, TASK_SHAPE)); return; }
+        if (stores.skeleton()) { body.addView(new Skeleton(activity, chrome, 6, TASK_SHAPE)); return; }
         // Kept beads show at once, with how old they are (no dots while a newer read is out).
-        if (storesKeptAt > 0) body.addView(dim("beads from " + BeadCache.age(storesKeptAt, System.currentTimeMillis())));
-        if (storesError != null) body.addView(warn("Can't read the beads now: " + storesError + (mine != null ? " · showing the last read" : "")));
+        if (stores.keptAt > 0) body.addView(dim("beads from " + BeadCache.age(stores.keptAt, System.currentTimeMillis())));
+        if (stores.error != null) body.addView(warn("Can't read the beads now: " + stores.error + (mine != null ? " · showing the last read" : "")));
         if (mine == null || mine.beads == null || mine.beads.isEmpty()) {
             body.addView(dim(mine != null && mine.error != null ? mine.error : "No epics or beads in " + agent.project + "'s store."));
             return;
@@ -908,7 +886,7 @@ final class WorkPanel {
             body.addView(heading(b.machine.isEmpty() ? machine : b.machine));
             if (b.loading()) { body.addView(new Skeleton(activity, chrome, 2, TASK_SHAPE)); continue; }
             if (b.error != null) body.addView(warn("Can't read its beads now: " + b.error + (b.mirror.isEmpty() ? "" : " · showing the last read")));
-            else if (b.atMs > 0 && nowMs - b.atMs > BEADS_AGE_SHOWN_MS) body.addView(dim("beads from " + BeadCache.age(b.atMs, nowMs)));
+            else if (b.atMs > 0 && nowMs - b.atMs > PanelModel.BEADS_AGE_SHOWN_MS) body.addView(dim("beads from " + BeadCache.age(b.atMs, nowMs)));
             Map<String, BeadsModel.Store> machineStores = b.stores();
             // Only the machine on screen has live members to show on a bead.
             List<? extends FleetTree.Member> who = i == 0 ? members : java.util.Collections.<FleetTree.Member>emptyList();
@@ -1002,7 +980,7 @@ final class WorkPanel {
 
     /** Markdown as one selectable text; Quote carries the source of the blocks selected, under {@code header}. */
     private View markdown(String src, String header) {
-        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores);
+        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores.map);
         Set<String> ids = new HashSet<>();
         for (BeadsModel.ProjectBeads p : byProject.values()) if (p.beads != null) for (BeadsModel.Bead b : p.beads) ids.add(b.id);
         MdText md = MdText.of(src, ids::contains);
@@ -1092,7 +1070,7 @@ final class WorkPanel {
         if (agent == null || !agent.hasTasks()) return;
         scrollOf[tab.ordinal()] = scroll.getScrollY();
         tab = PanelModel.Tab.TASKS;
-        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores);
+        Map<String, BeadsModel.ProjectBeads> byProject = BeadsModel.projectBeads(stores.map);
         BeadsModel.ProjectBeads mine = byProject.get(agent.project);
         if (mine != null && mine.beads != null) for (String p : PanelModel.parentsOf(BeadsModel.beadTree(mine.beads), id)) folded.remove(p);
         if (open.add(id)) openedAt.put(id, SystemClock.elapsedRealtime());

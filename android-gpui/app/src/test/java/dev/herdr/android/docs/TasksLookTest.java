@@ -46,15 +46,57 @@ public final class TasksLookTest {
         assertTrue(panel.contains("box.setPadding(dp(INDENT_DP * r.depth + TITLE_AT_DP)"));
     }
 
-    // Source-text pin: docs/source-pins.md, "docs".
-    @Test public void keptBeadsDrawFirstAndAnEmptyReadEndsTheSkeleton() throws IOException {
+    private static final long NOW = 100_000_000;
+
+    private static PanelSync.Beads beads(BeadsMirror mirror, long atMs, String error) {
+        return new PanelSync.Beads("m", mirror, atMs, error, false);
+    }
+
+    @Test public void theTasksSkeletonEndsWithTheFirstAnswerAndKeptBeadsSayTheirAge() throws Exception {
+        PanelModel.TaskStores t = new PanelModel.TaskStores();
+        assertTrue(t.skeleton());
+        String waiting = t.signature();
+        // Nothing kept and nothing wrong: still loading, so the skeleton stays.
+        t.take(beads(BeadsMirror.of(""), 0, null), NOW);
+        assertTrue(t.skeleton());
+        assertEquals(waiting, t.signature());
+        // A read that answers with no stores and no error ends it, and a redraw sees that (t46v).
+        t.take(beads(BeadsMirror.of(""), NOW, null), NOW);
+        assertFalse(t.skeleton());
+        assertTrue(t.map.isEmpty());
+        assertFalse(waiting.equals(t.signature()));
+        // Kept beads draw at once, saying their age once older than a fresh read would be.
+        BeadsMirror kept = BeadsMirror.of(BeadsMirror.merge("", BeadsMirror.parseDump(BeadsMirrorTest.chunk("demo", "11.5", BeadsMirrorTest.EXPORT))));
+        long old = NOW - PanelModel.BEADS_AGE_SHOWN_MS - 1;
+        t.take(beads(kept, old, null), NOW);
+        assertEquals(java.util.Collections.singleton("demo"), t.map.keySet());
+        assertEquals(old, t.keptAt);
+        String aged = t.signature();
+        t.take(beads(kept, NOW - PanelModel.BEADS_AGE_SHOWN_MS, null), NOW);
+        assertEquals("young enough says nothing", 0, t.keptAt);
+        assertFalse("and the age line goes", aged.equals(t.signature()));
+        // A failed read with nothing kept ends the skeleton too, and says why.
+        PanelModel.TaskStores failed = new PanelModel.TaskStores();
+        failed.take(beads(BeadsMirror.of(""), 0, "unreachable"), NOW);
+        assertFalse(failed.skeleton());
+        assertEquals("unreachable", failed.error);
+        // Another machine: back to the skeleton.
+        t.forget();
+        assertTrue(t.skeleton());
+        assertEquals(waiting, t.signature());
+    }
+
+    // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
+    @Test public void tasksTakesTheKeptMirrorBeforeDrawingAndRedrawsOnIt() {
         String panel = SourceText.of("WorkPanel");
         String tasks = panel.substring(panel.indexOf("private void tasks() {"), panel.indexOf("private static final class Where {"));
         // The engine's kept mirror (factory-9zz.14) before anything is drawn from the stores.
-        assertTrue(tasks.indexOf("syncStores(SyncEngine.Priority.VISIBLE);") < tasks.indexOf("BeadsModel.projectBeads(stores)"));
-        assertTrue(panel.contains("if (b.loading()) return;"));
+        assertTrue(tasks.indexOf("syncStores(SyncEngine.Priority.VISIBLE);") < tasks.indexOf("BeadsModel.projectBeads(stores.map)"));
+        assertTrue(tasks.contains("if (stores.skeleton()) { body.addView(new Skeleton(activity, chrome, 6, TASK_SHAPE)); return; }"));
+        assertTrue(SourceText.body(panel, "syncStores").contains("stores.take(b, System.currentTimeMillis());"));
         String sig = panel.substring(panel.indexOf("private String signature("), panel.indexOf("private void styleTab("));
-        assertTrue(sig.contains(".append(storesKeptAt).append('|').append(storesAt);"));
+        assertTrue(sig.contains("s.append('|').append(stores.signature())"));
+        assertTrue(SourceText.body(panel, "select").contains("stores.forget();"));
     }
 
     // Source-text pin: docs/source-pins.md, "docs".

@@ -21,6 +21,54 @@ final class PanelModel {
     /** Beads in view are read ahead when their kept read is older than this. */
     static final long PREFETCH_MS = 5 * 60_000;
 
+    /** How old kept beads may be before they say their age. */
+    static final long BEADS_AGE_SHOWN_MS = 2 * SyncEngine.Kind.BEADS.ttlMs;
+
+    /** The project's beads stores as the Tasks tab draws them: the engine's mirror, as last taken. */
+    static final class TaskStores {
+        Map<String, BeadsModel.Store> map = new HashMap<>();
+        /** Why the last read failed, or null. */
+        String error;
+        /** When the beads drawn were read, while that is old enough to say (wall clock; 0: fresh). */
+        long keptAt;
+        /** Whether a read has answered: until one does, nothing kept and nothing wrong is the skeleton. */
+        private boolean answered;
+
+        /** Another machine: back to the skeleton. */
+        void forget() {
+            map = new HashMap<>();
+            error = null;
+            keptAt = 0;
+            answered = false;
+        }
+
+        /**
+         * The mirror's beads, unless nothing is kept and nothing is wrong yet (the skeleton's rule,
+         * {@link PanelSync.Beads#loading}). A read that answers with no stores and no error still
+         * ends the skeleton (t46v). Kept beads say how old they are once older than
+         * {@link #BEADS_AGE_SHOWN_MS}.
+         */
+        void take(PanelSync.Beads b, long nowMs) {
+            if (b.loading()) return;
+            map = b.stores();
+            error = b.error;
+            answered = true;
+            keptAt = b.atMs > 0 && nowMs - b.atMs > BEADS_AGE_SHOWN_MS ? b.atMs : 0;
+        }
+
+        /** Nothing to draw yet: the Tasks skeleton. */
+        boolean skeleton() {
+            return map.isEmpty() && !answered;
+        }
+
+        /** What a redraw compares: each store's fingerprint, the error, the age said and whether a read answered. */
+        String signature() {
+            StringBuilder s = new StringBuilder();
+            for (Map.Entry<String, BeadsModel.Store> e : map.entrySet()) s.append('|').append(e.getKey()).append(e.getValue().fp);
+            return s.append('|').append(error).append('|').append(keptAt).append('|').append(answered).toString();
+        }
+    }
+
     /** The panel's next read of one bead alone: which, and whether it confirms a maybe-stale read. */
     static final class BeadRead {
         final String id;
