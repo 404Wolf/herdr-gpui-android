@@ -134,7 +134,7 @@ there is an emulator test that CI runs.
 
 | Pins | Replace with |
 | --- | --- |
-| `HomeNavigationTest.homeChoicesAdvanceTheEpochAndAsyncOpensShareOneCompletionGate` | (a) Send Home's handlers through one `navigate(action)` on `HomeNavigation`, and test which actions begin a navigation. |
+| `HomeNavigationTest.homeChoicesAdvanceTheEpochAndAsyncOpensShareOneCompletionGate`: each of Home's choices begins a navigation, and each asynchronous open completes through the one gate | Wiring, needs a device test. The gate's logic is `HomeNavigation`'s, tested in the same class (a newer pick wins, an old session finishes nothing, both stages share the intent). A `navigate(action)` table would only restate which handlers call `beginNavigation`. |
 
 ### remote
 
