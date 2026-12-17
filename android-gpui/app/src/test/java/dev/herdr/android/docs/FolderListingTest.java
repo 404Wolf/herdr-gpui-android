@@ -41,15 +41,10 @@ public final class FolderListingTest {
         assertEquals("sub/", FileDocument.row(namesOnly, 10, utc, 0));
     }
 
-    // Source-text pin: docs/source-pins.md, "docs".
-    @Test public void backReturnsToTheFolderAndAFreshOpenForgetsTheWalk() throws Exception {
-        String pager = SourceText.of("FilePager");
-        assertTrue(pager.contains("trail.push(new Step(openTerminal, openThrough, doc, list.getFirstVisiblePosition()));"));
-        assertTrue(pager.contains("Step step = trail.poll();\n        if (step == null) return hide();"));
-        assertTrue(pager.contains("trail.clear();\n        read(terminal, path, line, through);"));
+    // Source-text pin: docs/source-pins.md, "docs". The walk itself is FileTrailTest's.
+    @Test public void systemBackStepsOutOfAFoldersEntryFirst() {
         String gta = SourceText.of("GpuiTerminalActivity");
-        assertTrue("system Back steps out of a folder's entry first", gta.contains("!filePager.back()) leaveByBack();"));
-        String refs = SourceText.of("RefFiles");
-        assertTrue("a listing is never saved as an empty file", refs.contains("if (reply.optBoolean(\"folder\", false)) return false;"));
+        assertTrue(gta.contains("if (filePager != null && filePager.back()) return;"));
+        assertTrue(gta.contains("if (filePager == null || !filePager.back()) leaveByBack();"));
     }
 }

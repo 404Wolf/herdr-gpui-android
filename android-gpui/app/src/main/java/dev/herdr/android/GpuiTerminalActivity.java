@@ -1737,35 +1737,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 // The doc's own machine (Wolf 11-22): read through that machine's mirror session,
                 // never the one on screen; nothing to read through says so.
                 HostSample mirror = hostSamples.get(hostId);
-                JSONArray panes = mirror == null ? null : mirror.panes;
-                String terminal = panes == null || panes.length() == 0 ? "" : panes.optJSONObject(0) == null ? ""
-                        : panes.optJSONObject(0).optString("id", "");
+                String terminal = mirror == null ? "" : DocReads.terminal(mirror.panes);
                 // Each read is kept with its source machine (factory-9zz.12), so it opens offline too.
                 SavedRemoteHost source = savedHost(hostId);
                 MachineKey docMachine = source == null || bindings == null ? null
                         : bindings.machine(source.id, source.connectionRevision);
                 if (mirror == null || !mirror.connected || mirror.handle <= 0 || terminal.isEmpty()) {
-                    RefFiles.Copy copy = docMachine == null || refFiles == null ? null
-                            : refFiles.open(docMachine, DOC_FILES, path, System.currentTimeMillis());
-                    if (copy == null) {
+                    java.util.function.BiFunction<String, String, String> kept =
+                            DocReads.kept(docMachine, refFiles, path, System::currentTimeMillis);
+                    if (kept == null) {
                         note("Can't reach " + hostName(hostId) + " to open that file now");
                         return;
                     }
-                    String saved = copy.reply();
-                    // A folder's entries open from their own saved copies, when there are any.
-                    filePager.open(DOC_FILES, path, 0, (t, p) -> {
-                        if (p.equals(path)) return saved;
-                        RefFiles.Copy entry = refFiles.open(docMachine, DOC_FILES, p, System.currentTimeMillis());
-                        return entry == null ? "{\"queued\":false,\"error\":\"not_saved\"}" : entry.reply();
-                    });
+                    filePager.open(DOC_FILES, path, 0, kept);
                     return;
                 }
                 final long handle = mirror.handle;
-                filePager.open(terminal, path, 0, (t, p) -> {
-                    String reply = readThrough(handle, t, p);
-                    if (docMachine != null && refFiles != null) refFiles.save(docMachine, DOC_FILES, p, reply, System.currentTimeMillis());
-                    return reply;
-                });
+                filePager.open(terminal, path, 0, DocReads.live((t, p) -> readThrough(handle, t, p), docMachine,
+                        refFiles, System::currentTimeMillis));
             }
             @Override public void openLink(String url) {
                 String lower = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
@@ -6314,7 +6303,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /** The name the panel's file reads are kept under in RefFiles (only relative names need it). */
-    static final String DOC_FILES = "panel";
+    static final String DOC_FILES = DocReads.FILES;
 
     /** The cover's panel stepped aside for a file opened from it: it comes back when the file closes. */
     private boolean reopenPanelAfterFile;

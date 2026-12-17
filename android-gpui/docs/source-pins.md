@@ -41,6 +41,8 @@ A pin is retired in one of three ways:
 
 | Was | Now |
 | --- | --- |
+| `FolderListingTest.backReturnsToTheFolderAndAFreshOpenForgetsTheWalk`, the trail and listing parts | (a) `FileTrail` holds the file page's walk (`FileTrailTest`: Back newest first, a fresh open forgets, a deep walk keeps its newest 32). `RefFilesTest.aFolderListingIsReadLiveAndNeverKept`. The Back wiring stays a pin, under docs. |
+| `FilePagerDismissTest.anotherMachinesDocIsKeptWithItsMachineAndOpensFromThatCopyOffline`, and the read-through part of `itMovesVerticallyAndAnotherMachinesFileReadsThroughThatMachine` | (a) `DocReads` builds the file page's readers for another machine's file: live through the mirror's first pane and kept with that machine, or offline from its copies. `DocReadsTest` uses a real `RefFiles`. The slide stays a pin, under docs. |
 | `HeldScrollEntryTest` (5), which compiled the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler and loaded them by reflection; and `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame`, which pinned that `requestScroll` branches on nothing before `HeldScroll` | (a) `HeldScroll.entry` reads the pane on screen through `HeldScroll.Screen` and routes each signed step; `requestScroll` is `return HeldScroll.entry(scrollScreen, lines);` and the activity's `Screen` is one plain read or call per method. `HeldScrollEntryTest` (8) runs drags and flings through `entry` for every pane state, a pane that changes mid-fling, and a step nothing takes. Turning its doubt and step into `false, -lines` fails all 8. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
@@ -62,8 +64,8 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 
 | Pins | Replace with |
 | --- | --- |
-| `FilePagerDismissTest` (2): the pager slides vertically, another machine's file reads through that machine and is kept under it | (a) The document's source (machine, binding, kept copy) as a pure choice. The slide direction: emulator. |
-| `FolderListingTest.backReturnsToTheFolderAndAFreshOpenForgetsTheWalk` | (a) The pager's trail (`Step` stack) as a pure class. The rule that `RefFiles` never saves a listing can be tested on `RefFiles` directly. |
+| `FilePagerDismissTest.itMovesVerticallyAndTheCoversPanelComesBackAsItWas`: the page's vertical slide, and the cover's panel stepping aside for a file | Emulator: view animation and panel visibility. |
+| `FolderListingTest.systemBackStepsOutOfAFoldersEntryFirst`: Back and the edge's Back ask the file page before leaving | (a) with the rest of the terminal's Back order, when it becomes one decision. |
 | `BeadsLinkTest.theRailShowsNoBeads` | Emulator, or (b) if it should hold for the whole app. |
 | `MdTextTest`, `TasksLookTest` (4) | WorkPanel's. Left as they are until the panel work lands. |
 
