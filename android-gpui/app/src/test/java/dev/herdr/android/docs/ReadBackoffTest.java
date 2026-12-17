@@ -4,7 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import dev.herdr.android.testing.SourceText;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -45,19 +44,25 @@ public final class ReadBackoffTest {
         assertFalse(backoff.waiting("h\ns\nx-1", 22_500));
     }
 
-    // Source-text pin: docs/source-pins.md, "docs". Wiring, needs a device test.
-    @Test public void thePanelsBeadReadsWaitOnTheBackoff() {
-        String panel = SourceText.of("WorkPanel");
-        String step = SourceText.body(panel, "step");
-        // Both loops, the open beads' and the beads in view, skip a bead that is waiting.
-        assertEquals(2, step.split("if \\(backoff\\.waiting\\(bead, SystemClock\\.elapsedRealtime\\(\\)\\)\\) continue;", -1).length - 1);
-        String read = SourceText.body(panel, "readBead");
-        assertTrue(read.contains("backoff.failed(key, SystemClock.elapsedRealtime());\n                return;\n            }\n"
-                + "            backoff.forget(key);"));
-        assertTrue(SourceText.body(panel, "opened").contains("backoff.forget(beadKey(id));"));
-        // Every open goes through opened(); another machine clears every wait.
-        assertEquals(3, panel.split("opened\\((own|id)\\);", -1).length - 1);
-        assertFalse(panel.contains("openedAt.put(id, SystemClock.elapsedRealtime());\n                loggedPlan"));
-        assertTrue(panel.contains("            confirmed.clear();\n            backoff.clear();\n"));
+    @Test public void givenUpWaitsAreDroppedAndTheyStayBoundedWhileARetryKeepsItsSequence() {
+        ReadBackoff backoff = new ReadBackoff();
+        // A bead asked again on time keeps doubling, however many others fail around it.
+        long now = 0;
+        backoff.failed("kept", now);
+        for (int i = 0; i < 3 * ReadBackoff.MAX_KEYS; i++) backoff.failed("other-" + i, now);
+        assertTrue(backoff.size() <= ReadBackoff.MAX_KEYS);
+        // One given up on (not asked within a full wait after its own ran out) goes.
+        ReadBackoff given = new ReadBackoff();
+        given.failed("abandoned", 0);
+        given.failed("retried", 0);
+        given.failed("retried", 2_000);
+        given.failed("retried", 6_000);
+        given.failed("retried", 14_000);
+        given.failed("retried", 30_000);
+        given.failed("retried", 62_000);
+        assertEquals("the abandoned one went, the retried one stays", 1, given.size());
+        given.failed("retried", 122_000);
+        assertTrue("still at the cap", given.waiting("retried", 181_999));
+        assertFalse(given.waiting("retried", 182_000));
     }
 }

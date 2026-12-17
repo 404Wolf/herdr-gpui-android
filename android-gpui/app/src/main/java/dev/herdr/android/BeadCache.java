@@ -98,15 +98,16 @@ final class BeadCache {
         }
     }
 
-    /** Keeps a read now, and writes the file atomically on {@code io}. */
-    void put(String key, Entry entry, java.util.concurrent.Executor io) {
+    /** Keeps a read now, and writes the file atomically on {@code io}; false when it is too large to keep. */
+    boolean put(String key, Entry entry, java.util.concurrent.Executor io) {
         entry = bounded(key, entry);
-        if (entry == null) return;
+        if (entry == null) return false;
         synchronized (this) {
             kept.put(key, entry);
             trim(kept);
         }
         io.execute(this::write);
+        return true;
     }
 
     private void write() {

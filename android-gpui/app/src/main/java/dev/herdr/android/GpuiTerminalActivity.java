@@ -1704,6 +1704,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (now == null || now.isClosed() || now.remoteHandle <= 0) throw new HostSwitched();
                 return RemoteNative.sessionAction(now.remoteHandle, json);
             }
+            @Override public long liveConnection() {
+                Connection now;
+                synchronized (stateLock) { now = connection; }
+                return now == null || now.isClosed() || now.remoteHandle <= 0 ? 0 : now.generation;
+            }
             @Override public void note(String text) { GpuiTerminalActivity.this.note(text); }
             @Override public void quote(String header, String text) { quoteToDraft(header, text); }
             @Override public void openFile(String hostId, String path) {
