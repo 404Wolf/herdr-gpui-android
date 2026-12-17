@@ -16,6 +16,8 @@ final class HostLanding {
     static final long LANDING_MS = 30_000;
     /** Each landing's own wait, within {@link #LANDING_MS}. */
     static final long FOCUS_MS = 20_000;
+    /** How many times a landing follows a pane picked while it attached, before it gives up. */
+    static final int PICKS = 3;
     /** A machine switch's extra wait for the spaces, which name a Deacon known only by its space. */
     static final long SPACES_MS = 1_500;
     static final long STEP_MS = 150;
@@ -100,7 +102,8 @@ final class HostLanding {
     /**
      * Lands a reconnect that won its race: as {@link #await} from its list on, within
      * {@link #LANDING_MS}, but it remembers nothing (the caller does, once it owns the session)
-     * and returns only a pane actually attached; a session that closed or never attached throws.
+     * and returns only a pane actually attached, the latest one picked: a session that closed,
+     * never attached, or whose pick kept changing past {@link #PICKS} attaches throws.
      */
     String land(String hostId, boolean machineSwitch) throws Exception {
         return land(hostId, link.poll(), null, machineSwitch, clock.getAsLong() + LANDING_MS, true);
@@ -119,8 +122,10 @@ final class HostLanding {
         String pane = choose(state, panes, forcedPane, machineSwitch, memory.remembered(hostId));
         if (!reconnect) memory.remember(hostId, pane);
         if (pane.isEmpty()) throw new IllegalStateException("no pane id");
-        // A pane picked offline while this connected (item 77) is where it lands.
-        for (int pick = 0; pick < 3; pick++) {
+        // A pane picked offline while this connected (item 77) is where it lands. Only a pane
+        // attached is ever returned: the last one, if the picks outrun the attaches.
+        String attached = "";
+        for (int pick = 0; ; pick++) {
             link.focus(pane);
             until = Math.min(clock.getAsLong() + FOCUS_MS, overall);
             boolean landed = false;
@@ -147,13 +152,18 @@ final class HostLanding {
             }
             if (!landed) {
                 if (reconnect) throw new IllegalStateException(pane + " never attached");
-                break;
+                // A switch keeps its permissive wait: the pane it asked for, attached or not.
+                return attached.isEmpty() ? pane : attached;
             }
+            attached = pane;
             String picked = memory.remembered(hostId);
             if (machineSwitch || picked.isEmpty() || picked.equals(pane) || !hasPane(panes, picked)) return pane;
+            if (pick + 1 >= PICKS) {
+                if (reconnect) throw new IllegalStateException("the pick kept changing: " + picked);
+                return attached;
+            }
             pane = picked;
         }
-        return pane;
     }
 
     /**

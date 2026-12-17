@@ -117,6 +117,47 @@ public final class HostLandingTest {
         }
     }
 
+    /**
+     * Review of PR #135: picks made while the spare attaches are followed, and it lands on the
+     * latest one; when they keep coming past {@link HostLanding#PICKS} attaches it fails, never
+     * returning a pane it did not attach.
+     */
+    @Test public void aReconnectLandsOnTheLatestPickOrFailsNeverOnAnUnattachedPane() throws Exception {
+        Script follows = new Script();
+        follows.views.add(view("ready", ""));
+        follows.remembered.put("server", "t1");
+        // The user picks t3 while t1 attaches.
+        follows.onFocus = pane -> {
+            if (pane.equals("t1")) follows.remembered.put("server", "t3");
+            return view("ready", pane);
+        };
+        assertEquals("t3", follows.landing().land("server", false));
+        assertEquals(List.of("t1", "t3"), follows.focused);
+
+        Script restless = new Script();
+        restless.views.add(view("ready", ""));
+        restless.remembered.put("server", "t1");
+        // Each attach sees a newer pick: t1 picks t2, t2 picks t3, t3 picks t1 ...
+        restless.onFocus = pane -> {
+            restless.remembered.put("server", pane.equals("t1") ? "t2" : pane.equals("t2") ? "t3" : "t1");
+            return view("ready", pane);
+        };
+        try {
+            String landed = restless.landing().land("server", false);
+            fail("returned " + landed + " with the pick still moving");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("pick kept changing"));
+        }
+        assertEquals(HostLanding.PICKS, restless.focused.size());
+
+        // A switch keeps its permissive answer, but only ever a pane it attached.
+        restless.focused.clear();
+        restless.remembered.put("server", "t1");
+        restless.views.add(view("ready", ""));
+        assertEquals("the last pane attached", "t3", restless.landing().await("server", "t1", false, 10_000));
+        assertEquals(List.of("t1", "t2", "t3"), restless.focused);
+    }
+
     @Test public void aSpareThatNeverListsGivesUpInItsTime() throws Exception {
         Script s = new Script();
         s.views.add(new JSONObject().put("state", "connecting").put("panes", new JSONArray()));
