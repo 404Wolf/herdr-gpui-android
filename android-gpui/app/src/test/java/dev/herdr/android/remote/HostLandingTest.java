@@ -72,6 +72,31 @@ public final class HostLandingTest {
         assertEquals("t3", s.remembered.get("server"));
     }
 
+    @Test public void aSpareListsWithoutFocusingAnythingAndLandsOnlyWhenAskedOnThePaneRememberedThen()
+            throws Exception {
+        Script s = new Script();
+        s.views.add(view("connecting", ""));
+        s.views.add(view("ready", ""));
+        HostLanding landing = s.landing();
+        landing.listed(10_000);
+        assertTrue("a spare attaches nothing while it races", s.focused.isEmpty());
+        // A pane picked with no link while the spare raced is where it lands.
+        s.remembered.put("server", "t3");
+        assertEquals("t3", landing.land("server", false));
+        assertEquals(List.of("t3"), s.focused);
+    }
+
+    @Test public void aSpareThatNeverListsGivesUpInItsTime() throws Exception {
+        Script s = new Script();
+        s.views.add(new JSONObject().put("state", "connecting").put("panes", new JSONArray()));
+        try {
+            s.landing().listed(6_000);
+            fail("listed with no list");
+        } catch (IllegalStateException expected) {
+            assertTrue(s.now >= 6_000 && s.now < 6_000 + HostLanding.STEP_MS);
+        }
+    }
+
     @Test public void withoutAPickItTakesTheRememberedPaneThenOneThatIsWorking() throws Exception {
         Script s = new Script();
         s.views.add(view("ready", ""));

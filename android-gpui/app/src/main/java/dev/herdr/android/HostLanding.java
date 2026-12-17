@@ -70,24 +70,41 @@ final class HostLanding {
      * to land on ({@link Refused}).
      */
     String await(String hostId, String forcedPane, boolean machineSwitch, long readyWithinMs) throws Exception {
-        long until = clock.getAsLong() + readyWithinMs;
         // Everything this waits for, together: the list, the spaces and every landing (audit A1).
-        final long overall = until + LANDING_MS;
-        JSONObject state = null;
-        boolean listed = false;
+        final long overall = clock.getAsLong() + readyWithinMs + LANDING_MS;
+        JSONObject state = listed(readyWithinMs);
+        return land(hostId, state, forcedPane, machineSwitch, overall);
+    }
+
+    /**
+     * Waits until the new session has the host's list, and returns its view; throws when it
+     * closed or did not list within {@code readyWithinMs}. A reconnect's spare stops here: it is
+     * landed ({@link #land}) only if it wins its race.
+     */
+    JSONObject listed(long readyWithinMs) throws Exception {
+        long until = clock.getAsLong() + readyWithinMs;
         while (clock.getAsLong() < until) {
-            state = link.poll();
+            JSONObject state = link.poll();
             String phase = state.optString("state");
             // Why it closed (a timeout, a refusal, a host key), not only that it did.
             if ("closed".equals(phase)) throw new IllegalStateException("closed: " + state.optString("status"));
             // The pane list arrives with the first snapshot; an empty array is not readiness.
             JSONArray panes = state.optJSONArray("panes");
-            listed = "ready".equals(phase) || panes != null && panes.length() > 0;
-            if (listed) break;
+            if ("ready".equals(phase) || panes != null && panes.length() > 0) return state;
             pause.sleep(STEP_MS);
         }
         // Past its time a dead path holds up nothing: the caller closes the handle.
-        if (!listed) throw new IllegalStateException("no answer within " + readyWithinMs / 1000 + " s");
+        throw new IllegalStateException("no answer within " + readyWithinMs / 1000 + " s");
+    }
+
+    /** Lands a session that has listed: as {@link #await} from its list on, within {@link #LANDING_MS}. */
+    String land(String hostId, boolean machineSwitch) throws Exception {
+        return land(hostId, link.poll(), null, machineSwitch, clock.getAsLong() + LANDING_MS);
+    }
+
+    private String land(String hostId, JSONObject state, String forcedPane, boolean machineSwitch, long overall)
+            throws Exception {
+        long until;
         for (long spaces = clock.getAsLong() + SPACES_MS; machineSwitch && !FleetPanes.hasSpaces(state)
                 && clock.getAsLong() < spaces; ) {
             pause.sleep(STEP_MS);
