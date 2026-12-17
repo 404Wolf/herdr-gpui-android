@@ -20,6 +20,20 @@ public final class PaneKindTest {
         assertEquals("a wrapper's name", PaneKind.AGENT, PaneKind.of(row("antigravity", "aswap")));
     }
 
+    /**
+     * The agent the native view detects is evidence too: an Antigravity pane with no label (its
+     * status.app or its aswap foreground) is an agent's, though its program reads "aswap".
+     */
+    @Test public void aDetectedAgentIsAnAgentWithoutALabel() throws Exception {
+        assertEquals(PaneKind.AGENT, PaneKind.of(row("", "aswap").put("provider", "antigravity")));
+        assertEquals(PaneKind.AGENT, PaneKind.of(row("", "zsh").put("provider", "antigravity")));
+        assertEquals(PaneKind.AGENT, PaneKind.of(row("", null).put("provider", "claude-code")));
+        // "shell" (or a name this build does not know) is no evidence either way.
+        assertEquals(PaneKind.SHELL, PaneKind.of(row("", "zsh").put("provider", "shell")));
+        assertEquals(PaneKind.UNLABELLED, PaneKind.of(row("", "vim").put("provider", "shell")));
+        assertEquals(PaneKind.UNLABELLED, PaneKind.of(row("", "vim").put("provider", "pi")));
+    }
+
     @Test public void aShellIsProvenByItsProgramOrAShellLabel() throws Exception {
         assertEquals(PaneKind.SHELL, PaneKind.of(row("", "zsh")));
         assertEquals("a login shell", PaneKind.SHELL, PaneKind.of(row("", "-bash")));
