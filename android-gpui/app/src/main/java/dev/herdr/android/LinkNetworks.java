@@ -12,8 +12,10 @@ import android.os.Handler;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -27,6 +29,9 @@ import java.util.function.Consumer;
  * addresses. Bandwidth and signal strength are left out, so their frequent updates never reach
  * the machine as changes; a new address (a cell tower handoff) does. A network's shape is sent
  * once both its capabilities and its link properties have been seen.
+ *
+ * <p>Each callback is registered on its own: one Android refuses is retried on the next call to
+ * {@link #listen}, and the other keeps working meanwhile.
  */
 final class LinkNetworks {
     /** Transports that make a path different, as Android numbers them. */
@@ -41,6 +46,7 @@ final class LinkNetworks {
     private final Consumer<LinkMachine.Event> sink;
     private final Watch physical = new Watch(LinkMachine.Source.PHYSICAL);
     private final Watch defaults = new Watch(LinkMachine.Source.DEFAULT);
+    /** The callbacks should be registered (the terminal is on screen, or its session parked). */
     private boolean listening;
 
     LinkNetworks(Context context, Handler main, Consumer<LinkMachine.Event> sink) {
@@ -49,39 +55,74 @@ final class LinkNetworks {
         this.sink = sink;
     }
 
-    /** Registers the callbacks ({@code true}) or drops them. Main thread. */
+    /**
+     * Registers the callbacks ({@code true}) or drops them; a callback that could not be
+     * registered before is tried again. Main thread.
+     */
     void listen(boolean on) {
-        if (on == listening || connectivity == null) return;
+        if (connectivity == null) return;
         listening = on;
-        if (on) {
-            try {
-                connectivity.registerNetworkCallback(new NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .build(), physical, main);
-                connectivity.registerDefaultNetworkCallback(defaults, main);
-            } catch (RuntimeException failure) {
-                // Without callbacks the ladder still reconnects; it just cannot jump ahead
-                // on a network change.
-                android.util.Log.w("herdr-link", "network callbacks unavailable: " + failure);
-            }
+        if (!on) {
+            unregister(physical);
+            unregister(defaults);
             return;
         }
-        unregister(physical);
-        unregister(defaults);
+        if (!physical.registered) {
+            register(physical, () -> connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(), physical, main));
+        }
+        if (!defaults.registered) register(defaults, () -> connectivity.registerDefaultNetworkCallback(defaults, main));
+    }
+
+    /**
+     * The physical networks with internet the phone has now (Android's request, as the physical
+     * callback's, leaves out VPNs): the machine's starting point when the terminal comes on
+     * screen. Main thread.
+     */
+    Set<Long> physicalNow() {
+        Set<Long> now = new HashSet<>();
+        if (connectivity == null) return now;
+        try {
+            for (Network network : connectivity.getAllNetworks()) {
+                NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    now.add(network.getNetworkHandle());
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("herdr-link", "networks unreadable: " + unavailable);
+        }
+        return now;
+    }
+
+    private void register(Watch watch, Runnable registration) {
+        try {
+            registration.run();
+            watch.registered = true;
+        } catch (RuntimeException failure) {
+            // Without it the ladder still reconnects; it just cannot jump ahead on a network
+            // change. Tried again on the next listen.
+            android.util.Log.w("herdr-link", watch.source + " network callback unavailable: " + failure);
+        }
     }
 
     private void unregister(Watch watch) {
         watch.forget();
+        if (!watch.registered) return;
+        watch.registered = false;
         try {
             connectivity.unregisterNetworkCallback(watch);
         } catch (RuntimeException ignored) {
-            // Never registered.
+            // Already gone.
         }
     }
 
     /** One callback's networks, delivered on {@link #main} (it is registered with that handler). */
     private final class Watch extends ConnectivityManager.NetworkCallback {
         private final LinkMachine.Source source;
+        private boolean registered;
         private final Map<Long, NetworkCapabilities> capabilities = new HashMap<>();
         private final Map<Long, String> addresses = new HashMap<>();
 
@@ -96,7 +137,13 @@ final class LinkNetworks {
 
         @Override public void onAvailable(Network network) {
             if (!listening) return;
-            sink.accept(LinkMachine.Event.available(source, network.getNetworkHandle()));
+            long net = network.getNetworkHandle();
+            // Android reports a lost default only for the last one: a new default replaces it.
+            if (source == LinkMachine.Source.DEFAULT) {
+                capabilities.keySet().retainAll(Collections.singleton(net));
+                addresses.keySet().retainAll(Collections.singleton(net));
+            }
+            sink.accept(LinkMachine.Event.available(source, net));
         }
 
         @Override public void onLost(Network network) {

@@ -86,6 +86,37 @@ public final class HostLandingTest {
         assertEquals(List.of("t3"), s.focused);
     }
 
+    @Test public void aReconnectLandingRemembersNothingItselfAndOnlyReturnsAnAttachedPane() throws Exception {
+        Script s = new Script();
+        s.views.add(view("ready", ""));
+        s.remembered.put("server", "t3");
+        assertEquals("t3", s.landing().land("server", false));
+        s.remembered.clear();
+        s.views.add(view("ready", ""));
+        assertEquals("t2", s.landing().land("server", false));
+        assertTrue("nothing written from the candidate's thread", s.remembered.isEmpty());
+
+        Script never = new Script();
+        never.views.add(view("ready", ""));
+        never.onFocus = pane -> view("ready", "");
+        try {
+            never.landing().land("server", false);
+            fail("landed with nothing attached");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("never attached"));
+        }
+
+        Script closes = new Script();
+        closes.views.add(view("ready", ""));
+        closes.onFocus = pane -> view("closed", "");
+        try {
+            closes.landing().land("server", false);
+            fail("landed on a closed session");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().startsWith("closed"));
+        }
+    }
+
     @Test public void aSpareThatNeverListsGivesUpInItsTime() throws Exception {
         Script s = new Script();
         s.views.add(new JSONObject().put("state", "connecting").put("panes", new JSONArray()));

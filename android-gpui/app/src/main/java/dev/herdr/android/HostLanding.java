@@ -73,7 +73,7 @@ final class HostLanding {
         // Everything this waits for, together: the list, the spaces and every landing (audit A1).
         final long overall = clock.getAsLong() + readyWithinMs + LANDING_MS;
         JSONObject state = listed(readyWithinMs);
-        return land(hostId, state, forcedPane, machineSwitch, overall);
+        return land(hostId, state, forcedPane, machineSwitch, overall, false);
     }
 
     /**
@@ -97,13 +97,17 @@ final class HostLanding {
         throw new IllegalStateException("no answer within " + readyWithinMs / 1000 + " s");
     }
 
-    /** Lands a session that has listed: as {@link #await} from its list on, within {@link #LANDING_MS}. */
+    /**
+     * Lands a reconnect that won its race: as {@link #await} from its list on, within
+     * {@link #LANDING_MS}, but it remembers nothing (the caller does, once it owns the session)
+     * and returns only a pane actually attached; a session that closed or never attached throws.
+     */
     String land(String hostId, boolean machineSwitch) throws Exception {
-        return land(hostId, link.poll(), null, machineSwitch, clock.getAsLong() + LANDING_MS);
+        return land(hostId, link.poll(), null, machineSwitch, clock.getAsLong() + LANDING_MS, true);
     }
 
-    private String land(String hostId, JSONObject state, String forcedPane, boolean machineSwitch, long overall)
-            throws Exception {
+    private String land(String hostId, JSONObject state, String forcedPane, boolean machineSwitch, long overall,
+            boolean reconnect) throws Exception {
         long until;
         for (long spaces = clock.getAsLong() + SPACES_MS; machineSwitch && !FleetPanes.hasSpaces(state)
                 && clock.getAsLong() < spaces; ) {
@@ -113,7 +117,7 @@ final class HostLanding {
         JSONArray panes = state == null ? null : state.optJSONArray("panes");
         if (panes == null || panes.length() == 0) throw new IllegalStateException("no panes");
         String pane = choose(state, panes, forcedPane, machineSwitch, memory.remembered(hostId));
-        memory.remember(hostId, pane);
+        if (!reconnect) memory.remember(hostId, pane);
         if (pane.isEmpty()) throw new IllegalStateException("no pane id");
         // A pane picked offline while this connected (item 77) is where it lands.
         for (int pick = 0; pick < 3; pick++) {
@@ -122,6 +126,9 @@ final class HostLanding {
             boolean landed = false;
             while (!landed && clock.getAsLong() < until) {
                 state = link.poll();
+                if (reconnect && "closed".equals(state.optString("state"))) {
+                    throw new IllegalStateException("closed: " + state.optString("status"));
+                }
                 landed = pane.equals(state.optString("pane_id")) && "ready".equals(state.optString("state"));
                 // herdr-core refused it (audit A3): say why now, never wait out the 20 s.
                 String refused = refusedReason(state, pane);
@@ -138,7 +145,10 @@ final class HostLanding {
                 }
                 if (!landed) pause.sleep(STEP_MS);
             }
-            if (!landed) break;
+            if (!landed) {
+                if (reconnect) throw new IllegalStateException(pane + " never attached");
+                break;
+            }
             String picked = memory.remembered(hostId);
             if (machineSwitch || picked.isEmpty() || picked.equals(pane) || !hasPane(panes, picked)) return pane;
             pane = picked;
