@@ -49,6 +49,7 @@ A pin is retired in one of three ways:
 | `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom` | (a) `MdText.tap` sends a tapped link to Tasks (a bead), to the file on the machine the text came from (a path), or to the browser; `MdTextTest` taps each kind. Call site still pinned, wiring, needs a device test: the panel renders with the text's machine and its taps reach `openBead`, `openFile` and `openLink` unchanged (`MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`). |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`, the dismiss claim | (a) `WorkPanelLayout.coverPageClaims`: rightward past the slop, clearly sideways, nothing selected (asked last); `CoverPageTest.thePageClaimsOnlyAClearlySidewaysRightwardDragWithNothingSelected`. The call site stays in the same pin. |
 | `OpTimingTest.theUsageLookIsTimed` | (a) `UsageFeed.asked` makes one look and answers by kind, timed from the queue, keeping only a reply with accounts; `UsageFeedTest` asks it with a fake look and clock (data, no accounts, switched, busy, unreachable, a missing library) and checks the timing line never carries the reply. Call site still pinned, wiring, needs a device test: `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`. |
+| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`, the rail's pull | (a) `EdgeStrip.opensRail`: from the left half, no other owner, clearly sideways, 24 dp from the strip or 60 dp from further in. `EdgeStripTest` (+3). The call site, with what owns the gesture, stays in the same pin. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
@@ -115,7 +116,7 @@ there is an emulator test that CI runs.
 | Pins | Replace with |
 | --- | --- |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`: the strip, the page's touch handling and the activity's offset | Wiring, needs a device test. What the page claims is `WorkPanelLayout.coverPageClaims`, tested beside it. |
-| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner` | (a) with the terminal's touch routing (selection, link row, edge, renderer) as one decision. |
+| `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`: no Work button, the strip's place, and the activity's call to `EdgeStrip.opensRail` with what owns the gesture, after the selection | Wiring, needs a device test. The pull itself is `EdgeStrip.opensRail`'s, tested beside it. |
 | `HiddenPanelTest` (2): the menu offers the panel unfolded too; the restoring strip's gravity | Wiring, needs a device test; the menu entry follows a `MoreMenu` model once the bar work lands. |
 | `PanelClearanceTest.theActivityHandsTheClusterItselfToThePanel`, `ScreenLayoutTest.everyChangeRecomputesTheOneLayout`, `WorkPanelLayoutTest` (3) | Wiring, needs a device test. The layouts are `ScreenLayoutTest`'s, `WorkPanelLayoutTest`'s and `SplitScreenTest`'s behaviour tests. |
 | `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back, typing and quotes reach the panel; its reads wait for typing and never redraw under a selection | (a) the panel's read gate (in flight, paused, typing) as a pure decision; the rest is wiring, needs a device test. |
@@ -145,7 +146,7 @@ there is an emulator test that CI runs.
 
 | Pins | Replace with |
 | --- | --- |
-| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | (a) Touch routing as one decision (selection, link row, renderer), in the style of `RendererTouchTest`. The clipboard flags: wiring, needs a device test. |
+| `TerminalSelectionTest.theActivityAsksSelectionFirstAndNeverForwardsItsTouches`, `SelectionCopyTest.theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection` | Wiring, needs a device test: the order of the touch handlers in `dispatchTerminalTouch` and the clipboard flags. The decisions inside it are tested where they live (`TerminalSelectionTest`, `RendererTouchTest`, `EdgeStrip.opensRail`). |
 | `ToolbarTest.theBarIsOneLayoutAndItsMenuStartsWithSpacesAndPanes` | (a) A menu model, from the planned `MoreMenuModel`. |
 | `PinchFloorTest.theHeadersAgeIsCentredWithThePinAndItsTabsNeverWrap` | Wiring, needs a device test: header padding and single-line tabs. |
 

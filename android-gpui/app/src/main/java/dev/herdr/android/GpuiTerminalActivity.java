@@ -5639,18 +5639,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             int width = terminalSurface == null ? 0 : terminalSurface.getWidth();
             // Never over a gesture that already has an owner: a scroll in progress (a text
             // selection and the file viewer take their touches before this).
-            if (!edgeClaimed && !sidebarOpen && !scrolling && !panning && width > 0 && touchDownX < width / 2f) {
-                float dx = event.getX() - edgeStartX;
-                float dy = Math.abs(event.getY() - touchDownY);
-                // From the edge strip (where Back does not take it: buttons
-                // navigation, a swipe just inside the edge) a short pull opens it.
-                float needed = touchDownX < dp(40) ? dp(24) : dp(60);
-                if (dx > needed && dx > dy * 1.5f) {
-                    edgeClaimed = true;
-                    claimRendererTouch();
-                    showRailOverlay();
-                    return true;
-                }
+            if (EdgeStrip.opensRail(edgeClaimed || sidebarOpen || scrolling || panning, width, touchDownX,
+                    event.getX() - edgeStartX, Math.abs(event.getY() - touchDownY), this::dp)) {
+                edgeClaimed = true;
+                claimRendererTouch();
+                showRailOverlay();
+                return true;
             }
             if (edgeClaimed) return true;
             // The axis is decided once, where GPUI decides it: a drag it locked

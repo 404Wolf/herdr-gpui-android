@@ -53,7 +53,7 @@ public final class SelectionCopyTest {
         assertNull(settle.ended());
     }
 
-    // Source-text pin: docs/source-pins.md, "terminal".
+    // Source-text pin: docs/source-pins.md, "terminal". Wiring, needs a device test.
     @Test public void theClipIsHerdrsMarkedSensitiveAndTheRailNeverClosesUnderASelection() throws IOException {
         String text = SourceText.of("SelectableText");
         assertTrue(text.contains("ClipData.newPlainText(SelectionCopy.LABEL, clip.text)"));
