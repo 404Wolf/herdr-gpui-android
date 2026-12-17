@@ -141,6 +141,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** The window's size in dp when last configured: a fold or turn changes it (item 71). */
     private final int[] screenDp = new int[2];
     private volatile boolean hostResumed;
+    /**
+     * The session a machine switch is landing, 0 for none: closed when the terminal leaves the
+     * screen, so a switch never attaches, focuses or sizes a pane off screen (the user picks
+     * again on return; the link reconnects the host shown meanwhile).
+     */
+    private final java.util.concurrent.atomic.AtomicLong switchSession = new java.util.concurrent.atomic.AtomicLong();
     boolean destroyed;
     private long imeSession;
     private boolean imeComposing;
@@ -2905,13 +2911,19 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 }
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
+                // Off screen it lands nowhere: leaving the screen closes it (onPause), and once
+                // it has left, it is not even started.
+                switchSession.set(handle);
+                if (!hostResumed) throw new IllegalStateException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
                 String chosen = awaitHostPane(handle, host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
+                switchSession.compareAndSet(handle, 0);
                 final long readyHandle = handle;
                 final String readyPane = chosen;
                 runOnUiThread(() -> {
-                    if (hostEpoch.stale(epoch)) {
-                        // Picked something else meanwhile.
+                    if (hostEpoch.stale(epoch) || !hostResumed) {
+                        // Picked something else meanwhile, or left the screen: never adopted
+                        // (attached, focused or sized) off screen.
                         RemoteNative.close(readyHandle);
                         switchingHost = false;
                         switchingTo = null;
@@ -2923,7 +2935,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 });
                 handle = 0;
             } catch (Exception | LinkageError failure) {
-                if (handle != 0) RemoteNative.close(handle);
+                if (handle != 0) {
+                    switchSession.compareAndSet(handle, 0);
+                    RemoteNative.close(handle);
+                }
                 runOnUiThread(() -> {
                     switchingHost = false;
                     switchingTo = null;
@@ -6072,6 +6087,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // attach (and size) a pane. A live session is parked for a minute (LinkMachine.PARK_MS):
         // back within it, the terminal is live at once.
         linkStep(LinkMachine.Event.background());
+        // A machine switch still landing ends here too (see switchSession).
+        long switching = switchSession.getAndSet(0);
+        if (switching > 0) linkCloser.execute(() -> RemoteNative.close(switching));
         // Mirrors are only useful on screen; three SSH sessions polling in the
         // background would spend battery for a rail nobody can see.
         stopHostSampling();
