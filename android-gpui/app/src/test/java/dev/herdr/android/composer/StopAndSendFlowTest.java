@@ -44,7 +44,10 @@ public final class StopAndSendFlowTest {
                     drafts.owner().isEmpty() ? drafts.pane() : drafts.owner(), outgoing);
             SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
                 @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
-                @Override public boolean holdMessage(SendHandoff.Record r) { held.add(r.text); return true; }
+                @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                    held.add(r.text);
+                    return SendHandoff.Hold.HELD;
+                }
                 @Override public boolean clearDraft(SendHandoff.Record r) { drafts.sent(); return true; }
                 @Override public void forget(SendHandoff.Record r) { }
                 @Override public void act(SendHandoff.Record r) { }

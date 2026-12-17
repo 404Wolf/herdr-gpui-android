@@ -46,10 +46,10 @@ public final class SendHandoffTest {
                 return true;
             }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
                 boolean held = courier.add(r.id, Targets.pane("h", "t1"), r.text, Messages.at(1)) != null;
                 if (crashAfter == 2) throw new Crash();
-                return held;
+                return held ? SendHandoff.Hold.HELD : SendHandoff.Hold.NOT_HELD;
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
@@ -66,6 +66,54 @@ public final class SendHandoffTest {
 
             @Override public void act(SendHandoff.Record r) {
                 // Typed after the clear is on disk; nothing to type here.
+            }
+        });
+    }
+
+    /**
+     * A Send to a pane nothing is held for (relayed, or never proven): typed live, as ComposerBar
+     * does; {@code crashAfter} 1 dies after the first commit, 2 while it is being written.
+     */
+    private SendHandoff.Result sendLive(ComposerDrafts drafts, SendHandoff.Record record, int crashAfter) {
+        return SendHandoff.run(record, new SendHandoff.Steps() {
+            @Override public boolean commitDraft(SendHandoff.Record r) {
+                disk.put(DRAFTS, drafts.encode());
+                disk.put(SendHandoff.KEY, r.encode());
+                if (crashAfter == 1) throw new Crash();
+                return true;
+            }
+
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                if (crashAfter == 2) throw new Crash();
+                return SendHandoff.Hold.WRITING;
+            }
+
+            @Override public boolean clearDraft(SendHandoff.Record r) {
+                throw new AssertionError("a live Send's draft is cleared only by its outcome");
+            }
+
+            @Override public void forget(SendHandoff.Record r) {
+                disk.remove(SendHandoff.KEY);
+            }
+
+            @Override public void act(SendHandoff.Record r) {
+                throw new AssertionError("nothing is held to act on");
+            }
+        });
+    }
+
+    /** The live write's outcome, settled as ComposerBar.written does. */
+    private boolean settle(ComposerDrafts drafts, SendHandoff.Record record, SendHandoff.Written outcome) {
+        return SendHandoff.settle(record, outcome, new SendHandoff.Settle() {
+            @Override public boolean clearSent(SendHandoff.Record r) {
+                drafts.removeSent(r.owner, r.text);
+                disk.put(DRAFTS, drafts.encode());
+                disk.remove(SendHandoff.KEY);
+                return true;
+            }
+
+            @Override public void forget(SendHandoff.Record r) {
+                disk.remove(SendHandoff.KEY);
             }
         });
     }
@@ -171,8 +219,10 @@ public final class SendHandoffTest {
         SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
             @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
-                return outbox.add(r.id, Targets.of(Machines.of("A"), "h", "s", "t1"), r.text, Messages.at(1)) != null && outbox.save();
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                boolean held = outbox.add(r.id, Targets.of(Machines.of("A"), "h", "s", "t1"), r.text, Messages.at(1)) != null
+                        && outbox.save();
+                return held ? SendHandoff.Hold.HELD : SendHandoff.Hold.NOT_HELD;
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) { return false; }
@@ -193,12 +243,63 @@ public final class SendHandoffTest {
         AtomicInteger acted = new AtomicInteger();
         SendHandoff.Result result = SendHandoff.run(new SendHandoff.Record("s", "o", "x"), new SendHandoff.Steps() {
             @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
-            @Override public boolean holdMessage(SendHandoff.Record r) { return true; }
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) { return SendHandoff.Hold.HELD; }
             @Override public boolean clearDraft(SendHandoff.Record r) { return true; }
             @Override public void forget(SendHandoff.Record r) { }
             @Override public void act(SendHandoff.Record r) { acted.incrementAndGet(); }
         });
         assertEquals(SendHandoff.Result.HELD, result);
         assertEquals(1, acted.get());
+    }
+
+    @Test public void aLiveSendKeepsItsDraftUntilItsWriteIsConfirmed() {
+        ComposerDrafts drafts = typed();
+        SendHandoff.Record record = new SendHandoff.Record("live-1", drafts.owner(), drafts.outgoing());
+        assertEquals(SendHandoff.Result.WRITING, sendLive(drafts, record, 0));
+        assertEquals("queued is not written: the draft stays", TEXT, drafts.text());
+        assertEquals(record.encode(), disk.get(SendHandoff.KEY));
+        // Another pane was attached before the write (r4 B1): nothing written, the draft stays.
+        assertFalse(settle(drafts, record, SendHandoff.Written.NOT_WRITTEN));
+        assertEquals(TEXT, drafts.text());
+        assertNull(disk.get(SendHandoff.KEY));
+        // Sent again; no answer: it may have gone, and the draft is still there to check.
+        SendHandoff.Record again = new SendHandoff.Record("live-2", drafts.owner(), drafts.outgoing());
+        assertEquals(SendHandoff.Result.WRITING, sendLive(drafts, again, 0));
+        assertFalse(settle(drafts, again, SendHandoff.Written.UNSURE));
+        assertEquals(TEXT, drafts.text());
+        // Sent once more, and written: only now does the draft go.
+        SendHandoff.Record third = new SendHandoff.Record("live-3", drafts.owner(), drafts.outgoing());
+        assertEquals(SendHandoff.Result.WRITING, sendLive(drafts, third, 0));
+        assertTrue(settle(drafts, third, SendHandoff.Written.WRITTEN));
+        assertEquals("", drafts.text());
+        assertNull(disk.get(SendHandoff.KEY));
+    }
+
+    @Test public void killedWhileALiveSendIsWritingTheDraftIsOfferedAgain() {
+        for (int step = 1; step <= 2; step++) {
+            disk.clear();
+            ComposerDrafts drafts = typed();
+            SendHandoff.Record record = new SendHandoff.Record("live", drafts.owner(), drafts.outgoing());
+            try {
+                sendLive(drafts, record, step);
+                throw new AssertionError("crash expected");
+            } catch (Crash expected) {
+                // The process is gone.
+            }
+            StringBuilder note = new StringBuilder();
+            String[] after = restart(note);
+            assertEquals("after step " + step + ": the draft is never lost", TEXT, after[0]);
+            assertNull(after[1]);
+            assertEquals(SendHandoff.NOT_SENT, note.toString());
+        }
+    }
+
+    @Test public void aDraftEditedWhileItsLiveSendIsWrittenKeepsTheEdit() {
+        ComposerDrafts drafts = typed();
+        SendHandoff.Record record = new SendHandoff.Record("live", drafts.owner(), drafts.outgoing());
+        assertEquals(SendHandoff.Result.WRITING, sendLive(drafts, record, 0));
+        drafts.edit(TEXT + " and more");
+        settle(drafts, record, SendHandoff.Written.WRITTEN);
+        assertEquals("only the exact text sent is cleared", TEXT + " and more", drafts.text());
     }
 }

@@ -38,6 +38,7 @@ import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
 import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.InputOwner;
 import dev.herdr.android.composer.PanePick;
 import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.composer.PaneProvider;
@@ -4283,9 +4284,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return new ComposerBar.Host() {
             @Override public boolean queue(String commandJson) { return queueComposerInput(commandJson); }
 
-            @Override public boolean send(String text) { return sendComposerMessage(text, java.util.UUID.randomUUID().toString()); }
+            @Override public boolean send(String text) {
+                return sendComposerMessage(text, java.util.UUID.randomUUID().toString(), null) != SendHandoff.Hold.NOT_HELD;
+            }
 
-            @Override public boolean send(String text, String id) { return sendComposerMessage(text, id); }
+            @Override public boolean send(String text, String id) {
+                return sendComposerMessage(text, id, null) != SendHandoff.Hold.NOT_HELD;
+            }
+
 
             @Override public void typed() { markUsed(); }
 
@@ -4297,6 +4303,22 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
             @Override public boolean flushHeld() {
                 return GpuiTerminalActivity.this.flushHeld();
+            }
+
+            @Override public SendHandoff.Hold send(String text, String id, InputOwner owner) {
+                return sendComposerMessage(text, id, owner);
+            }
+
+            @Override public InputOwner owner(String host, String pane) {
+                return tapOwner(host, pane);
+            }
+
+            @Override public void enterKey(InputOwner owner) {
+                ownedEnter(owner);
+            }
+
+            @Override public boolean flushHeld(InputOwner owner) {
+                return GpuiTerminalActivity.this.flushHeld(owner);
             }
 
             @Override public void toLive() {
@@ -4890,32 +4912,69 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private Here here() {
         synchronized (stateLock) {
             Connection c = connection;
-            String host = c == null ? currentHostId : c.hostId;
-            String pane = c == null ? "" : c.paneId;
-            MachineKey machine = c == null ? null : c.machine;
-            String refused = c == null ? null : c.refusedBy;
-            if (machine == null && refused == null && c != null && c.hostId != null && bindings != null) {
-                // Offline: the revision's binding from an earlier hello, never a guess.
-                machine = bindings.machine(c.hostId, c.connectionRevision);
-                MachineBindings.Binding binding = bindings.binding(c.hostId, c.connectionRevision);
-                if (binding != null && !binding.bound()) refused = binding.refusedBy;
-            }
-            long attach = c == null ? 0 : c.attach;
-            boolean live = c != null && c.machine != null && c.ready && !c.isClosed() && !c.offline
-                    && c.painted && attach > 0 && c.remoteHandle > 0 && pane.equals(c.chromePane);
-            Long created = null;
-            String label = "", status = "";
-            JSONArray panes = c == null ? null : c.panes;
-            for (int i = 0; panes != null && i < panes.length(); i++) {
-                JSONObject item = panes.optJSONObject(i);
-                if (item == null || !pane.equals(item.optString("id"))) continue;
-                long ms = item.optLong("created_ms", 0);
-                created = ms > 0 ? ms : null;
-                label = HomeActivity.cleanTitle(item.optString("title", ""), pane);
-                status = item.optString("status", "");
-            }
-            return new Here(c, host, pane, machine, live, refused, created, label, status,
-                    c == null ? 0 : c.remoteHandle, attach, c == null ? "" : c.session);
+            return here(c, c == null ? "" : c.paneId, null);
+        }
+    }
+
+    /**
+     * {@link #here()} for {@code pane} on connection {@code c}. With {@code owner} (a tap's), it
+     * is live only while that tap's attach is still the one on screen. Under stateLock.
+     */
+    private Here here(Connection c, String pane, InputOwner owner) {
+        String host = c == null ? currentHostId : c.hostId;
+        MachineKey machine = c == null ? null : c.machine;
+        String refused = c == null ? null : c.refusedBy;
+        if (machine == null && refused == null && c != null && c.hostId != null && bindings != null) {
+            // Offline: the revision's binding from an earlier hello, never a guess.
+            machine = bindings.machine(c.hostId, c.connectionRevision);
+            MachineBindings.Binding binding = bindings.binding(c.hostId, c.connectionRevision);
+            if (binding != null && !binding.bound()) refused = binding.refusedBy;
+        }
+        long attach = c == null ? 0 : c.attach;
+        boolean live = c != null && c.machine != null && inputAllowed(c)
+                && c.painted && attach > 0 && pane.equals(c.chromePane)
+                && (owner == null || owner.liveOn(c.hostId, c.generation, c.chromePane, attach));
+        Long created = null;
+        String label = "", status = "";
+        JSONArray panes = c == null ? null : c.panes;
+        for (int i = 0; panes != null && i < panes.length(); i++) {
+            JSONObject item = panes.optJSONObject(i);
+            if (item == null || !pane.equals(item.optString("id"))) continue;
+            long ms = item.optLong("created_ms", 0);
+            created = ms > 0 ? ms : null;
+            label = HomeActivity.cleanTitle(item.optString("title", ""), pane);
+            status = item.optString("status", "");
+        }
+        return new Here(c, host, pane, machine, live, refused, created, label, status,
+                c == null ? 0 : c.remoteHandle, attach, c == null ? "" : c.session);
+    }
+
+    /**
+     * The one check that the composer's input may be written through {@code c} now: Send, Enter,
+     * a held flush and the pump's owned writes all ask it (the native side then checks the
+     * attach). Under stateLock.
+     */
+    private boolean inputAllowed(Connection c) {
+        return c.ready && !c.isClosed() && !c.offline && c.remoteHandle > 0;
+    }
+
+    /**
+     * The owner of a tap on Send or Enter for the draft of {@code pane} on {@code host}: with
+     * the connection and the core's attach when that pane is the one attached now. Main thread.
+     */
+    private InputOwner tapOwner(String host, String pane) {
+        synchronized (stateLock) {
+            Connection c = connection;
+            boolean attached = c != null && c.ready && !c.isClosed() && pane != null && pane.equals(c.chromePane)
+                    && java.util.Objects.equals(host, c.hostId == null ? "" : c.hostId);
+            return new InputOwner(host, pane, c == null ? 0 : c.generation, attached ? c.attach : 0);
+        }
+    }
+
+    /** {@link #here()} for a tap's owner's pane, on the connection now. */
+    private Here here(InputOwner owner) {
+        synchronized (stateLock) {
+            return here(connection, owner.pane, owner);
         }
     }
 
@@ -4936,8 +4995,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * proven machine, a refused one, or a relayed pane works live only and holds nothing. False
      * keeps the draft.
      */
-    private boolean sendComposerMessage(String text, String id) {
-        Here here = here();
+    private SendHandoff.Hold sendComposerMessage(String text, String id, InputOwner owner) {
+        Here here;
+        synchronized (stateLock) {
+            Connection c = connection;
+            if (owner != null && (c == null || !owner.sameComputer(c.hostId))) {
+                note("The computer changed before it was sent; the draft is kept");
+                return SendHandoff.Hold.NOT_HELD;
+            }
+            // The draft's own pane as the tap had it, never whichever is on screen by now.
+            here = owner == null ? here() : here(owner);
+        }
         boolean awaits = DictationToken.in(text);
         if (here.machine == null || here.relayed) {
             boolean liveHere;
@@ -4945,16 +5013,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 Connection c = here.connection;
                 liveHere = c != null && c.ready && !c.isClosed() && !c.offline;
             }
-            if (liveHere && !awaits) return typeLiveOnly(text);
+            if (liveHere && !awaits) return typeLiveOnly(text, owner, id);
             note(here.relayed ? "Open that computer directly to hold messages for it; the draft is kept"
                     : here.refusedBy != null ? "This computer reports the same Herdr as " + here.refusedBy
                             + "; it works live only. The draft is kept. ⋮ › Re-confirm this computer"
                     : "Not connected, and this computer was never reached from this profile; the draft is kept");
-            return false;
+            return SendHandoff.Hold.NOT_HELD;
         }
         if (here.pane.isEmpty()) {
             note("No pane is selected; the draft is kept");
-            return false;
+            return SendHandoff.Hold.NOT_HELD;
         }
         Outbox.Live lane = here.lane();
         int older = outbox.outbox().waitingIn(lane);
@@ -4972,16 +5040,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (outbox.add(id, target, text, composed) == null) {
             note(!Outbox.sendable(text) ? "This message cannot be sent in one piece; the draft is kept"
                     : "Too many messages wait already, or the phone could not save it; the draft is kept");
-            return false;
+            return SendHandoff.Hold.NOT_HELD;
         }
         if (!here.live || awaits) {
             if (!here.live) note("Held for " + HeldWords.target(target, java.util.Collections.emptyList())
                     + "; send it from that pane once it is live");
-            return true;
+            return SendHandoff.Hold.HELD;
         }
         if (older > 0) {
             note(HeldWords.olderWaiting(older));
-            return true;
+            return SendHandoff.Hold.HELD;
         }
         // Step 4 waits for the draft's clear to reach the disk (actOnHeld): typed at once in the
         // pane on screen, on the attach on screen now, no lead.
@@ -4990,7 +5058,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         OfferGate.Tap tap = here.tap();
         immediateId = id;
         immediate = () -> {
-            Here now = here();
+            Here now;
+            synchronized (stateLock) { now = here(connection, tap.pane, owner); }
             if (!now.mayType(tap, covered())) {
                 refreshOffer();
                 return;
@@ -5001,7 +5070,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 else if (outcome == Outbox.Outcome.UNSURE) note("It may have been sent, or may sit unsent in the input box");
             });
         };
-        return true;
+        return SendHandoff.Hold.HELD;
     }
 
     /** A send the outbox did not try (not its lane's head, or its attempt not saved): never silent. */
@@ -5025,15 +5094,48 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /** A live-only pane: typed at once through the input queue, as before stage 1; nothing held. */
-    private boolean typeLiveOnly(String text) {
+    private SendHandoff.Hold typeLiveOnly(String text, InputOwner owner, String id) {
         String command;
         try {
             command = GpuiTerminalProtocol.composeCommand(text);
+            if (owner != null) {
+                if (!owner.attached()) {
+                    note("Not sent: that pane was not the one attached; the draft is kept");
+                    return SendHandoff.Hold.NOT_HELD;
+                }
+                // Typed for the tap's attach, in the one input queue; its draft stays until the
+                // pump says it was written (ComposerBar.written).
+                command = GpuiTerminalProtocol.ownedCommand(command, owner.pane, owner.attach, id);
+            }
         } catch (JSONException | IllegalArgumentException invalid) {
             note("Message is too long to send in one piece");
-            return false;
+            return SendHandoff.Hold.NOT_HELD;
         }
-        return queueComposerInput(command);
+        if (!queueComposerInput(command)) return SendHandoff.Hold.NOT_HELD;
+        return owner == null ? SendHandoff.Hold.HELD : SendHandoff.Hold.WRITING;
+    }
+
+    /** The composer's Enter for a tap's owner: on that pane's attach, or not at all. */
+    private void ownedEnter(InputOwner owner) {
+        if (!owner.attached()) {
+            note("Not sent: that pane was not the one attached");
+            return;
+        }
+        try {
+            queueComposerInput(GpuiTerminalProtocol.ownedCommand(GpuiTerminalProtocol.ENTER_COMMAND, owner.pane,
+                    owner.attach, java.util.UUID.randomUUID().toString()));
+        } catch (JSONException | IllegalArgumentException invalid) {
+            note("Not sent: that pane was not the one attached");
+        }
+    }
+
+    /**
+     * What the pump says of an owned input (main thread): the composer settles its live Send;
+     * anything else not written (its Enter) says so.
+     */
+    private void ownedWritten(String id, SendHandoff.Written outcome) {
+        if (composer != null && composer.written(id, outcome)) return;
+        if (outcome == SendHandoff.Written.NOT_WRITTEN) note("Not sent: another pane is attached now");
     }
 
     /**
@@ -5115,7 +5217,15 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * once. Codex steers each typed message by itself. False when nothing is held here.
      */
     private boolean flushHeld() {
-        Here here = here();
+        return flushHeld(null);
+    }
+
+    /**
+     * Types the held messages of {@code owner}'s pane (null: the pane on screen), only while it
+     * is still live on the tap's attach.
+     */
+    private boolean flushHeld(InputOwner owner) {
+        Here here = owner == null ? here() : here(owner);
         if (outbox == null || !here.live || covered()) return false;
         Outbox.Message head = outbox.outbox().offer(here.lane());
         if (head == null) return false;
@@ -5124,7 +5234,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     private void flushNext(OfferGate.Tap tap, int sent) {
-        Here here = here();
+        // The tapped pane, never whichever is on screen by now (mayType checks its attach).
+        Here here;
+        synchronized (stateLock) { here = here(connection, tap.pane, null); }
         Outbox.Message m = outbox == null ? null : outbox.outbox().offer(here.lane());
         if (m == null || sent >= HeldFlush.MAX || !here.mayType(tap, covered())) {
             PaneProvider provider = paneProvider(here);
@@ -6744,6 +6856,31 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * ({@code "enter"}, the agent's submit key) and a raw Enter both count, on one attach. The
      * window is the "double_enter_ms" display preference (0 turns it off).
      */
+    /**
+     * The composer's input for one pane's attach, taken in its place in the FIFO: written on the
+     * attach it was typed for or not at all (the native side checks under the lock its write
+     * takes, and a miss is no broken link), its outcome posted to the composer by id. Pump thread.
+     */
+    private void pumpOwned(Connection current, GpuiTerminalProtocol.Command command, GpuiTerminalProtocol.Owned owned)
+            throws JSONException {
+        boolean allowed;
+        synchronized (stateLock) { allowed = current(current) && inputAllowed(current); }
+        if (!allowed) {
+            main.post(() -> ownedWritten(owned.id, SendHandoff.Written.NOT_WRITTEN));
+            return;
+        }
+        String result;
+        try {
+            result = RemoteNative.input(current.remoteHandle, owned.pane, owned.with(doubleEnter(current, command, owned.command)));
+        } catch (RuntimeException | LinkageError failed) {
+            main.post(() -> ownedWritten(owned.id, SendHandoff.Written.UNSURE));
+            throw failed;
+        }
+        SendHandoff.Written written = GpuiTerminalProtocol.ownedOutcome(result);
+        main.post(() -> ownedWritten(owned.id, written));
+        if (written == SendHandoff.Written.WRITTEN) current.fastUntil = SystemClock.uptimeMillis() + 1500;
+    }
+
     private String doubleEnter(Connection current, GpuiTerminalProtocol.Command command, String raw) {
         boolean enter = "enter".equals(command.type) || ("keys".equals(command.type) && command.keys.size() == 1
                 && "enter".equals(command.keys.get(0)));
@@ -6799,7 +6936,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         try {
             String raw = nativeTakeCommand(current.generation);
             if (raw != null) {
-                GpuiTerminalProtocol.Command command = GpuiTerminalProtocol.command(raw);
+                // The composer's input for one pane's attach: its target, and the command inside.
+                GpuiTerminalProtocol.Owned owned = GpuiTerminalProtocol.owned(raw);
+                GpuiTerminalProtocol.Command command = GpuiTerminalProtocol.command(owned == null ? raw : owned.command);
                 if ("close".equals(command.type)) {
                     synchronized (stateLock) {
                         if (!current(current)) return;
@@ -6816,19 +6955,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     // means depends on the screen at that moment, so it is never
                     // replayed later (messages are held by the outbox instead).
                     main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
+                    if (owned != null) main.post(() -> ownedWritten(owned.id, SendHandoff.Written.NOT_WRITTEN));
                     return;
                 }
                 mutation = true;
                 keyboardRaisedByApp = false;   // typed: the keyboard is in use
-                raw = doubleEnter(current, command, raw);
-                String result = RemoteNative.input(current.remoteHandle, current.paneId, raw);
-                if (!new JSONObject(result).optBoolean("queued", false)) throw new IOException("Input was not queued");
-                // Keep full-speed polling briefly after typing so echo stays immediate.
-                current.fastUntil = SystemClock.uptimeMillis() + 1500;
-                // Binary input has no daemon receipt. Submit is one TextCommit+Enter
-                // batch; this status deliberately means queued, never acknowledged.
-                synchronized (stateLock) {
-                    if (current(current)) publish(current, "Input queued over SSH");
+                if (owned != null) {
+                    pumpOwned(current, command, owned);
+                } else {
+                    raw = doubleEnter(current, command, raw);
+                    String result = RemoteNative.input(current.remoteHandle, current.paneId, raw);
+                    if (!new JSONObject(result).optBoolean("queued", false)) throw new IOException("Input was not queued");
+                    // Keep full-speed polling briefly after typing so echo stays immediate.
+                    current.fastUntil = SystemClock.uptimeMillis() + 1500;
+                    // Binary input has no daemon receipt. Submit is one TextCommit+Enter
+                    // batch; this status deliberately means queued, never acknowledged.
+                    synchronized (stateLock) {
+                        if (current(current)) publish(current, "Input queued over SSH");
+                    }
                 }
                 mutation = false;
             }

@@ -136,6 +136,61 @@ final class GpuiTerminalProtocol {
         return new JSONObject().put("type", "compose").put("text", text).toString();
     }
 
+    /** The composer's Enter button: the key that submits to the pane's program. */
+    static final String ENTER_COMMAND = "{\"type\":\"enter\"}";
+
+    /**
+     * {@code commandJson} (a compose, the Enter button or keys) typed for {@code pane} on the
+     * core's attach {@code attach}: written there or not at all (model::Command::Owned). It keeps
+     * its place in the one input FIFO; the pump reports {@code id}'s outcome.
+     */
+    static String ownedCommand(String commandJson, String pane, long attach, String id) throws JSONException {
+        if (pane == null || pane.isEmpty() || attach <= 0 || id == null || id.isEmpty()) {
+            throw new IllegalArgumentException("An owned command needs its pane, attach and id");
+        }
+        return new JSONObject().put("type", "owned").put("pane", pane).put("attach", attach).put("id", id)
+                .put("command", new JSONObject(commandJson)).toString();
+    }
+
+    /** An owned command as the pump takes it: its target, its id and the command inside. */
+    static final class Owned {
+        final String pane;
+        final long attach;
+        final String id;
+        /** The command typed, as JSON ({@link #command(String)} validates it). */
+        final String command;
+
+        Owned(String pane, long attach, String id, String command) {
+            this.pane = pane;
+            this.attach = attach;
+            this.id = id;
+            this.command = command;
+        }
+
+        /** The same target and id around {@code commandJson} (the double-Enter's send-now). */
+        String with(String commandJson) throws JSONException {
+            return ownedCommand(commandJson, pane, attach, id);
+        }
+    }
+
+    /**
+     * The owned command in {@code raw} (as the native FIFO hands it back), or null for any other
+     * command. Only the native side builds these: it refused anything malformed at the enqueue.
+     */
+    static Owned owned(String raw) throws JSONException {
+        if (raw == null) return null;
+        JSONObject value = new JSONObject(raw);
+        if (!"owned".equals(value.optString("type"))) return null;
+        JSONObject command = value.getJSONObject("command");
+        return new Owned(value.getString("pane"), value.getLong("attach"), value.getString("id"), command.toString());
+    }
+
+    /** What the native input answered for an owned command: written, or not ({"stale":true}). */
+    static SendHandoff.Written ownedOutcome(String reply) throws JSONException {
+        JSONObject value = new JSONObject(reply);
+        return value.optBoolean("queued", false) ? SendHandoff.Written.WRITTEN : SendHandoff.Written.NOT_WRITTEN;
+    }
+
     static String shortcuts(String configuration) throws JSONException {
         JSONArray result = new JSONArray();
         for (Shortcut shortcut : Shortcut.parseConfiguration(configuration)) {

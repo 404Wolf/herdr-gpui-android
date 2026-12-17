@@ -24,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.InputOwner;
 import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
@@ -67,6 +68,16 @@ final class ComposerBar {
          */
         default boolean send(String text, String id) { return send(text); }
         /**
+         * {@link #send(String, String)} for the pane the tap typed for ({@link #owner}): held in
+         * that pane's lane, or typed live on its attach ({@link SendHandoff.Hold#WRITING}, the
+         * draft staying until {@link ComposerBar#written}), never into a pane attached since.
+         */
+        default SendHandoff.Hold send(String text, String id, InputOwner owner) {
+            return send(text, id) ? SendHandoff.Hold.HELD : SendHandoff.Hold.NOT_HELD;
+        }
+        /** The tap's owner: the draft's pane, with its attach when it is the one attached now. */
+        default InputOwner owner(String host, String pane) { return new InputOwner(host, pane, 0, 0); }
+        /**
          * Step 4 of the Send handoff: message {@code id}, held by {@link #send(String, String)},
          * may now be acted on (typed at once when its pane is live): its draft's clear is on disk.
          */
@@ -77,8 +88,12 @@ final class ComposerBar {
         default boolean queuedKnown(String id) { return queuedText(id) != null; }
         /** Sends Enter as a terminal key, with the toolbar's usual Enter behaviour. */
         void enterKey();
+        /** The composer's Enter for {@code owner}'s pane: on the tap's attach, or not at all. */
+        default void enterKey(InputOwner owner) { enterKey(); }
         /** Types this pane's held messages now, oldest first, each once; false when none is held here. */
         default boolean flushHeld() { return false; }
+        /** {@link #flushHeld()} for {@code owner}'s pane, only while the tap's attach is on screen. */
+        default boolean flushHeld(InputOwner owner) { return flushHeld(); }
         /** Hides the on-screen keyboard, whichever view owns it. */
         void hideKeyboard();
         /** Typing into the draft began or ended: the tabletop key deck makes way for it ({@link BarLayout}). */
@@ -570,6 +585,11 @@ final class ComposerBar {
 
     /** A Send that had not finished when the app last stopped; settled once the outbox is read. */
     private SendHandoff.Record handoff;
+    /** A Send being typed live ({@link SendHandoff.Hold#WRITING}): its draft stays until {@link #written}. */
+    private SendHandoff.Record writing;
+    /** How long a live write may go unanswered before its draft is offered again as unsure. */
+    private static final long WRITE_ANSWER_MS = 10_000;
+    private Runnable writeUnanswered;
 
     /**
      * Settles a Send the app stopped in the middle of (§3.2): its message held, the draft that
@@ -725,7 +745,8 @@ final class ComposerBar {
         enter.setFocusable(false);
         enter.setSaveEnabled(false);
         enter.setContentDescription("Enter");
-        enter.setOnClickListener(v -> host.enterKey());
+        // The pane whose bar this is, on the attach it has now: never one attached later.
+        enter.setOnClickListener(v -> host.enterKey(host.owner(drafts.host(), drafts.pane())));
         LinearLayout.LayoutParams enterParams = new LinearLayout.LayoutParams(-2, dp(48));
         enterParams.setMargins(dp(2), 0, dp(6), 0);
         bar.addView(enter, enterParams);
@@ -1891,15 +1912,22 @@ final class ComposerBar {
             if (input != null && field.hasFocus()) input.restartInput(field);
             drafts.edit(field.getText().toString());
         }
+        // Where this tap typed for, read now: a pane picked or attached from here on cannot take it.
+        InputOwner to = host.owner(drafts.host(), drafts.pane());
         String outgoing = composing ? drafts.outgoing() : null;
+        if (outgoing != null && writing != null) {
+            // One live Send at a time: its draft is still here until the pane says it was written.
+            host.notice("Still sending the last message");
+            return;
+        }
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
             // oldest first, each once; the harness then takes them in its own way (Codex steers
             // its running turn; Claude Code and Antigravity queue them and their send-now key
             // sends them at once). Nothing held: the key that submits to the pane's program
             // (Antigravity's Ctrl+Enter, else Enter).
-            if (composing && host.flushHeld()) return;
-            host.enterKey();
+            if (composing && host.flushHeld(to)) return;
+            host.enterKey(to);
             return;
         }
         // The durable handoff (§3.2): the exact text is on disk as a draft or as a held
@@ -1913,8 +1941,8 @@ final class ComposerBar {
                         .putString(SendHandoff.KEY, r.encode()).commit();
             }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
-                return host.send(r.text, r.id);
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                return host.send(r.text, r.id, to);
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
@@ -1938,9 +1966,48 @@ final class ComposerBar {
             return;
         }
         if (result == SendHandoff.Result.NOT_HELD) return;
+        if (result == SendHandoff.Result.WRITING) {
+            writing = record;
+            writeUnanswered = () -> written(record.id, SendHandoff.Written.UNSURE);
+            field.postDelayed(writeUnanswered, WRITE_ANSWER_MS);
+            return;
+        }
         transcribedOnPhone = false;
         nothingHeard = null;
         showText("");
+    }
+
+    /**
+     * The outcome of a live write (main thread): written, its draft is cleared, if it still
+     * holds exactly that text; otherwise the draft stays and says why. False: {@code id} is not
+     * the composer's live Send.
+     */
+    boolean written(String id, SendHandoff.Written outcome) {
+        SendHandoff.Record record = writing;
+        if (record == null || !record.id.equals(id)) return false;
+        writing = null;
+        field.removeCallbacks(writeUnanswered);
+        writeUnanswered = null;
+        boolean cleared = SendHandoff.settle(record, outcome, new SendHandoff.Settle() {
+            @Override public boolean clearSent(SendHandoff.Record r) {
+                drafts.removeSent(r.owner, r.text);
+                return preferences.edit().putString(DRAFTS, drafts.encode()).remove(SendHandoff.KEY).commit();
+            }
+
+            @Override public void forget(SendHandoff.Record r) {
+                preferences.edit().remove(SendHandoff.KEY).commit();
+            }
+        });
+        if (outcome == SendHandoff.Written.WRITTEN) {
+            transcribedOnPhone = false;
+            nothingHeard = null;
+            showText(drafts.text());
+            if (!cleared) host.notice("Sent, but the draft could not be cleared on disk");
+        } else {
+            host.notice(outcome == SendHandoff.Written.UNSURE ? "It may have been sent; the draft is kept"
+                    : "Not sent: another pane is attached now; the draft is kept");
+        }
+        return true;
     }
 
     /** The draft changed under us (dictation, a pane switch): the field and the ghost follow. */
