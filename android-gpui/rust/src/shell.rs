@@ -6,13 +6,15 @@ use crate::{
     remote::{self, Error, Result},
     provider::Key,
 };
-use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
+use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme, Then};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
+use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -30,6 +32,9 @@ struct Shell {
     exit: ShellExit,
     guard: BridgeGuard,
     runtime: tokio::runtime::Runtime,
+    /// Owned input whose outcome the phone waits for: its attempt, and the
+    /// marker Rio's input thread fires once its bytes are written.
+    outcomes: Arc<Waiting>,
 }
 
 static SHELLS: LazyLock<Mutex<HashMap<u64, Shell>>> = LazyLock::new(Default::default);
@@ -106,6 +111,7 @@ pub fn open(config: &str, credentials: &str, columns: u16, rows: u16) -> Result<
             exit,
             guard,
             runtime,
+            outcomes: Arc::default(),
         },
     );
     Ok(id)
@@ -121,6 +127,75 @@ pub fn input(id: u64, raw: &str) -> Result<bool> {
     let command = model::parse_command(raw)?;
     let session = session(id).ok_or(Error::Closed)?;
     Ok(send(&session, &command))
+}
+
+/// Writes one owned input (`model::Command::Owned`) into the shell: bound by
+/// the generation alone, it has no attach. All its bytes are admitted as one
+/// item of Rio's input queue or none are (`{"outcome":"unwritten"}`, the queue
+/// is full); else `{"outcome":"queued"}`, and an input with an attempt is
+/// answered by [`outcomes`] once Rio's input thread wrote it, or
+/// `{"outcome":"unsure"}` when its answer could not be asked for.
+pub fn input_owned(id: u64, raw: &str) -> Result<String> {
+    let Command::Owned { attempt, command, .. } = model::parse_command(raw)? else {
+        return Err(Error::Input(crate::Error::InvalidCommand));
+    };
+    let (session, outcomes) = {
+        let all = shells();
+        let shell = all.get(&id).ok_or(Error::Closed)?;
+        (shell.session.clone(), shell.outcomes.clone())
+    };
+    let outcome = write_owned(&session, &outcomes, &command, attempt)?;
+    Ok(json!({"outcome":outcome}).to_string())
+}
+
+/// Owned shell input waiting for its answer: its attempt, and the marker.
+type Waiting = Mutex<VecDeque<(String, mpsc::Receiver<()>)>>;
+
+/// [`input_owned`]'s write of `command` into `session`, its answer awaited
+/// in `waiting` under `attempt` ("" for none).
+fn write_owned(session: &Session, waiting: &Waiting, command: &Command, attempt: String) -> Result<&'static str> {
+    // A shell's submit key is Enter, and it has no send-now.
+    let Some((parts, None, _)) = remote::owned_parts(session, &json!({}), command) else {
+        return Err(Error::Input(crate::Error::InvalidKeys));
+    };
+    if !session.then(move |_| parts.into_iter().map(Then::Write).collect()) {
+        return Ok("unwritten");
+    }
+    if attempt.is_empty() {
+        return Ok("queued");
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    if !session.then(move |_| {
+        let _ = tx.send(());
+        Vec::new()
+    }) {
+        return Ok("unsure");
+    }
+    waiting.lock().unwrap_or_else(PoisonError::into_inner).push_back((attempt, rx));
+    Ok("queued")
+}
+
+/// The outcomes of owned shell input answered since the last call, as
+/// `remote::outcomes` answers them: `written` once Rio's input thread wrote
+/// every byte to the SSH channel; `unsure` when it stopped first (a write
+/// failed: some may have gone). A shell that is gone has none.
+pub fn outcomes(id: u64) -> Value {
+    shells().get(&id).map(|shell| shell.outcomes.clone()).map_or_else(|| json!([]), |waiting| answered(&waiting))
+}
+
+fn answered(waiting: &Waiting) -> Value {
+    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut answered = Vec::new();
+    waiting.retain(|(attempt, rx)| {
+        let outcome = match rx.try_recv() {
+            Ok(()) => "written",
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => "unsure",
+        };
+        answered.push(json!({"attempt":attempt,"outcome":outcome}));
+        false
+    });
+    Value::Array(answered)
 }
 
 /// Whether the remote shell is still running.
@@ -163,7 +238,8 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
         Command::Compose { text } => compose(session, text, Key::Enter),
         Command::Enter {} => session.key(&Key::Enter.press()),
-        Command::Close => false,
+        // Written only through the session that checks their target and intent.
+        Command::Close | Command::SendNow { .. } | Command::Owned { .. } => false,
     }
 }
 
@@ -177,6 +253,31 @@ pub(crate) fn compose(session: &Session, text: &str, submit: Key) -> bool {
 /// One of the app's key names (see `model::valid_key`) as a terminal key.
 /// Single characters that are not terminal keys (space, digits, y/n) are typed.
 fn send_key(session: &Session, name: &str) -> bool {
+    let (press, plain) = press_for(name);
+    if session.key(&press) {
+        return true;
+    }
+    match &press.text {
+        Some(text) if plain => session.type_text(text),
+        _ => false,
+    }
+}
+
+/// What [`send_key`] would send for `name`, without sending it: for a caller
+/// that writes on its own ordered path. None when it is no terminal key.
+pub(crate) fn key_bytes(session: &Session, name: &str) -> Option<Vec<u8>> {
+    let (press, plain) = press_for(name);
+    if let Some(bytes) = session.key_bytes(&press) {
+        return Some(bytes);
+    }
+    match &press.text {
+        Some(text) if plain => Some(session.text_bytes(text)),
+        _ => None,
+    }
+}
+
+/// `name` as a key press, and whether it has no modifier.
+fn press_for(name: &str) -> (KeyPress, bool) {
     let (modifier, key) = name.split_once('+').unwrap_or(("", name));
     let key = if key == "esc" { "escape" } else { key };
     let typed = if key == "space" { " " } else { key };
@@ -187,13 +288,7 @@ fn send_key(session: &Session, name: &str) -> bool {
         shift: modifier == "shift",
         text: (typed.chars().count() == 1).then(|| typed.into()),
     };
-    if session.key(&press) {
-        return true;
-    }
-    match &press.text {
-        Some(text) if modifier.is_empty() => session.type_text(text),
-        _ => false,
-    }
+    (press, modifier.is_empty())
 }
 
 #[cfg(test)]
@@ -204,6 +299,37 @@ mod tests {
     use crate::{model, remote::Error};
     use gpui_rio::Session;
     use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+
+    /// The composer's message into a raw shell: its bytes admitted whole as
+    /// one item, then answered `written` once Rio's input thread wrote them
+    /// to the stream, never at admission.
+    #[test]
+    fn an_owned_message_is_answered_written_once_its_bytes_are_written() {
+        use super::{answered, write_owned};
+        use serde_json::json;
+        let (local, mut remote) = UnixStream::pair().unwrap();
+        local.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        remote.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let session = Session::start(local.try_clone().unwrap(), local, |_, _| {}, theme(&model::palette()), 80, 24).unwrap();
+        let waiting = std::sync::Mutex::default();
+        let compose = Command::Compose { text: "ls -l".into() };
+        assert_eq!(write_owned(&session, &waiting, &compose, "m1".into()).unwrap(), "queued");
+        let mut received = vec![0; 6];
+        remote.read_exact(&mut received).unwrap();
+        assert_eq!(received, b"ls -l\r");
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let done = answered(&waiting);
+            if done != json!([]) {
+                assert_eq!(done, json!([{"attempt":"m1","outcome":"written"}]));
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let send_now = Command::SendNow { provider: "claude".into(), within_ms: 100, alone: false };
+        assert!(matches!(write_owned(&session, &waiting, &send_now, "m2".into()), Err(Error::Input(_))));
+    }
 
     #[test]
     fn commands_become_the_bytes_a_shell_expects() {

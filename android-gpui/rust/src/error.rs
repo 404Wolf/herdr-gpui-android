@@ -12,6 +12,8 @@ pub enum Error {
     StaleGeneration,
     #[error("Input queue is full; wait before trying again")]
     QueueFull,
+    #[error("No pane is attached to type into; wait for it, then type again")]
+    NoInputTarget,
     #[error("Text must contain 1–65536 UTF-8 bytes")]
     InvalidText,
     #[error("Unsupported terminal key or key sequence")]

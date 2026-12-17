@@ -136,6 +136,107 @@ final class GpuiTerminalProtocol {
         return new JSONObject().put("type", "compose").put("text", text).toString();
     }
 
+    /** The composer's Enter: the key that submits to the pane's program, chosen at the write. */
+    static final String ENTER_COMMAND = "{\"type\":\"enter\"}";
+
+    /**
+     * "Send now": {@code provider}'s send-now key while its turn still works, within
+     * {@code withinMs}, decided where it is written; else its submit key (a double Enter), or
+     * nothing when {@code alone} (a flush's tail: its messages are typed already).
+     */
+    static String sendNowCommand(String provider, long withinMs, boolean alone) throws JSONException {
+        return new JSONObject().put("type", "send_now").put("provider", provider).put("within_ms", withinMs)
+                .put("alone", alone).toString();
+    }
+
+    /**
+     * {@code commandJson} typed for {@code owner} (model::Command::Owned): written to its target,
+     * in its input epoch, or not at all, in its place in the one input queue. {@code attempt}
+     * ("" for a key nobody waits on) names the outcome the pump reports.
+     */
+    static String ownedCommand(String commandJson, dev.herdr.android.composer.InputOwner owner, String attempt)
+            throws JSONException {
+        return new JSONObject().put("type", "owned").put("pane", owner.pane).put("attach", owner.attach)
+                .put("epoch", owner.epoch).put("attempt", attempt == null ? "" : attempt)
+                .put("command", new JSONObject(commandJson)).toString();
+    }
+
+    /** An owned command as the pump takes it from the queue. */
+    static final class Owned {
+        final String pane;
+        final long attach, epoch;
+        final String attempt;
+        /** The command typed, as JSON, and its type. */
+        final String command, type;
+        /** Its text (null for none) and keys (empty for none), as the mailbox validated them. */
+        final String text;
+        final List<String> keys;
+        private final JSONObject value;
+
+        private Owned(JSONObject value) throws JSONException {
+            this.value = value;
+            pane = value.getString("pane");
+            attach = value.getLong("attach");
+            epoch = value.getLong("epoch");
+            attempt = value.getString("attempt");
+            JSONObject inner = value.getJSONObject("command");
+            command = inner.toString();
+            type = inner.getString("type");
+            text = inner.has("text") ? inner.getString("text") : null;
+            JSONArray array = inner.optJSONArray("keys");
+            List<String> list = new ArrayList<>();
+            for (int i = 0; array != null && i < array.length(); i++) list.add(array.getString(i));
+            keys = Collections.unmodifiableList(list);
+        }
+
+        /** An Enter: the composer's (the pane's submit key) or a lone Enter key. */
+        boolean enter() {
+            return "enter".equals(type) || ("keys".equals(type) && keys.size() == 1 && "enter".equals(keys.get(0)));
+        }
+
+        /** The same target around {@code commandJson} under {@code attempt} (a double Enter's). */
+        String with(String commandJson, String attempt) throws JSONException {
+            return new JSONObject(value.toString()).put("command", new JSONObject(commandJson))
+                    .put("attempt", attempt).toString();
+        }
+
+        /** The whole owned command, as taken. */
+        String raw() {
+            return value.toString();
+        }
+    }
+
+    /** The owned command {@code raw} is, or null for any other command (a close, untargeted input). */
+    static Owned owned(String raw) throws JSONException {
+        if (raw == null) return null;
+        JSONObject value = new JSONObject(raw);
+        return "owned".equals(value.optString("type")) ? new Owned(value) : null;
+    }
+
+    /**
+     * The native writer's answer for an owned command it was handed: null when it is queued and
+     * its outcome comes later; else the outcome now (a refusal, or a shell input whose answer
+     * could not be asked for).
+     */
+    static InputOutcome ownedReply(String reply) throws JSONException {
+        JSONObject value = new JSONObject(reply);
+        String outcome = value.optString("outcome", "");
+        if ("queued".equals(outcome)) return null;
+        return InputOutcome.ofNative(outcome, value.optString("why", "refused"));
+    }
+
+    /** The outcomes the native writer answered ({@code [{"attempt","outcome"}]}), by attempt, in order. */
+    static java.util.Map<String, InputOutcome> outcomes(String json) throws JSONException {
+        java.util.Map<String, InputOutcome> answered = new java.util.LinkedHashMap<>();
+        if (json == null) return answered;
+        JSONArray array = new JSONArray(json);
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject one = array.getJSONObject(i);
+            answered.put(one.getString("attempt"), InputOutcome.ofNative(one.optString("outcome", ""), "refused"));
+        }
+        return answered;
+    }
+
     static String shortcuts(String configuration) throws JSONException {
         JSONArray result = new JSONArray();
         for (Shortcut shortcut : Shortcut.parseConfiguration(configuration)) {

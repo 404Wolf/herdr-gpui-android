@@ -47,14 +47,19 @@ public final class SendWhileTranscribingTest {
         }
 
         /** ComposerBar.enter, minus the keyboard's field. */
-        @Override public void enter() {
+        /** A tap on Send now, for the pane on screen. */
+        void enter() {
+            enter(Owners.TAP);
+        }
+
+        @Override public void enter(dev.herdr.android.composer.InputOwner owner) {
             switch (DictationRouting.onEnter(state)) {
                 case STOP_THEN_SEND:
-                    routing.sendWhenDone();
+                    routing.sendWhenDone(owner);
                     engine.stop();
                     return;
                 case SEND_WHEN_DONE:
-                    routing.sendWhenDone();
+                    routing.sendWhenDone(owner);
                     return;
                 default:
             }

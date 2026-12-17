@@ -159,8 +159,10 @@ public final class RemoteVmInstrumentation extends Instrumentation {
         require(nativeClosed(handle), "Closed native handle was retained");
         boolean inputRejected = false;
         try {
-            nativeJson("input", new Class<?>[]{long.class, String.class, String.class}, handle, PANE,
-                    new JSONObject().put("type", "text").put("text", "CLOSED_HANDLE_MUST_NOT_SEND").toString());
+            nativeJson("inputOwned", new Class<?>[]{long.class, String.class}, handle,
+                    new JSONObject().put("type", "owned").put("pane", PANE).put("attach", 1).put("epoch", 0)
+                            .put("attempt", "closed").put("command", new JSONObject().put("type", "text")
+                                    .put("text", "CLOSED_HANDLE_MUST_NOT_SEND")).toString());
         } catch (IllegalStateException closed) { inputRejected = isClosedFailure(closed); }
         require(inputRejected, "Closed handle accepted input or failed for another reason");
         pass("Closing an actual native session invalidates its handle and rejects subsequent input");

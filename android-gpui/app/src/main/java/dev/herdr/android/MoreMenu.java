@@ -36,7 +36,9 @@ final class MoreMenu {
         /** The Overview and Tasks panel, shown or hidden: its words say which ({@link #label}). */
         PANEL(MoreMenu.USAGE, "Overview and tasks", 0),
         /** A refused binding's way out (11-24). */
-        RECONFIRM(MoreMenu.VIEW, "Re-confirm this computer", 0);
+        RECONFIRM(MoreMenu.VIEW, "Re-confirm this computer", 0),
+        /** The composer's messages sent in the last minutes, quietly kept (composer.RecentlySent). */
+        RECENT(MoreMenu.ATTACH, "Recently sent", 0);
 
         final int order;
         final int icon;
@@ -68,10 +70,12 @@ final class MoreMenu {
      * The entries, in the order they are added (the menu then sorts them by {@link Item#order},
      * ties as added). A raw {@code shell} has no panes, hosts, usage or panel; {@code navigation}
      * (an agent's barless pane) adds hosts and the gestures; an image goes only to an agent's
-     * composer ({@code canAttach}); and re-confirming is there only while the binding is
-     * {@code refused}.
+     * composer ({@code canAttach}); re-confirming is there only while the binding is
+     * {@code refused}; and the recently sent messages only while there are some
+     * ({@code recentlySent}).
      */
-    static List<Item> items(boolean shell, boolean navigation, boolean canAttach, boolean refused) {
+    static List<Item> items(boolean shell, boolean navigation, boolean canAttach, boolean refused,
+            boolean recentlySent) {
         List<Item> out = new ArrayList<>();
         out.add(Item.VIEW);
         out.add(Item.SESSION);
@@ -83,6 +87,7 @@ final class MoreMenu {
             out.add(Item.GESTURES);
         }
         if (canAttach) out.add(Item.ATTACH);
+        if (recentlySent) out.add(Item.RECENT);
         if (!shell) out.add(Item.USAGE);
         // The Work panel opens from the right edge (Wolf 11-22: no Work button); the menu offers
         // it too, for TalkBack and anyone the gesture doesn't suit, on the unfolded screen as on

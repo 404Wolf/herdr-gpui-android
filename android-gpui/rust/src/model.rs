@@ -7,7 +7,8 @@ use std::{collections::VecDeque, sync::Arc};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub const MAX_COMMANDS: usize = 64;
-pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 128;
+/// A text command at its worst escaping, with room for an owned command's target.
+pub const MAX_COMMAND_JSON: usize = 65_536 * 6 + 1024;
 pub const MAX_TEXT_BYTES: usize = 65_536;
 pub const MAX_SUBMIT_BYTES: usize = 4_096;
 pub const MAX_SNAPSHOT_BYTES: usize = 524_288;
@@ -682,6 +683,44 @@ pub enum Command {
     /// `Keys` with "enter". A struct with no fields, so that an unknown field
     /// is refused (serde lets a tagged unit variant ignore them).
     Enter {},
+    /// A double Enter's "send now": `provider`'s send-now key while its turn
+    /// still works, within `within_ms`; else the submit key, or nothing when
+    /// `alone` (a flush's tail: its messages are typed already). Only inside
+    /// [`Command::Owned`], which binds it to the attach it was tapped over.
+    #[serde(rename = "send_now")]
+    SendNow {
+        provider: String,
+        within_ms: u64,
+        #[serde(default)]
+        alone: bool,
+    },
+    /// Input typed for one target, stamped at the gesture: the pane `pane`
+    /// on the core's attach `attach`, in input epoch `epoch` (a raw shell or
+    /// the companion: no attach, 0, bound by the generation alone). Written
+    /// there in that epoch or not at all, in its place in this one FIFO.
+    /// `attempt` ("" for a key nobody waits on) names the outcome the phone
+    /// is told.
+    Owned { pane: String, attach: u64, epoch: u64, attempt: String, command: Box<Command> },
+}
+
+/// The longest attempt id an owned command carries (a UUID is 36).
+pub const MAX_ATTEMPT: usize = 64;
+/// The longest pane id an owned command names.
+pub const MAX_OWNED_PANE: usize = 256;
+/// The longest a send-now may wait for its write.
+pub const MAX_SEND_NOW_MS: u64 = 60_000;
+
+/// Who plain input is for, stamped on each input command as it is queued:
+/// the pane attached on screen at that moment, in the input epoch then. The
+/// phone sets it whenever either changes; a pick still on its way, or input
+/// closed, refuses input outright. A raw shell or the companion is bound by
+/// the generation alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum InputStamp {
+    #[default]
+    Untargeted,
+    Core { pane: String, attach: u64, epoch: u64 },
+    Refused,
 }
 
 impl Command {
@@ -707,7 +746,57 @@ impl Command {
             {
                 Err(Error::InvalidKeys)
             }
+            Self::SendNow { provider, within_ms, .. }
+                if provider.is_empty()
+                    || provider.len() > 32
+                    || !provider.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                    || *within_ms == 0
+                    || *within_ms > MAX_SEND_NOW_MS =>
+            {
+                Err(Error::InvalidCommand)
+            }
+            Self::Owned { pane, attempt, command, .. } => {
+                let plain_attempt = attempt.len() <= MAX_ATTEMPT
+                    && attempt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                let plain_pane = pane.len() <= MAX_OWNED_PANE && !pane.chars().any(char::is_control);
+                if !plain_attempt || !plain_pane || !command.is_input() {
+                    return Err(Error::InvalidCommand);
+                }
+                command.validate()
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Whether this is something typed (what an owned command may carry).
+    fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Text { .. }
+                | Self::Keys { .. }
+                | Self::Submit { .. }
+                | Self::Compose { .. }
+                | Self::Enter {}
+                | Self::SendNow { .. }
+        )
+    }
+
+    /// This command as `stamp` has it: plain input owned by the stamped
+    /// target, or refused with none; anything else as it is.
+    pub fn stamped(self, stamp: &InputStamp) -> Result<Self> {
+        if !self.is_input() {
+            return Ok(self);
+        }
+        match stamp {
+            InputStamp::Untargeted => Ok(self),
+            InputStamp::Refused => Err(Error::NoInputTarget),
+            InputStamp::Core { pane, attach, epoch } => Ok(Self::Owned {
+                pane: pane.clone(),
+                attach: *attach,
+                epoch: *epoch,
+                attempt: String::new(),
+                command: Box::new(self),
+            }),
         }
     }
 }
@@ -1274,6 +1363,8 @@ pub struct Mailbox {
     held: bool,
     /// The host and pane `shell` was attached for, recorded with it.
     frame_target: Option<FrameTarget>,
+    /// Who input queued now is for (see [`InputStamp`]); reset with each generation.
+    stamp: InputStamp,
 }
 
 /// The host and pane a renderer was attached for. It is recorded with the
@@ -1369,6 +1460,7 @@ impl Default for Mailbox {
             shell: 0,
             held: false,
             frame_target: None,
+            stamp: InputStamp::Untargeted,
         }
     }
 }
@@ -1401,6 +1493,7 @@ impl Mailbox {
             self.shell_pan = ShellPan::default();
             self.shell = 0;
             self.frame_target = None;
+            self.stamp = InputStamp::Untargeted;
         }
         if !active {
             self.commands.clear();
@@ -1428,6 +1521,7 @@ impl Mailbox {
         }
         self.generation = generation;
         self.commands.clear();
+        self.stamp = InputStamp::Untargeted;
         self.ime_session = 0;
         self.preedit = Arc::from("");
         self.active = false;
@@ -1719,7 +1813,17 @@ impl Mailbox {
         self.push_command(command)
     }
 
+    /// Who input queued for `generation` from now on is for (see [`InputStamp`]).
+    pub fn set_stamp(&mut self, generation: i64, stamp: InputStamp) -> Result<()> {
+        if generation != self.generation {
+            return Err(Error::StaleGeneration);
+        }
+        self.stamp = stamp;
+        Ok(())
+    }
+
     fn push_command(&mut self, command: Command) -> Result<()> {
+        let command = command.stamped(&self.stamp)?;
         command.validate()?;
         if self.commands.len() >= MAX_COMMANDS {
             return Err(Error::QueueFull);
@@ -2048,6 +2152,102 @@ mod tests {
             parse_surface(&" ".repeat(MAX_SNAPSHOT_BYTES + 1)),
             Err(Error::InvalidText)
         ));
+    }
+
+    #[test]
+    fn an_owned_command_carries_its_target_epoch_and_attempt_and_only_input() {
+        let owned = parse_command(
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":3,"attempt":"0f1e-2d","command":{"type":"compose","text":"hi"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            owned,
+            Command::Owned {
+                pane: "t5".into(),
+                attach: 7,
+                epoch: 3,
+                attempt: "0f1e-2d".into(),
+                command: Box::new(Command::Compose { text: "hi".into() }),
+            }
+        );
+        // The pump reads back exactly what was queued.
+        assert_eq!(parse_command(&serde_json::to_string(&owned).unwrap()).unwrap(), owned);
+        for inner in [
+            r#"{"type":"enter"}"#,
+            r#"{"type":"keys","keys":["enter"]}"#,
+            r#"{"type":"text","text":"x"}"#,
+            r#"{"type":"send_now","provider":"antigravity","within_ms":5000}"#,
+            r#"{"type":"send_now","provider":"antigravity","within_ms":5000,"alone":true}"#,
+        ] {
+            let json = format!(r#"{{"type":"owned","pane":"","attach":0,"epoch":0,"attempt":"","command":{inner}}}"#);
+            assert!(parse_command(&json).is_ok(), "refused {json}");
+        }
+        for bad in [
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a b","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"t\u0007","attach":7,"epoch":1,"attempt":"a","command":{"type":"enter"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"close"}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"keys","keys":[]}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"enter"}}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"send_now","provider":"","within_ms":5}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"send_now","provider":"claude","within_ms":0}}"#,
+            r#"{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"a","command":{"type":"enter"},"extra":1}"#,
+        ] {
+            assert!(parse_command(bad).is_err(), "accepted {bad}");
+        }
+        let long = "a".repeat(MAX_ATTEMPT + 1);
+        let json = format!(r#"{{"type":"owned","pane":"t5","attach":7,"epoch":1,"attempt":"{long}","command":{{"type":"enter"}}}}"#);
+        assert!(parse_command(&json).is_err());
+    }
+
+    /// Plain input is stamped as it is queued with who it is for then, so a
+    /// pane attached or an epoch opened later never takes it; with no target
+    /// (a pick on its way, input closed) it is refused at once. Owned input
+    /// keeps its own target, and every kind keeps its place in the one FIFO.
+    #[test]
+    fn input_is_stamped_with_its_target_as_it_is_queued_and_keeps_its_place() {
+        let mut box_ = Mailbox::default();
+        box_.set_active(4, true);
+        // Untargeted (a raw shell, the companion): as it is.
+        box_.enqueue(4, text("a")).unwrap();
+        let a_on_7 = InputStamp::Core { pane: "A".into(), attach: 7, epoch: 2 };
+        box_.set_stamp(4, a_on_7).unwrap();
+        box_.enqueue(4, Command::Keys { keys: vec!["enter".into()] }).unwrap();
+        let send = Command::Owned {
+            pane: "A".into(),
+            attach: 7,
+            epoch: 2,
+            attempt: "s1".into(),
+            command: Box::new(Command::Compose { text: "hi".into() }),
+        };
+        box_.enqueue(4, send.clone()).unwrap();
+        // B picked, not attached yet: refused, never kept for B.
+        box_.set_stamp(4, InputStamp::Refused).unwrap();
+        assert!(matches!(box_.enqueue(4, text("b")), Err(Error::NoInputTarget)));
+        box_.set_stamp(4, InputStamp::Core { pane: "B".into(), attach: 8, epoch: 2 }).unwrap();
+        box_.enqueue(4, text("c")).unwrap();
+        assert_eq!(box_.take_command(4), Some(text("a")));
+        assert_eq!(
+            box_.take_command(4),
+            Some(Command::Owned {
+                pane: "A".into(),
+                attach: 7,
+                epoch: 2,
+                attempt: String::new(),
+                command: Box::new(Command::Keys { keys: vec!["enter".into()] }),
+            })
+        );
+        assert_eq!(box_.take_command(4), Some(send));
+        assert!(matches!(
+            box_.take_command(4),
+            Some(Command::Owned { pane, attach: 8, .. }) if pane == "B"
+        ));
+        assert!(box_.take_command(4).is_none());
+        // A stamp is the generation's own: a new one starts untargeted.
+        assert!(matches!(box_.set_stamp(3, InputStamp::Refused), Err(Error::StaleGeneration)));
+        box_.set_stamp(4, InputStamp::Refused).unwrap();
+        box_.set_active(5, true);
+        box_.enqueue(5, text("d")).unwrap();
+        assert_eq!(box_.take_command(5), Some(text("d")));
     }
 
     #[test]

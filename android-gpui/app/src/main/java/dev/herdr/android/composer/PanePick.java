@@ -50,6 +50,11 @@ public final class PanePick {
         return core.isEmpty() ? shown : core;
     }
 
+    /** Whether a pick waits for the core: the pane on screen is not yet the attached one. */
+    public boolean waiting() {
+        return !pending.isEmpty();
+    }
+
     /** The pane the core last attached; "" before the first ready reply. */
     public String attached() {
         return attached;

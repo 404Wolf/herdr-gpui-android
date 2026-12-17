@@ -99,7 +99,13 @@ pub struct Session {
     inputs: AtomicU64,
     // Type-erased so one session type serves every transport.
     resize: Box<dyn Fn(u16, u16) + Send + Sync>,
+    /// Where typed input goes instead of the input queue, once set
+    /// ([`Self::set_typed`]).
+    typed: Mutex<Option<TypedHook>>,
 }
+
+/// Takes typed input at the moment it is typed; false when it was refused.
+type TypedHook = Box<dyn Fn(Vec<u8>) -> bool + Send + Sync>;
 
 /// One write to the program, in order: what the user sent, or the
 /// terminal's own answer to a query the program made.
@@ -301,6 +307,7 @@ impl Session {
             shared,
             inputs: AtomicU64::new(0),
             resize: Box::new(resize),
+            typed: Mutex::new(None),
         }))
     }
 
@@ -614,8 +621,33 @@ impl Session {
         grid.mode()
     }
 
+    /// Sends what is typed from now on (keys, text, pastes, wheel and click
+    /// reports) to `hook`, called on the typing thread at the moment it is
+    /// typed, instead of this session's input queue: for a transport that
+    /// must stamp input when it is admitted, not when a queue drains it.
+    /// The terminal's own answers and [`Self::then`] writes still take the
+    /// input thread.
+    pub fn set_typed(&self, hook: impl Fn(Vec<u8>) -> bool + Send + Sync + 'static) {
+        *self.typed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    /// What [`Self::type_text`] would send for `text`, without sending it:
+    /// for a caller that writes the bytes on its own ordered path. Returns
+    /// the view to the live screen, as any input does.
+    pub fn text_bytes(&self, text: &str) -> Vec<u8> {
+        self.follow_input();
+        text.as_bytes().to_vec()
+    }
+
     fn write(&self, bytes: Vec<u8>) -> bool {
-        bytes.is_empty() || self.input.try_send(Input::Typed(bytes)).is_ok()
+        if bytes.is_empty() {
+            return true;
+        }
+        let typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        match typed.as_ref() {
+            Some(hook) => hook(bytes),
+            None => self.input.try_send(Input::Typed(bytes)).is_ok(),
+        }
     }
 }
 
@@ -1006,6 +1038,35 @@ mod tests {
         let mut received = vec![0; expected.len()];
         remote.read_exact(&mut received).unwrap();
         assert_eq!(received, expected);
+    }
+
+    /// A transport that stamps input when it is typed takes every typed
+    /// write at that moment, on the typing thread, and the input queue none;
+    /// a refused write says so. The terminal's own answers still take the queue.
+    #[test]
+    fn typed_input_reaches_the_hook_when_it_is_typed_and_never_the_queue() {
+        let (session, mut remote, _) = session();
+        let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let log = seen.clone();
+        let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refusing = refuse.clone();
+        session.set_typed(move |bytes| {
+            if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            log.lock().unwrap().push(bytes);
+            true
+        });
+        assert!(session.type_text("ls"));
+        assert!(session.paste("a\nb"));
+        assert!(session.key(&KeyPress { key: "enter".into(), control: false, alt: false, shift: false, text: None }));
+        assert_eq!(*seen.lock().unwrap(), vec![b"ls".to_vec(), b"a\rb".to_vec(), b"\r".to_vec()]);
+        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!session.type_text("x"));
+        assert_eq!(session.text_bytes("x"), b"x");
+        // The program's query is still answered on the stream, and nothing typed went there.
+        remote.write_all(b"\x1b[6n").unwrap();
+        reply(&mut remote, b"\x1b[1;1R");
     }
 
     #[test]

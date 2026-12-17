@@ -46,10 +46,10 @@ public final class SendHandoffTest {
                 return true;
             }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
                 boolean held = courier.add(r.id, Targets.pane("h", "t1"), r.text, Messages.at(1)) != null;
                 if (crashAfter == 2) throw new Crash();
-                return held;
+                return held ? SendHandoff.Hold.HELD : SendHandoff.Hold.NOT_HELD;
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) {
@@ -71,9 +71,8 @@ public final class SendHandoffTest {
     }
 
     private OutboxCourier courier() {
-        return new OutboxCourier(outboxFile(), Runnable::run, (h, a, t) -> {
-            throw new AssertionError("nothing is typed by a Send's handoff");
-        });
+        // Nothing is typed by a Send's handoff: it is given no wire.
+        return new OutboxCourier(outboxFile(), Runnable::run);
     }
 
     /** The app starts again: drafts restored, outbox read, the record settled as ComposerBar does. */
@@ -88,6 +87,7 @@ public final class SendHandoffTest {
         SendHandoff.Recovery recovery = SendHandoff.reconcile(record, id -> outbox.text(id) != null);
         if (recovery == SendHandoff.Recovery.CLEAR_DRAFT) drafts.removeSent(record.owner, record.text);
         if (recovery == SendHandoff.Recovery.OFFER_AGAIN) note.append(SendHandoff.NOT_SENT);
+        if (recovery == SendHandoff.Recovery.UNCERTAIN) note.append(SendHandoff.MAY_HAVE_SENT);
         ComposerDrafts.Draft offered = drafts.offered();
         String draft = offered == null ? drafts.text() : offered.text;
         String held = outbox.size() == 0 ? null : outbox.all().get(0).text;
@@ -154,7 +154,49 @@ public final class SendHandoffTest {
         assertEquals(TEXT, courier.outbox().text("sub-1"));
     }
 
+    /** A live-only pane: step 2 queues the write, once the record says WRITING on disk. */
+    private SendHandoff.Result sendLive(ComposerDrafts drafts, java.util.List<String> queued) {
+        SendHandoff.Record record = new SendHandoff.Record("sub-1", drafts.owner(), drafts.outgoing());
+        return SendHandoff.run(record, new SendHandoff.Steps() {
+            @Override public boolean commitDraft(SendHandoff.Record r) {
+                disk.put(DRAFTS, drafts.encode());
+                disk.put(SendHandoff.KEY, r.encode());
+                return true;
+            }
+
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                disk.put(SendHandoff.KEY, r.writing().encode());
+                queued.add(r.text);
+                return SendHandoff.Hold.WRITING;
+            }
+
+            @Override public boolean clearDraft(SendHandoff.Record r) { throw new AssertionError("not before its outcome"); }
+
+            @Override public void forget(SendHandoff.Record r) { disk.remove(SendHandoff.KEY); }
+
+            @Override public void act(SendHandoff.Record r) { throw new AssertionError("nothing held to act on"); }
+        });
+    }
+
+    @Test public void aLiveWriteKeepsItsDraftUntilItsOutcomeAndAKillThenLeavesItInDoubt() {
+        ComposerDrafts drafts = typed();
+        java.util.List<String> queued = new java.util.ArrayList<>();
+        assertEquals(SendHandoff.Result.WRITING, sendLive(drafts, queued));
+        assertEquals(java.util.List.of(TEXT), queued);
+        assertEquals("the draft stays until the write's outcome", TEXT, drafts.text());
+        // The process dies before the outcome: it may have been sent.
+        StringBuilder note = new StringBuilder();
+        String[] after = restart(note);
+        assertEquals("its words are kept", TEXT, after[0]);
+        assertNull(after[1]);
+        assertEquals("never a plain \"tap Send again\"", SendHandoff.MAY_HAVE_SENT, note.toString());
+    }
+
     @Test public void aRecordSurvivesItsOwnEncoding() {
+        SendHandoff.Record writing = SendHandoff.Record.decode(new SendHandoff.Record("id", "o", "t").writing().encode());
+        assertTrue(writing.writing);
+        assertEquals(SendHandoff.Recovery.UNCERTAIN, SendHandoff.reconcile(writing, id -> true));
+        assertFalse(SendHandoff.Record.decode(new SendHandoff.Record("id", "o", "t").encode()).writing);
         SendHandoff.Record r = SendHandoff.Record.decode(new SendHandoff.Record("id", "h\u0001t1", "a\nb").encode());
         assertEquals("id", r.id);
         assertEquals("h\u0001t1", r.owner);
@@ -171,8 +213,9 @@ public final class SendHandoffTest {
         SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
             @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
 
-            @Override public boolean holdMessage(SendHandoff.Record r) {
-                return outbox.add(r.id, Targets.of(Machines.of("A"), "h", "s", "t1"), r.text, Messages.at(1)) != null && outbox.save();
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                return outbox.add(r.id, Targets.of(Machines.of("A"), "h", "s", "t1"), r.text, Messages.at(1)) != null
+                        && outbox.save() ? SendHandoff.Hold.HELD : SendHandoff.Hold.NOT_HELD;
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) { return false; }
@@ -193,7 +236,7 @@ public final class SendHandoffTest {
         AtomicInteger acted = new AtomicInteger();
         SendHandoff.Result result = SendHandoff.run(new SendHandoff.Record("s", "o", "x"), new SendHandoff.Steps() {
             @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
-            @Override public boolean holdMessage(SendHandoff.Record r) { return true; }
+            @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) { return SendHandoff.Hold.HELD; }
             @Override public boolean clearDraft(SendHandoff.Record r) { return true; }
             @Override public void forget(SendHandoff.Record r) { }
             @Override public void act(SendHandoff.Record r) { acted.incrementAndGet(); }

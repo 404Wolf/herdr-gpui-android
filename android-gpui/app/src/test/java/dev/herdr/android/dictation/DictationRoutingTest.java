@@ -37,17 +37,26 @@ public final class DictationRoutingTest {
             state = s;
         }
 
-        @Override public void enter() {
+        /** A tap on Send now, for the pane on screen. */
+        void enter() {
+            enter(Owners.TAP);
+        }
+
+        @Override public void enter(dev.herdr.android.composer.InputOwner owner) {
             // ComposerBar.enter's own decision: while a session records or transcribes, Enter waits.
             if (DictationRouting.onEnter(state) != DictationRouting.Enter.SEND) {
-                routing.sendWhenDone();
+                routing.sendWhenDone(owner);
                 return;
             }
             String outgoing = drafts.outgoing();
             if (outgoing == null) return;
             sent.add(drafts.pane() + ":" + outgoing);
+            sentFor.add(owner);
             drafts.sent();
         }
+
+        /** Who each send was for. */
+        final List<dev.herdr.android.composer.InputOwner> sentFor = new ArrayList<>();
 
         @Override public void notice(String text) {
             notices.add(text);
@@ -245,6 +254,20 @@ public final class DictationRoutingTest {
         a.onFinal("alpha", false);
         assertEquals("neither A (not on screen) nor B (no Enter there)", Collections.emptyList(), c.sent);
         assertFalse(c.routing.sendPending());
+    }
+
+    @Test public void aDeferredSendIsForTheOwnerReadAtItsTapNeverOneReadAtTheEnd() {
+        Composer c = new Composer();
+        c.drafts.switchTo("A");
+        c.drafts.dictationStarted();
+        DictationEngine.Listener a = c.routing.listener("A");
+        c.state = DictationEngine.State.TRANSCRIBING;
+        // Tapped on attach 41 in epoch 3; the pane re-attaches (attach 42) before the final.
+        dev.herdr.android.composer.InputOwner tapped = Owners.core("A", 41, 3);
+        c.enter(tapped);
+        a.onFinal("alpha", false);
+        assertEquals(1, c.sent.size());
+        assertTrue("the tap's owner, whose attach the write then refuses", c.sentFor.get(0) == tapped);
     }
 
     @Test public void onTheSamePaneTheFinalIsSentWithTheDraft() {

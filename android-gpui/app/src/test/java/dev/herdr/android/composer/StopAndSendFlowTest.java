@@ -27,14 +27,19 @@ public final class StopAndSendFlowTest {
         }
 
         /** ComposerBar.enter, minus the Android views. */
-        @Override public void enter() {
+        /** A tap on Send now, for the pane on screen. */
+        void enter() {
+            enter(Owners.TAP);
+        }
+
+        @Override public void enter(dev.herdr.android.composer.InputOwner owner) {
             switch (routing.enterFor(state)) {
                 case STOP_THEN_SEND:
-                    routing.sendWhenDone();
+                    routing.sendWhenDone(owner);
                     stops++;
                     return;
                 case SEND_WHEN_DONE:
-                    routing.sendWhenDone();
+                    routing.sendWhenDone(owner);
                     return;
                 default:
             }
@@ -44,7 +49,10 @@ public final class StopAndSendFlowTest {
                     drafts.owner().isEmpty() ? drafts.pane() : drafts.owner(), outgoing);
             SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
                 @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
-                @Override public boolean holdMessage(SendHandoff.Record r) { held.add(r.text); return true; }
+                @Override public SendHandoff.Hold holdMessage(SendHandoff.Record r) {
+                    held.add(r.text);
+                    return SendHandoff.Hold.HELD;
+                }
                 @Override public boolean clearDraft(SendHandoff.Record r) { drafts.sent(); return true; }
                 @Override public void forget(SendHandoff.Record r) { }
                 @Override public void act(SendHandoff.Record r) { }

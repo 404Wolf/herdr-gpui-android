@@ -22,7 +22,7 @@ public final class MoreMenuTest {
 
     /** What the menu shows: its entries sorted by order, ties as added (Android's MenuBuilder). */
     private static List<String> shown(boolean shell, boolean navigation, boolean canAttach, boolean refused) {
-        List<MoreMenu.Item> items = new ArrayList<>(MoreMenu.items(shell, navigation, canAttach, refused));
+        List<MoreMenu.Item> items = new ArrayList<>(MoreMenu.items(shell, navigation, canAttach, refused, false));
         items.sort(java.util.Comparator.comparingInt(item -> item.order));
         List<String> out = new ArrayList<>();
         for (MoreMenu.Item item : items) out.add(item.label(false));
@@ -45,7 +45,7 @@ public final class MoreMenuTest {
         assertEquals(R.drawable.ic_bar_hosts, MoreMenu.Item.HOSTS.icon);
         assertEquals(R.drawable.ic_bar_usage, MoreMenu.Item.USAGE.icon);
         for (MoreMenu.Item none : Arrays.asList(MoreMenu.Item.GESTURES, MoreMenu.Item.ATTACH, MoreMenu.Item.PANEL,
-                MoreMenu.Item.RECONFIRM)) {
+                MoreMenu.Item.RECONFIRM, MoreMenu.Item.RECENT)) {
             assertEquals(none.toString(), 0, none.icon);
         }
     }
@@ -53,7 +53,7 @@ public final class MoreMenuTest {
     private static List<String> labels(boolean shell, boolean navigation, boolean canAttach, boolean refused,
             boolean panelShown) {
         List<String> out = new ArrayList<>();
-        for (MoreMenu.Item item : MoreMenu.items(shell, navigation, canAttach, refused)) out.add(item.label(panelShown));
+        for (MoreMenu.Item item : MoreMenu.items(shell, navigation, canAttach, refused, false)) out.add(item.label(panelShown));
         return out;
     }
 
@@ -77,6 +77,16 @@ public final class MoreMenuTest {
         assertTrue(labels(false, false, false, true, false).contains("Re-confirm this computer"));
     }
 
+    @Test public void recentlySentShowsOnlyWhileSomethingWasSentAfterAttachInAShellToo() {
+        List<MoreMenu.Item> none = MoreMenu.items(false, false, true, false, false);
+        assertTrue(!none.contains(MoreMenu.Item.RECENT));
+        List<MoreMenu.Item> some = new ArrayList<>(MoreMenu.items(true, false, true, false, true));
+        some.sort(java.util.Comparator.comparingInt(item -> item.order));
+        List<String> out = new ArrayList<>();
+        for (MoreMenu.Item item : some) out.add(item.label(false));
+        assertEquals(Arrays.asList("View options", "Session actions", "Back to hosts", "Attach image", "Recently sent"), out);
+    }
+
     @Test public void anItemsIdFindsItAndNothingElseDoes() {
         for (MoreMenu.Item item : MoreMenu.Item.values()) assertEquals(item, MoreMenu.Item.of(item.id()));
         assertNull(MoreMenu.Item.of(0));
@@ -95,7 +105,9 @@ public final class MoreMenuTest {
                 + "        boolean shell = shellMode();\n"
                 + "        boolean panelShown = !shell && (ScreenLayout.cover(getResources().getConfiguration().screenWidthDp)\n"
                 + "                ? workPanelOpen : !panelChoice().hidden);\n"
-                + "        for (MoreMenu.Item entry : MoreMenu.items(shell, navigation, attachTarget() != null, here().refusedBy != null)) {\n"
+                + "        boolean recent = composer != null && !composer.recentlySent().isEmpty();\n"
+                + "        for (MoreMenu.Item entry : MoreMenu.items(shell, navigation, attachTarget() != null, here().refusedBy != null,\n"
+                + "                recent)) {\n"
                 + "            android.view.MenuItem added = menu.getMenu().add(0, entry.id(), entry.order, entry.label(panelShown));\n"
                 + "            if (entry.icon != 0) added.setIcon(entry.icon).setIconTintList(tint);\n"
                 + "        }\n"
@@ -109,6 +121,7 @@ public final class MoreMenuTest {
                 + "            }\n"
                 + "            else if (chosen == MoreMenu.Item.USAGE) showUsage();\n"
                 + "            else if (chosen == MoreMenu.Item.ATTACH) showAttachSources();\n"
+                + "            else if (chosen == MoreMenu.Item.RECENT) showRecentlySent();\n"
                 + "            else if (chosen == MoreMenu.Item.VIEW) showDisplayOptions();\n"
                 + "            else if (chosen == MoreMenu.Item.SESSION) showSessionActions();\n"
                 + "            else if (chosen == MoreMenu.Item.PANES) showPanes();\n"

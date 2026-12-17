@@ -70,7 +70,7 @@ public final class OutboxAsideTest {
     @Test public void theCourierSavesAMoveAsideOnItsOwnThread() {
         java.util.List<Runnable> queued = new java.util.ArrayList<>();
         File file = new File(dir.getRoot(), Outbox.FILE_NAME);
-        OutboxCourier courier = new OutboxCourier(file, queued::add, (handle, attach, text) -> text);
+        OutboxCourier courier = new OutboxCourier(file, queued::add);
         queued.remove(0).run(); // its load
         Outbox.Message head = hold(courier.outbox(), "m1", DictationToken.of("clip-1"));
         hold(courier.outbox(), "m2", "second");

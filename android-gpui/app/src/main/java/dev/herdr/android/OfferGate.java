@@ -23,11 +23,18 @@ final class OfferGate {
         final String pane;
         final long handle;
         final long attach;
+        /** Who it types for, read with it (its input epoch too); null when nothing can be typed. */
+        final dev.herdr.android.composer.InputOwner owner;
 
         Tap(String pane, long handle, long attach) {
+            this(pane, handle, attach, null);
+        }
+
+        Tap(String pane, long handle, long attach, dev.herdr.android.composer.InputOwner owner) {
             this.pane = pane == null ? "" : pane;
             this.handle = handle;
             this.attach = attach;
+            this.owner = owner;
         }
     }
 

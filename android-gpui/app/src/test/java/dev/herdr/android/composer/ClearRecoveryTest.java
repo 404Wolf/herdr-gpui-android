@@ -25,7 +25,7 @@ public final class ClearRecoveryTest {
     World(){this(new File(dir.getRoot(),UUID.randomUUID()+".json"),new File(dir.getRoot(),UUID.randomUUID()+"-clips"));}
     World(File f,File d){
       file=f;clipDir=d;
-      courier=new OutboxCourier(file,Runnable::run,(h,a,t)->{throw new AssertionError();});
+      courier=new OutboxCourier(file,Runnable::run);
       clips=new ClipsFixture(clipDir);
       drafts.setHost("h");
       drafts.switchTo("A");

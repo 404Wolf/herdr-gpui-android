@@ -27,23 +27,42 @@ final class SendHandoff {
     static final String KEY = "composer_send_handoff";
     /** The note for a draft whose Send did not reach the outbox before the app stopped. */
     static final String NOT_SENT = "not sent: tap Send again";
+    /** What a start says of a Send it stopped in the middle of writing. */
+    static final String MAY_HAVE_SENT = "A message may have been sent as the app stopped; its draft is kept: check the pane";
 
-    /** A Send in progress: which draft it took, and exactly what it took. */
+    /**
+     * A Send in progress: which draft it took, and exactly what it took. {@link #writing}: a
+     * live write of it may have begun (saved before it is queued), so a start that finds it
+     * does not know whether it went.
+     */
     static final class Record {
         final String id;
         /** The draft's key ({@link ComposerDrafts#key}). */
         final String owner;
         final String text;
+        final boolean writing;
 
         Record(String id, String owner, String text) {
+            this(id, owner, text, false);
+        }
+
+        private Record(String id, String owner, String text, boolean writing) {
             this.id = id;
             this.owner = owner;
             this.text = text;
+            this.writing = writing;
+        }
+
+        /** This record once its live write is about to be queued. */
+        Record writing() {
+            return new Record(id, owner, text, true);
         }
 
         String encode() {
             try {
-                return new JSONObject().put("id", id).put("owner", owner).put("text", text).toString();
+                JSONObject value = new JSONObject().put("id", id).put("owner", owner).put("text", text);
+                if (writing) value.put("phase", "writing");
+                return value.toString();
             } catch (JSONException impossible) {
                 return "";
             }
@@ -56,7 +75,8 @@ final class SendHandoff {
                 String id = value.optString("id", "");
                 String owner = value.optString("owner", "");
                 if (id.isEmpty() || owner.isEmpty()) return null;
-                return new Record(id, owner, value.optString("text", ""));
+                return new Record(id, owner, value.optString("text", ""),
+                        "writing".equals(value.optString("phase", "")));
             } catch (JSONException damaged) {
                 return null;
             }
@@ -67,8 +87,12 @@ final class SendHandoff {
     interface Steps {
         /** Step 1: the drafts and {@code record}, in one synchronous commit. */
         boolean commitDraft(Record record);
-        /** Step 2: the outbox message under {@code record.id}, fsynced. */
-        boolean holdMessage(Record record);
+        /**
+         * Step 2: the outbox message under {@code record.id}, fsynced ({@link Hold#HELD}); or,
+         * for a pane nothing can be held for, its live write queued ({@link Hold#WRITING}),
+         * once {@code record.writing()} is on disk.
+         */
+        Hold holdMessage(Record record);
         /** Step 3: the draft cleared and the record removed, in one synchronous commit. */
         boolean clearDraft(Record record);
         /** The record removed (the message was not held: the draft stays as it is). */
@@ -81,6 +105,15 @@ final class SendHandoff {
         void act(Record record);
     }
 
+    /** What step 2 did with the message. */
+    enum Hold {
+        HELD,
+        /** Neither held nor queued: the draft stays. */
+        NOT_HELD,
+        /** Queued to be written live: the draft stays until its outcome. */
+        WRITING
+    }
+
     /** How a Send ended. */
     enum Result {
         /** Held: act on it now. */
@@ -90,12 +123,16 @@ final class SendHandoff {
         /** The draft could not be saved: nothing was held, the draft stays. */
         DRAFT_NOT_SAVED,
         /** The message could not be held (bounds, no machine, a failed save): the draft stays. */
-        NOT_HELD
+        NOT_HELD,
+        /** Queued live: the draft and the record stay until the write's outcome. */
+        WRITING
     }
 
     static Result run(Record record, Steps steps) {
         if (!steps.commitDraft(record)) return Result.DRAFT_NOT_SAVED;
-        if (!steps.holdMessage(record)) {
+        Hold hold = steps.holdMessage(record);
+        if (hold == Hold.WRITING) return Result.WRITING;
+        if (hold != Hold.HELD) {
             steps.forget(record);
             return Result.NOT_HELD;
         }
@@ -111,12 +148,18 @@ final class SendHandoff {
         /** Its message is held: the draft that still holds its text is cleared. */
         CLEAR_DRAFT,
         /** Its message is not held: the draft stays, with {@link #NOT_SENT}. */
-        OFFER_AGAIN
+        OFFER_AGAIN,
+        /**
+         * It was being written live when the app stopped: it may have been sent. The draft stays
+         * and is in doubt (composer.SendDoubts): only a second tap sends it again.
+         */
+        UNCERTAIN
     }
 
     /** Decided only once the outbox has been read: {@code held} says whether an id is a message. */
     static Recovery reconcile(Record record, Predicate<String> held) {
         if (record == null) return Recovery.NONE;
+        if (record.writing) return Recovery.UNCERTAIN;
         return held.test(record.id) ? Recovery.CLEAR_DRAFT : Recovery.OFFER_AGAIN;
     }
 }

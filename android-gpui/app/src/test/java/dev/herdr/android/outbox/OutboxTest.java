@@ -369,16 +369,18 @@ public final class OutboxTest {
     @Test public void theCourierSavesTheAttemptBeforeWritingAndNeverSendsByItself() throws Exception {
         AtomicInteger writes = new AtomicInteger();
         List<String> seenOnDisk = new ArrayList<>();
-        OutboxCourier courier = new OutboxCourier(file(), Runnable::run, (handle, attach, text) -> {
+        OutboxCourier courier = new OutboxCourier(file(), Runnable::run);
+        OutboxCourier.Wire wire = (owner, text) -> {
             writes.incrementAndGet();
             try {
                 seenOnDisk.add(new String(Files.readAllBytes(file().toPath()), StandardCharsets.UTF_8));
             } catch (java.io.IOException e) {
                 throw new AssertionError(e);
             }
-            assertEquals(42, attach);
+            assertEquals("the tap's attach and epoch, carried", 42, owner.attach);
+            assertEquals(5, owner.epoch);
             return "{\"outcome\":\"written\"}";
-        });
+        };
         Outbox.Message m = courier.add("sub-1", target(A, "p", "t1", 7L), "hello", new Outbox.Composed(1, 1, 1));
         assertNotNull(m);
         // Adding twice under one submission is one message.
@@ -386,53 +388,76 @@ public final class OutboxTest {
         courier.observe(A, Collections.singletonMap("t1", 7L));
         assertEquals("held, never sent without a tap", 0, writes.get());
         List<Outbox.Outcome> outcomes = new ArrayList<>();
-        courier.send(m.id, live(B, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
+        courier.send(m.id, live(B, "p", "t1", 7L), tap(1, 42), "hello", false, handle -> true, wire, outcomes::add);
         assertEquals("another machine's pane writes nothing", 0, writes.get());
         assertNull(outcomes.get(0));
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 42), "hello", false, handle -> true, wire, outcomes::add);
         assertEquals(1, writes.get());
         assertTrue("sending was on disk before the write", seenOnDisk.get(0).contains("\"state\":\"sending\""));
         assertEquals(Outbox.Outcome.WRITTEN, outcomes.get(1));
         assertEquals(Outbox.State.SENT, courier.outbox().message(m.id).state);
         // A second tap on a sent message writes nothing.
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 42), "hello", false, handle -> true, wire, outcomes::add);
         assertEquals(1, writes.get());
     }
 
     @Test public void aLinkInDoubtWritesNothingAndTheMessageStaysHeld() {
         AtomicInteger writes = new AtomicInteger();
-        OutboxCourier courier = new OutboxCourier(file(), Runnable::run, (handle, attach, text) -> {
+        OutboxCourier courier = new OutboxCourier(file(), Runnable::run);
+        OutboxCourier.Wire wire = (owner, text) -> {
             writes.incrementAndGet();
             return "{\"outcome\":\"written\"}";
-        });
+        };
         Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
         List<Outbox.Outcome> outcomes = new ArrayList<>();
         // Tapped while the link races: nothing tried.
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> false, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 1), "x", true, handle -> false, wire, outcomes::add);
         // Queued while live, and the link fell in doubt before its turn to write.
         AtomicInteger asked = new AtomicInteger();
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> asked.incrementAndGet() == 1,
-                outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 1), "x", true, handle -> asked.incrementAndGet() == 1,
+                wire, outcomes::add);
         assertEquals(0, writes.get());
         assertEquals(java.util.Arrays.asList(null, null), outcomes);
         assertEquals("still held, for a tap once live", Outbox.State.PENDING, courier.outbox().message(m.id).state);
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> true, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 1), "x", true, handle -> true, wire, outcomes::add);
         assertEquals(1, writes.get());
+    }
+
+    @Test public void aSendWaitingForTheCouriersThreadIsWrittenForItsTapAndNothingReadLater() {
+        List<Runnable> later = new ArrayList<>();
+        OutboxCourier courier = new OutboxCourier(file(), later::add);
+        Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
+        while (!later.isEmpty()) later.remove(0).run();
+        List<dev.herdr.android.composer.InputOwner> written = new ArrayList<>();
+        OutboxCourier.Wire wire = (owner, text) -> {
+            written.add(owner);
+            return "{\"outcome\":\"written\"}";
+        };
+        List<Outbox.Outcome> outcomes = new ArrayList<>();
+        // Tapped in epoch 5 on attach 1; its turn on the courier's thread comes later.
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 1), "x", true, handle -> true, wire, outcomes::add);
+        assertTrue("nothing written before its turn", written.isEmpty());
+        while (!later.isEmpty()) later.remove(0).run();
+        assertEquals(1, written.size());
+        assertEquals("the epoch read at the tap, carried", 5, written.get(0).epoch);
+        assertEquals(1, written.get(0).attach);
+        assertEquals(List.of(Outbox.Outcome.WRITTEN), outcomes);
     }
 
     @Test public void aFailedSaveHoldsNothingAndWritesNothing() {
         AtomicInteger writes = new AtomicInteger();
-        OutboxCourier courier = new OutboxCourier(file(), Runnable::run, (handle, attach, text) -> {
+        OutboxCourier courier = new OutboxCourier(file(), Runnable::run);
+        OutboxCourier.Wire wire = (owner, text) -> {
             writes.incrementAndGet();
             return "{\"outcome\":\"written\"}";
-        });
+        };
         courier.outbox().failSaves = true;
         assertNull("the draft stays", courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1)));
         assertEquals(0, courier.outbox().size());
         courier.outbox().failSaves = false;
         Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
         courier.outbox().failSaves = true;
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", false, handle -> true, null);
+        courier.send(m.id, live(A, "p", "t1", 7L), tap(1, 1), "x", false, handle -> true, wire, null);
         assertEquals("no write without a saved attempt", 0, writes.get());
         assertEquals(Outbox.State.PENDING, courier.outbox().message(m.id).state);
     }
@@ -462,11 +487,14 @@ public final class OutboxTest {
         return out;
     }
 
-    /** A courier whose load and writes wait in {@code later}; it never types. */
+    /** A courier whose load and writes wait in {@code later}; it is given no wire, so never types. */
     private OutboxCourier pausedCourier(List<Runnable> later) {
-        return new OutboxCourier(file(), later::add, (h, a, t) -> {
-            throw new AssertionError("nothing is typed");
-        });
+        return new OutboxCourier(file(), later::add);
+    }
+
+    /** A tap on session {@code handle}'s attach {@code attach}, in input epoch 5. */
+    private static dev.herdr.android.composer.InputOwner tap(long handle, long attach) {
+        return dev.herdr.android.composer.InputOwner.core("p", "r1", 1, handle, "t1", attach, 5);
     }
 
     @Test public void aSendBeforeTheStartupLoadKeepsTheQueueAlreadyOnDisk() {

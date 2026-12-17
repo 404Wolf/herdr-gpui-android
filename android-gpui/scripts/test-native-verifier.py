@@ -31,12 +31,13 @@ def host_elf_fixture(api=29, machine=183):
             'nativeResumed', 'nativePaused', 'nativeTouch', 'nativeKey',
             'nativeSetSnapshot', 'nativeSetSnapshotChrome', 'nativeCopyText', 'nativeSetActive', 'nativeTakeCommand', 'nativeSendKey',
                 'nativeSetImeSession', 'nativeImeEvent', 'nativeSendCommand', 'nativeSetDisplayPreferences',
-            'nativeAttachShell',
+            'nativeAttachShell', 'nativeSetInputStamp',
         )
     ]
     names.extend('Java_dev_herdr_android_RemoteNative_' + name for name in
-                 ('initialize', 'inspect', 'irohTarget', 'connect', 'poll', 'pollTerminal', 'input', 'focus', 'close',
-                  'openShell', 'shellInput', 'shellAlive', 'shellText', 'closeShell'))
+                 ('initialize', 'inspect', 'irohTarget', 'connect', 'poll', 'pollTerminal', 'inputOwned', 'outcomes',
+                  'focus', 'close', 'openShell', 'shellInput', 'shellInputOwned', 'shellOutcomes', 'shellAlive',
+                  'shellText', 'closeShell'))
     strings = bytearray(b'\0')
     symbols = bytearray(24)
     for name in names:
