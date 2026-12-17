@@ -1,4 +1,5 @@
 //! Core framing, request correlation and terminal stream ownership.
+use crate::provider::{self, Provider, Step};
 use crate::remote::{Error, Operation, Result, Session, bump, lock};
 use serde_json::{Value, json};
 use std::{
@@ -658,11 +659,11 @@ impl Connection<'_> {
                 Some(TabEdit::Send { terminal, text }) => {
                     // Never forced: a blocked program is refused (hc's exit 9),
                     // and the phone says so instead of typing into its dialog.
-                    return Ok(match self.call("terminal.send", json!({"terminal":terminal,"text":text})) {
-                        Ok(_) => json!({"queued":true,"terminal":terminal}),
-                        Err(error) => send_refusal(&error),
+                    if let Err(error) = self.call("terminal.send", json!({"terminal":terminal,"text":text})) {
+                        return Ok(send_refusal(&error).to_string());
                     }
-                    .to_string());
+                    self.submit_sent(&view, &terminal, &text);
+                    return Ok(json!({"queued":true,"terminal":terminal}).to_string());
                 }
                 Some(edit) => self.edit_tab(edit, cols, rows)?,
                 None => match crate::phone_ops::PhoneOp::parse(action) {
@@ -679,6 +680,40 @@ impl Connection<'_> {
             },
         }
         Ok(json!({"queued":true}).to_string())
+    }
+    /// After herdr-core's `terminal.send` typed `text` and Enter into
+    /// `terminal`: where Enter may only have been a newline (Antigravity in
+    /// Vim Insert mode), the core's own fresh screen decides on Escape and
+    /// Enter once more (`provider::after_enter`). Blocks this thread for at
+    /// most `provider::CHECK_SETTLE`, and only for such a pane. A failed read
+    /// or key leaves the message where the send left it.
+    fn submit_sent(&mut self, view: &Value, terminal: &str, text: &str) {
+        let pane = view["panes"].as_array().and_then(|panes| panes.iter().find(|pane| pane["id"] == terminal));
+        let Some(pane) = pane else { return };
+        let provider = pane["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Shell);
+        let status = provider::Status::parse(pane["status"].as_str().unwrap_or(""));
+        let steps = provider::after_enter(provider.input(), status, text, |gap| {
+            std::thread::sleep(gap);
+            self.call("terminal.read", json!({"terminal":terminal,"lines":0}))
+                .ok()
+                .and_then(|read| read["text"].as_str().map(str::to_owned))
+                .unwrap_or_default()
+        });
+        for step in steps {
+            let key = match step {
+                Step::Escape => "esc",
+                Step::Enter => "enter",
+                Step::Pause(gap) => {
+                    std::thread::sleep(gap);
+                    continue;
+                }
+                // after_enter never asks for another check.
+                Step::Check => continue,
+            };
+            if self.call("terminal.keys", json!({"terminal":terminal,"keys":[key]})).is_err() {
+                return;
+            }
+        }
     }
     /// A held message, typed into the attach it was tapped over and nowhere
     /// else: every part goes on that attach's channel, in order, or the
@@ -2589,7 +2624,7 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
         // Only a harness the agent hook named (claude, codex, ...): a shell's
         // own program name says nothing about an agent.
         let kind = label("agent.kind");
-        panes.push(json!({
+        let mut pane = json!({
             "id": id,
             "title": title,
             "cwd": terminal["cwd"],
@@ -2629,7 +2664,13 @@ fn project(view: &mut Value, terminals: &Value, doc: &Value) -> Result<()> {
                 .filter(|i| !i.is_empty() && i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric())),
             // What runs in it now: a deacon whose claude ended is a kept shell.
             "program": terminal["foreground"]["name"].as_str().unwrap_or(""),
-        }));
+        });
+        // Which agent runs in it, however it was started: how a message is
+        // submitted to it, its send-now key, its prompt and history kinds.
+        if let (Some(pane), Value::Object(fields)) = (pane.as_object_mut(), Provider::detect(terminal).view_fields()) {
+            pane.extend(fields);
+        }
+        panes.push(pane);
     }
     if spaces.len() > 4096 || tabs.len() > 16_384 {
         return Err(Error::Capacity);
@@ -3418,6 +3459,11 @@ b""#, r#""group":7"#] {
             ],
             ["t1", "", ""]
         );
+        // Which agent runs: the label, else the program; a shell for the rest.
+        let provider = |i: usize| [&view["panes"][i]["provider"], &view["panes"][i]["send_now"], &view["panes"][i]["history"]];
+        assert_eq!(provider(0), ["codex", "", "codex"]);
+        assert_eq!(provider(1), ["claude-code", "ctrl+enter", "claude"]);
+        assert_eq!(provider(2), ["shell", "", ""]);
         let label = |id: &str| {
             view["workspaces"]
                 .as_array()
@@ -3798,60 +3844,71 @@ mod connection_tests {
         // The session is gone: a later tap writes nothing.
         assert_eq!(compose_on(&owner, attach, "after the end", wait), Typed::Unwritten);
     }
-    /// Antigravity's prompt with bracketed paste on and this status line.
-    const AGY_INSERT: &[u8] = b"\x1b[?2004h\xe2\x97\x8f Done.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts   auto \xc2\xb7 Gemini";
-    const AGY_INSERT_KITTY: &[u8] = b"\x1b[>1u\x1b[H\x1b[2J\xe2\x97\x8f Done again.\r\n\r\n> \r\n\r\n-- INSERT --  ? for shortcuts";
-    const AGY_NORMAL: &[u8] = b"\x1b[?2004h\x1b[H\x1b[2J\xe2\x97\x8f Idle.\r\n\r\n> \r\n\r\n? for shortcuts   auto \xc2\xb7 Gemini";
+    /// Antigravity's screen after `prefix` (its terminal modes): the prompt
+    /// box holding `prompt`'s rows, then its status line.
+    fn agy_screen(prefix: &str, prompt: &[&str], status: &str) -> &'static [u8] {
+        let rule = "─".repeat(40);
+        let rows = prompt.join("\r\n  ");
+        let screen = format!("{prefix}\x1b[H\x1b[2J● Done.\r\n{rule}\r\n> {rows}\r\n{rule}\r\n{status}");
+        Box::leak(screen.into_bytes().into_boxed_slice())
+    }
+    const INSERT: &str = "-- INSERT --  ? for shortcuts   auto · Gemini";
     /// Antigravity with Vim mode on, in Insert mode after the paste, where
     /// Enter inserts a newline: the held message is pasted, Escape leaves
     /// Insert mode, and Enter, a write of its own after a pause, submits it
     /// once. A multiline message stays one bracketed paste, its line breaks
-    /// inside it.
+    /// inside it. Escape only once the screen shows this paste: a badge on a
+    /// screen from before it is no proof of the mode now.
     #[test]
     fn a_held_message_to_antigravity_in_vim_insert_mode_leaves_insert_mode_then_submits_once() {
         use crate::remote::{Typed, compose_on};
         let fixture = HeldFixture::start(json!({"agent.kind":"agy"}));
         let attach = fixture.attach();
         let wait = Duration::from_secs(5);
-        fixture.paint(AGY_INSERT, "-- INSERT --");
-        let before = Instant::now();
-        assert_eq!(compose_on(&fixture.owner, attach, "fix the tests", wait), Typed::Written);
-        assert_eq!(fixture.next().1, b"\x1b[200~fix the tests\x1b[201~");
-        assert_eq!(fixture.next().1, b"\x1b");
+        let send = |text: &'static str| {
+            let owner = fixture.owner.clone();
+            std::thread::spawn(move || compose_on(&owner, attach, text, wait))
+        };
+        fixture.paint(agy_screen("\x1b[?2004h", &[""], INSERT), "-- INSERT --");
+        let typing = send("fix the tests");
+        let (pasted, paste) = fixture.next();
+        assert_eq!(paste, b"\x1b[200~fix the tests\x1b[201~");
+        fixture.paint(agy_screen("", &["fix the tests"], INSERT), "> fix the tests");
+        let (escaped, escape) = fixture.next();
+        assert_eq!(escape, b"\x1b");
+        assert!(escaped.duration_since(pasted) >= provider::PASTE_GAP);
         let (entered, enter) = fixture.next();
         assert_eq!(enter, b"\r");
         // Not read together as Alt+Enter: Enter waits the whole gap.
-        assert!(entered.duration_since(before) >= crate::submit::ESCAPE_GAP);
+        assert!(entered.duration_since(escaped) >= provider::ESCAPE_GAP);
+        assert_eq!(typing.join().unwrap(), Typed::Written);
         // Multiline, and under the kitty keyboard protocol, where Escape is CSI 27 u.
-        fixture.paint(AGY_INSERT_KITTY, "again");
-        assert_eq!(compose_on(&fixture.owner, attach, "one\ntwo\nthree", wait), Typed::Written);
+        fixture.paint(agy_screen("\x1b[>1u", &["ready"], INSERT), "> ready");
+        let typing = send("one\ntwo\nthree");
         assert_eq!(fixture.next().1, b"\x1b[200~one\rtwo\rthree\x1b[201~");
+        fixture.paint(agy_screen("", &["one", "two", "three"], INSERT), "  three");
         assert_eq!(fixture.next().1, b"\x1b[27u");
         assert_eq!(fixture.next().1, b"\r");
+        assert_eq!(typing.join().unwrap(), Typed::Written);
         // Normal mode (or Vim mode off): Enter submits, and no Escape is sent,
         // which there would cancel a running turn.
-        fixture.paint(AGY_NORMAL, "Idle.");
-        assert_eq!(compose_on(&fixture.owner, attach, "a\nb", wait), Typed::Written);
+        let typing = send("a\nb");
         assert_eq!(fixture.next().1, b"\x1b[200~a\rb\x1b[201~");
+        fixture.paint(agy_screen("", &["a", "b"], "esc to cancel"), "esc to cancel");
         assert_eq!(fixture.next().1, b"\r");
-        // Normal mode before the paste, Insert after it (the paste switched
-        // modes): the screen the paste left decides, so Escape goes first.
-        let typing = std::thread::spawn({
-            let owner = fixture.owner.clone();
-            move || compose_on(&owner, attach, "from normal", wait)
-        });
+        assert_eq!(typing.join().unwrap(), Typed::Written);
+        // A stale screen: the badge, but not this paste. Enter alone, once the
+        // wait for the paste is over.
+        fixture.paint(agy_screen("", &["an older one"], INSERT), "an older one");
+        let typing = send("c");
         let (pasted, paste) = fixture.next();
-        assert_eq!(paste, b"\x1b[200~from normal\x1b[201~");
-        fixture.paint(AGY_INSERT_AFTER_PASTE, "Pasted.");
-        let (escaped, escape) = fixture.next();
-        assert_eq!(escape, b"\x1b[27u", "the kitty keyboard is still on");
-        assert!(escaped.duration_since(pasted) >= crate::submit::PASTE_GAP);
-        assert_eq!(fixture.next().1, b"\r");
+        assert_eq!(paste, b"\x1b[200~c\x1b[201~");
+        let (entered, enter) = fixture.next();
+        assert_eq!(enter, b"\r");
+        assert!(entered.duration_since(pasted) >= provider::PASTE_SETTLE);
         assert_eq!(typing.join().unwrap(), Typed::Written);
         fixture.finish();
     }
-    const AGY_INSERT_AFTER_PASTE: &[u8] =
-        b"\x1b[H\x1b[2J\xe2\x97\x8f Pasted.\r\n\r\n> from normal\r\n\r\n-- INSERT --  ? for shortcuts";
     /// The same screen in another agent's pane: paste and Enter, never Escape.
     #[test]
     fn a_held_message_to_claude_or_codex_is_pasted_and_entered_whatever_the_screen_shows() {
@@ -3859,7 +3916,7 @@ mod connection_tests {
         for kind in ["claude", "codex"] {
             let fixture = HeldFixture::start(json!({"agent.kind":kind}));
             let attach = fixture.attach();
-            fixture.paint(AGY_INSERT, "-- INSERT --");
+            fixture.paint(agy_screen("\x1b[?2004h", &["x", "y"], INSERT), "-- INSERT --");
             assert_eq!(compose_on(&fixture.owner, attach, "x\ny", Duration::from_secs(5)), Typed::Written);
             assert_eq!(fixture.next().1, b"\x1b[200~x\ry\x1b[201~", "{kind}");
             assert_eq!(fixture.next().1, b"\r", "{kind}");
