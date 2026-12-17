@@ -42,6 +42,6 @@ public final class RailControllerTest {
         assertTrue(gta.contains("    void focusRemotePane(Connection target, String paneId) {\n        focusRemotePane(target, paneId, true);"));
         assertTrue(gta.contains("if (picked) rail.requestRailReveal(target.hostId, paneId);"));
         // Back still closes the drawer; only a selection no longer does.
-        assertTrue(gta.contains("if (sidebarOpen && railAsDrawer()) {\n            hideSidebar();"));
+        assertTrue(gta.contains("if (splitFrame().modal) {\n            hideSidebar();"));
     }
 }
