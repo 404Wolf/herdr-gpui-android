@@ -45,6 +45,7 @@ A pin is retired in one of three ways:
 | `FilePagerDismissTest.anotherMachinesDocIsKeptWithItsMachineAndOpensFromThatCopyOffline`, and the read-through part of `itMovesVerticallyAndAnotherMachinesFileReadsThroughThatMachine` | (a) `DocReads` builds the file page's readers for another machine's file: live through the mirror's first pane and kept with that machine, or offline from its copies. `DocReadsTest` uses a real `RefFiles`. The slide stays a pin, under docs. |
 | `HostSamplingTest.aHiddenMachinesChangeNeverRebuildsTheRail`, the poll part | (a) `HostSampling.Reply` reads a mirror's poll (unchanged, closed, empty, a new list with its revision) and says whether it rebuilds the rail; `HostSampling.nextPoll` times the next read. `sampleHost` switches on the reply. Tested in `HostSamplingTest`. |
 | `RailArrivalTest.cachedRowsNeverForceTheirIdOnASwitch`, the decision | (a) `RailArrival.Waiting` takes a rail tap (a live row switches with its id; a cached one switches without it and waits) and hands the waiting tap back once, to its own machine's first list. Tested in `RailArrivalTest`. |
+| `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) `FileRead.through` makes every `file.read` (the terminal's, the prefetch's, another machine's) and turns a session's failure into a reply by kind. `FileReadTest` throws a closed, a busy and a plain failure through it. |
 | `HeldScrollEntryTest` (5), which compiled the activity's `requestScroll` and `heldFrame` verbatim with the JDK's compiler and loaded them by reflection; and `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame`, which pinned that `requestScroll` branches on nothing before `HeldScroll` | (a) `HeldScroll.entry` reads the pane on screen through `HeldScroll.Screen` and routes each signed step; `requestScroll` is `return HeldScroll.entry(scrollScreen, lines);` and the activity's `Screen` is one plain read or call per method. `HeldScrollEntryTest` (8) runs drags and flings through `entry` for every pane state, a pane that changes mid-fling, and a step nothing takes. Turning its doubt and step into `false, -lines` fails all 8. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |
@@ -106,7 +107,7 @@ the pins' place. Where the logic is Android view wiring that no pure class can h
 | --- | --- |
 | `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Emulator, since this is Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind` | Goes away with the fleet row list above. |
-| `OpTimingTest.theUsageLookIsTimed`, `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) A test of `UsageFeed` with a fake look. A test of the file-read worker on a closed session once it moves out of the activity. |
+| `OpTimingTest.theUsageLookIsTimed` | (a) A test of `UsageFeed` with a fake look. |
 
 ### terminal
 

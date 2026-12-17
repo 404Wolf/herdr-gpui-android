@@ -6294,15 +6294,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** One {@code file.read} through another machine's mirror session {@code handle}, as {@link #readFile}. */
     private static String readThrough(long handle, String terminal, String path) {
-        try {
-            JSONObject read = new JSONObject().put("op", "file.read").put("terminal", terminal).put("path", path);
-            return RemoteNative.sessionAction(handle, read.toString());
-        } catch (JSONException impossible) {
-            return "{\"queued\":false}";
-        } catch (RuntimeException failed) {
-            String kind = RemoteError.kindOf(failed);
-            return "{\"queued\":false,\"error\":\"" + (kind.isEmpty() ? "failed" : kind) + "\"}";
-        }
+        return FileRead.through(json -> RemoteNative.sessionAction(handle, json), terminal, path, 0);
     }
 
     /** The name the panel's file reads are kept under in RefFiles (only relative names need it). */
@@ -6313,21 +6305,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** One {@code file.read} through {@code target}'s session; {@code limit} lines, 0 for the tap's whole read. */
     private String readFile(Connection target, String terminal, String path, int limit) {
-        if (target == null || target.remoteHandle == 0) {
-            return "{\"queued\":false,\"error\":\"Not connected\"}";
-        }
-        try {
-            JSONObject read = new JSONObject().put("op", "file.read").put("terminal", terminal).put("path", path);
-            if (limit > 0) read.put("limit", limit);
-            return RemoteNative.sessionAction(target.remoteHandle, read.toString());
-        } catch (JSONException impossible) {
-            return "{\"queued\":false}";
-        } catch (RuntimeException failed) {
-            // The session closed or is busy (RemoteError): a read that did not happen, never a
-            // crash of the thread asking (a background prefetch has no one to catch it).
-            String kind = RemoteError.kindOf(failed);
-            return "{\"queued\":false,\"error\":\"" + (kind.isEmpty() ? "failed" : kind) + "\"}";
-        }
+        if (target == null || target.remoteHandle == 0) return FileRead.NOT_CONNECTED;
+        final long handle = target.remoteHandle;
+        return FileRead.through(json -> RemoteNative.sessionAction(handle, json), terminal, path, limit);
     }
 
     /**
