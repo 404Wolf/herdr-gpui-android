@@ -27,9 +27,12 @@ import java.util.Set;
  * <p>How it is fast:
  * <ul>
  * <li>Race, never guess. A network event, a live link silent for {@link #SILENT_MS}, or a
- * parked link back on screen makes the link {@link Phase#RACING}: input is held back, the old
- * session is probed (a round trip begun after the doubt), and a spare session dials. The probe
- * answered first keeps the old session; the spare reaching the host's list first replaces it.</li>
+ * parked link back on screen makes the link {@link Phase#RACING}: input is held back (each
+ * session's own gate closes too, read by its session thread at every write), the old session is
+ * probed (its own ping, begun after the doubt and answered beside any slow call), and a spare
+ * session dials. The probe answered first keeps the old session; the spare reaching the host's
+ * list first replaces it. A probe counts only if sent over a network the phone still has: the
+ * last network going voids it.</li>
  * <li>Dials run in parallel to the {@link LinkLadder}: the next one starts a ladder step after
  * the last one began, not after it failed, so a dial lost in a dead path never holds up the
  * one that finds the signal back. At most {@link #MAX_RACERS} are in flight; each has its own
@@ -44,14 +47,12 @@ import java.util.Set;
 final class LinkMachine {
     /** Most attempts in flight at once. */
     static final int MAX_RACERS = 2;
-    /** herdr-core is refreshed every two seconds: two missed refreshes put a live link in doubt. */
-    static final long SILENT_MS = 4_000;
     /**
-     * The same while a core call is in flight (a reply waits up to 10 s, and nothing refreshes
-     * meanwhile): past this, the link is in doubt anyway.
+     * A session on screen pings its core every second, beside any slow call (core_session's
+     * Ping): two missed pings put a live link in doubt, busy or not.
      */
-    static final long BUSY_SILENT_MS = 12_000;
-    /** A link in doubt for silence is dropped this long after, unless its probe came back (6 s in all). */
+    static final long SILENT_MS = 2_000;
+    /** A link in doubt for silence is dropped this long after, unless its probe came back (4 s in all). */
     static final long SILENCE_DEADLINE_MS = 2_000;
     /** After a network event the old link has this long to answer its probe. */
     static final long NETWORK_DEADLINE_MS = 3_000;
@@ -73,6 +74,10 @@ final class LinkMachine {
     static final long BASELINE_MS = 500;
     /** The shortest time a dial has to reach the host's list before it gives up its slot. */
     static final long DIAL_DEADLINE_MS = 2_000;
+    /** A dial that reached the list has this long to attach its pane and be adopted. */
+    static final long LANDING_DEADLINE_MS = 4_000;
+    /** {@link #awaited} while no probe can settle the race: none was sent over a network present now. */
+    private static final long NO_PROOF = Long.MAX_VALUE;
 
     enum Phase {
         /** Not on screen and no session kept: nothing runs, no callbacks are registered. */
@@ -129,6 +134,13 @@ final class LinkMachine {
         CLOSE_PARKED,
         /** Ask session {@code handle} for proof {@code probe}; report PROVED. */
         PROBE,
+        /**
+         * Session {@code handle} takes input: it is the live session on screen. The session
+         * thread reads this at each write (RemoteNative.setInputAllowed).
+         */
+        OPEN_INPUT,
+        /** Session {@code handle} takes no more input, whatever was queued for it: always first. */
+        CLOSE_INPUT,
         /** Start {@code timer}: after {@code delayMs} report TIMER with {@code token}. */
         ARM,
         /** Stop {@code timer}. */
@@ -177,7 +189,6 @@ final class LinkMachine {
         /** The session the event is about (HEARD, PROVED, LIVE_LOST, ADOPTED), 0 for none. */
         final long handle;
         final long quietMs;
-        final boolean busy;
         /** PROVED: the newest probe answered. */
         final long probe;
         final int attempt;
@@ -187,14 +198,13 @@ final class LinkMachine {
         final Set<Long> networks;
 
         private Event(EventKind kind, Source source, long net, NetShape shape, long handle, long quietMs,
-                boolean busy, long probe, int attempt, Timer timer, int token, Set<Long> networks) {
+                long probe, int attempt, Timer timer, int token, Set<Long> networks) {
             this.kind = kind;
             this.source = source;
             this.net = net;
             this.shape = shape;
             this.handle = handle;
             this.quietMs = quietMs;
-            this.busy = busy;
             this.probe = probe;
             this.attempt = attempt;
             this.timer = timer;
@@ -203,11 +213,11 @@ final class LinkMachine {
         }
 
         private static Event of(EventKind kind) {
-            return new Event(kind, null, 0, null, 0, 0, false, 0, 0, null, 0, null);
+            return new Event(kind, null, 0, null, 0, 0, 0, 0, null, 0, null);
         }
 
         private static Event about(EventKind kind, long handle) {
-            return new Event(kind, null, 0, null, handle, 0, false, 0, 0, null, 0, null);
+            return new Event(kind, null, 0, null, handle, 0, 0, 0, null, 0, null);
         }
 
         /**
@@ -215,32 +225,32 @@ final class LinkMachine {
          * {@code handedOver}: the session Home opened for it and handed over, 0 for none.
          */
         static Event foreground(long handedOver, Collection<Long> networks) {
-            return new Event(EventKind.FOREGROUND, null, 0, null, handedOver, 0, false, 0, 0, null, 0,
+            return new Event(EventKind.FOREGROUND, null, 0, null, handedOver, 0, 0, 0, null, 0,
                     new HashSet<>(networks));
         }
 
         static Event background() { return of(EventKind.BACKGROUND); }
 
         static Event available(Source source, long net) {
-            return new Event(EventKind.AVAILABLE, source, net, null, 0, 0, false, 0, 0, null, 0, null);
+            return new Event(EventKind.AVAILABLE, source, net, null, 0, 0, 0, 0, null, 0, null);
         }
 
         static Event lost(Source source, long net) {
-            return new Event(EventKind.LOST, source, net, null, 0, 0, false, 0, 0, null, 0, null);
+            return new Event(EventKind.LOST, source, net, null, 0, 0, 0, 0, null, 0, null);
         }
 
         static Event shape(Source source, long net, NetShape shape) {
-            return new Event(EventKind.SHAPE, source, net, shape, 0, 0, false, 0, 0, null, 0, null);
+            return new Event(EventKind.SHAPE, source, net, shape, 0, 0, 0, 0, null, 0, null);
         }
 
-        /** The poll: session {@code handle} last spoke {@code quietMs} ago; {@code busy}: a core call waits on it. */
-        static Event heard(long handle, long quietMs, boolean busy) {
-            return new Event(EventKind.HEARD, null, 0, null, handle, quietMs, busy, 0, 0, null, 0, null);
+        /** The poll: session {@code handle} last spoke {@code quietMs} ago. */
+        static Event heard(long handle, long quietMs) {
+            return new Event(EventKind.HEARD, null, 0, null, handle, quietMs, 0, 0, null, 0, null);
         }
 
         /** The poll: session {@code handle} answered every probe up to {@code probe}. */
         static Event proved(long handle, long probe) {
-            return new Event(EventKind.PROVED, null, 0, null, handle, 0, false, probe, 0, null, 0, null);
+            return new Event(EventKind.PROVED, null, 0, null, handle, 0, probe, 0, null, 0, null);
         }
 
         /** Session {@code handle} ended by itself (its transport closed, it timed out, Herdr restarted). */
@@ -253,15 +263,15 @@ final class LinkMachine {
         static Event noSession() { return of(EventKind.NO_SESSION); }
 
         static Event listed(int attempt) {
-            return new Event(EventKind.LISTED, null, 0, null, 0, 0, false, 0, attempt, null, 0, null);
+            return new Event(EventKind.LISTED, null, 0, null, 0, 0, 0, attempt, null, 0, null);
         }
 
         static Event failed(int attempt) {
-            return new Event(EventKind.FAILED, null, 0, null, 0, 0, false, 0, attempt, null, 0, null);
+            return new Event(EventKind.FAILED, null, 0, null, 0, 0, 0, attempt, null, 0, null);
         }
 
         static Event timer(Timer timer, int token) {
-            return new Event(EventKind.TIMER, null, 0, null, 0, 0, false, 0, 0, timer, token, null);
+            return new Event(EventKind.TIMER, null, 0, null, 0, 0, 0, 0, timer, token, null);
         }
 
         /** Reconnect was tapped, or a pane was picked with no link. */
@@ -278,7 +288,7 @@ final class LinkMachine {
                 case FOREGROUND: return kind + "(" + (handle > 0 ? "@" + handle + " " : "") + networks.size() + " networks)";
                 case AVAILABLE: case LOST: return kind + "(" + source + " " + net + ")";
                 case SHAPE: return kind + "(" + source + " " + net + " " + shape + ")";
-                case HEARD: return kind + "(@" + handle + " " + quietMs + (busy ? " busy" : "") + ")";
+                case HEARD: return kind + "(@" + handle + " " + quietMs + ")";
                 case PROVED: return kind + "(@" + handle + " " + probe + ")";
                 case LIVE_LOST: case ADOPTED: return kind + "(@" + handle + ")";
                 case LISTED: case FAILED: return kind + "(#" + attempt + ")";
@@ -291,7 +301,7 @@ final class LinkMachine {
     static final class Effect {
         final EffectKind kind;
         final int attempt;
-        /** DROP_LIVE, PARK, UNPARK, CLOSE_PARKED, PROBE: the session. */
+        /** DROP_LIVE, PARK, UNPARK, CLOSE_PARKED, PROBE, OPEN_INPUT, CLOSE_INPUT: the session. */
         final long handle;
         final long probe;
         final Timer timer;
@@ -325,6 +335,10 @@ final class LinkMachine {
 
         static Effect probe(long handle, long probe) { return new Effect(EffectKind.PROBE, 0, handle, probe, null, 0, 0); }
 
+        static Effect openInput(long handle) { return new Effect(EffectKind.OPEN_INPUT, 0, handle, 0, null, 0, 0); }
+
+        static Effect closeInput(long handle) { return new Effect(EffectKind.CLOSE_INPUT, 0, handle, 0, null, 0, 0); }
+
         static Effect arm(Timer timer, long delayMs) { return new Effect(EffectKind.ARM, 0, 0, 0, timer, delayMs, 0); }
 
         static Effect disarm(Timer timer) { return new Effect(EffectKind.DISARM, 0, 0, 0, timer, 0, 0); }
@@ -343,7 +357,8 @@ final class LinkMachine {
         @Override public String toString() {
             switch (kind) {
                 case DIAL: case LAND: case CANCEL: return kind + "(#" + attempt + ")";
-                case DROP_LIVE: case PARK: case UNPARK: case CLOSE_PARKED: return kind + "(@" + handle + ")";
+                case DROP_LIVE: case PARK: case UNPARK: case CLOSE_PARKED: case OPEN_INPUT: case CLOSE_INPUT:
+                    return kind + "(@" + handle + ")";
                 case PROBE: return kind + "(@" + handle + " " + probe + ")";
                 case ARM: return kind + "(" + timer + " " + delayMs + ")";
                 case DISARM: return kind + "(" + timer + ")";
@@ -394,7 +409,7 @@ final class LinkMachine {
     private NetShape defaultShape;
     /** Attempts in flight, oldest first, each with its deadline. */
     private final LinkedHashMap<Integer, Long> attempts = new LinkedHashMap<>();
-    /** The attempt being landed, 0 for none; it has no deadline (its landing has its own). */
+    /** The attempt being landed, 0 for none; its deadline is {@link #LANDING_DEADLINE_MS}. */
     private int landing;
     private int lastAttempt;
     /** The ladder's next dial is due, waiting for a free slot. */
@@ -418,6 +433,11 @@ final class LinkMachine {
     private long lastOutageAt = -1;
     /** The handle input may go to, 0 for none: {@link #owner} while LIVE. */
     private volatile long inputHandle;
+    /**
+     * The sessions whose own input gate (read by their session thread at each write) may be
+     * open: a session starts open, so every one the machine takes is here until it closes it.
+     */
+    private final Set<Long> gates = new HashSet<>();
     private volatile Status status = new Status(Phase.OFF_SCREEN, false, Trigger.NONE, -1);
 
     LinkMachine(LinkLadder ladder) {
@@ -434,7 +454,7 @@ final class LinkMachine {
             case FOREGROUND: foreground(event.handle, event.networks, nowMs, out); break;
             case BACKGROUND: background(nowMs, out); break;
             case AVAILABLE: case LOST: case SHAPE: network(event, nowMs, out); break;
-            case HEARD: heard(event.handle, event.quietMs, event.busy, nowMs, out); break;
+            case HEARD: heard(event.handle, event.quietMs, nowMs, out); break;
             case PROVED: proved(event.handle, event.probe, out); break;
             case LIVE_LOST: liveLost(event.handle, nowMs, out); break;
             case ADOPTED: adopted(event.handle, nowMs, out); break;
@@ -446,7 +466,19 @@ final class LinkMachine {
             case HOST_CHANGED: leave(Phase.SWITCHING, out); break;
             case HOST_GONE: leave(Phase.STOPPED, out); break;
         }
-        inputHandle = phase == Phase.LIVE ? owner : 0;
+        long open = phase == Phase.LIVE ? owner : 0;
+        long was = inputHandle;
+        inputHandle = open;
+        // Each session's own gate follows: closed before anything else is done about it, opened
+        // once all else is.
+        int first = 0;
+        for (Iterator<Long> all = gates.iterator(); all.hasNext(); ) {
+            long handle = all.next();
+            if (handle == open) continue;
+            all.remove();
+            out.add(first++, Effect.closeInput(handle));
+        }
+        if (open != 0 && (gates.add(open) || open != was)) out.add(Effect.openInput(open));
         status = new Status(phase, marked, trigger, outageAt);
         return out;
     }
@@ -499,12 +531,13 @@ final class LinkMachine {
     String broken() {
         boolean owned = phase == Phase.LIVE || phase == Phase.RACING || phase == Phase.PARKED;
         if (owned != (owner != 0)) return "owner " + owner + " in " + phase;
+        if (phase == Phase.LIVE && !network()) return "live with no network";
         if (landing != 0 && !attempts.containsKey(landing)) return "landing #" + landing + " not in flight";
         if (landing != 0 && owner != 0) return "a session on screen while #" + landing + " lands";
         if (attempts.size() > MAX_RACERS) return attempts.size() + " attempts";
         if (!network() && !attempts.isEmpty() && phase != Phase.PARKED) return "attempts with no network";
         boolean dialing = armed(Timer.RETRY) || dialDue || landing != 0;
-        boolean bounded = attempts.isEmpty() || landing != 0 || armed(Timer.STALL);
+        boolean bounded = attempts.isEmpty() || armed(Timer.STALL);
         switch (phase) {
             case PARKED:
                 return armed(Timer.PARK) ? null : "parked with no expiry";
@@ -541,9 +574,11 @@ final class LinkMachine {
         listenAt = now;
         if (phase == Phase.OFF_SCREEN) {
             if (handedOver > 0) {
-                // Home's session, just opened: trusted as it is.
                 owner = handedOver;
-                phase = Phase.LIVE;
+                gates.add(handedOver);
+                // Home's session, just opened: trusted as it is, unless there is no network now.
+                if (network()) phase = Phase.LIVE;
+                else race(now, Trigger.NO_NETWORK, Timer.GRACE, GRACE_MS, out);
                 return;
             }
             outage(now, Trigger.FOREGROUND);
@@ -667,16 +702,20 @@ final class LinkMachine {
         }
     }
 
-    /** The last physical network is gone. */
+    /**
+     * The last physical network is gone. Parked, nothing is noted: coming back, the networks
+     * then differ from these (none) and a spare dials at once, and a network returning while
+     * parked is a network event that notes the doubt.
+     */
     private void networkGone(long now, List<Effect> out) {
         switch (phase) {
-            case PARKED:
-                parkedDoubt = true;
-                return;
             case LIVE:
                 race(now, Trigger.NO_NETWORK, Timer.GRACE, GRACE_MS, out);
                 return;
             case RACING:
+                // A probe sent over the path just lost proves nothing now: only one sent once a
+                // network is back can settle the race.
+                awaited = NO_PROOF;
                 stopDialing(out);
                 disarm(Timer.DEADLINE, out);
                 disarm(Timer.SPARE, out);
@@ -692,9 +731,8 @@ final class LinkMachine {
         }
     }
 
-    private void heard(long handle, long quietMs, boolean busy, long now, List<Effect> out) {
-        if (phase != Phase.LIVE || handle != owner) return;
-        if (quietMs < (busy ? BUSY_SILENT_MS : SILENT_MS)) return;
+    private void heard(long handle, long quietMs, long now, List<Effect> out) {
+        if (phase != Phase.LIVE || handle != owner || quietMs < SILENT_MS) return;
         race(now, Trigger.SILENCE, Timer.DEADLINE, SILENCE_DEADLINE_MS, out);
         dial(now, true, out);
     }
@@ -722,6 +760,7 @@ final class LinkMachine {
 
     private void adopted(long handle, long now, List<Effect> out) {
         if (handle <= 0) return;
+        gates.add(handle);
         if (phase == Phase.OFF_SCREEN || phase == Phase.PARKED) {
             // A switch that finished off screen: its session is kept like one parked here.
             if (phase == Phase.PARKED && owner != handle) out.add(Effect.closeParked(owner));
@@ -740,6 +779,8 @@ final class LinkMachine {
         if (landing != 0) attempts.remove(landing);
         owner = handle;
         live(out);
+        // A session that attached as the last network went: never live with no network.
+        if (!network()) race(now, Trigger.NO_NETWORK, Timer.GRACE, GRACE_MS, out);
     }
 
     private void noSession(long now, List<Effect> out) {
@@ -767,9 +808,10 @@ final class LinkMachine {
             out.add(Effect.cancel(other));
         }
         landing = attempt;
+        attempts.put(attempt, now + LANDING_DEADLINE_MS);
         dialDue = false;
         disarm(Timer.RETRY, out);
-        disarm(Timer.STALL, out);
+        armStall(now, out);
         if (racing) {
             // The spare reached the host before the old link proved itself: the old one is dead.
             out.add(Effect.dropLive(owner));
@@ -799,10 +841,12 @@ final class LinkMachine {
                 keepDialing(now, out);
                 return;
             case STALL:
-                // Dials past their deadline give their slots up: a dead path never holds the next one.
+                // Attempts past their deadline give their slots up: a dead path never holds the
+                // next one, and a landing that never attaches never holds the link.
                 for (Iterator<Map.Entry<Integer, Long>> all = attempts.entrySet().iterator(); all.hasNext(); ) {
                     Map.Entry<Integer, Long> entry = all.next();
-                    if (entry.getKey() == landing || entry.getValue() > now) continue;
+                    if (entry.getValue() > now) continue;
+                    if (entry.getKey() == landing) landing = 0;
                     all.remove();
                     out.add(Effect.cancel(entry.getKey()));
                 }
@@ -846,8 +890,13 @@ final class LinkMachine {
                 return;
             case DIALING:
             case RACING:
-                // A tap nudges a dial that may be lost in a dead path: a fresh one now.
-                if (landing != 0 || !network()) return;
+                // A tap nudges a dial or a landing that may be lost in a dead path: a fresh one now.
+                if (!network()) return;
+                if (landing != 0) {
+                    attempts.remove(landing);
+                    out.add(Effect.cancel(landing));
+                    landing = 0;
+                }
                 ladder.reset();
                 dial(now, true, out);
                 return;
@@ -878,7 +927,8 @@ final class LinkMachine {
         marked = false;
         arm(Timer.MARK, MARK_MS, out);
         arm(bound, boundMs, out);
-        probe(out);
+        if (network()) probe(out);
+        else awaited = NO_PROOF;
     }
 
     /** The session on screen is gone: what follows is a dial (or a wait for a network). */
@@ -965,9 +1015,7 @@ final class LinkMachine {
     /** Arms {@link Timer#STALL} for the earliest deadline in flight, or stops it with none. */
     private void armStall(long now, List<Effect> out) {
         long earliest = Long.MAX_VALUE;
-        for (Map.Entry<Integer, Long> entry : attempts.entrySet()) {
-            if (entry.getKey() != landing) earliest = Math.min(earliest, entry.getValue());
-        }
+        for (long deadline : attempts.values()) earliest = Math.min(earliest, deadline);
         if (earliest == Long.MAX_VALUE) {
             disarm(Timer.STALL, out);
             return;

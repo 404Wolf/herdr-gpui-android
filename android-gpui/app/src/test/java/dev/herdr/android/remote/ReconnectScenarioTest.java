@@ -19,13 +19,16 @@ import dev.herdr.android.LinkMachine.EffectKind;
 import dev.herdr.android.LinkMachine.Event;
 import dev.herdr.android.LinkMachine.NetShape;
 import dev.herdr.android.LinkMachine.Phase;
+import dev.herdr.android.LinkMachine.Timer;
 import dev.herdr.android.LinkMachine.Trigger;
 import dev.herdr.android.LinkRig.Host;
 
 import org.junit.Test;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * Reconnects as Wolf meets them, on a fake clock, against the design's targets: Wi-Fi on and
@@ -177,27 +180,29 @@ public class ReconnectScenarioTest {
     }
 
     /**
-     * T1: a tunnel. No network event, the link just goes silent for 30 s. Target: in doubt at
-     * 4 s, the mark by 4.7 s, dead at 6 s; back, live within the ladder's step and a second.
+     * T1: a tunnel. No network event, the link just goes silent for 30 s. Target: in doubt two
+     * missed pings after the last byte (2 s), the mark 0.7 s later, dead 2 s after the doubt;
+     * back, live within the ladder's step and a second.
      */
     @Test
-    public void aTunnelIsDeclaredDeadAtSixSecondsAndTheLinkSnapsBackWhenTheSignalDoes() {
+    public void aTunnelIsDeclaredDeadFourSecondsAfterItsLastByteAndTheLinkSnapsBackWhenTheSignalDoes() {
         LinkRig rig = LinkRig.liveOnWifiAndCell();
         rig.host = Host.BLACKHOLE;
         rig.oldAlive = false;
-        long lastByte = rig.clock.now();
-        rig.advance(LinkMachine.SILENT_MS);
-        rig.on(Event.heard(OLD, LinkMachine.SILENT_MS, false));
-        assertEquals("two missed refreshes: in doubt", Phase.RACING, rig.machine.phase());
-        assertEquals("a spare dials at once", 1, rig.dialsSince(lastByte));
+        long lastByte = rig.lastHeard;
+        long doubt = until(rig, () -> rig.machine.phase() == Phase.RACING, 5_000);
+        assertTrue("in doubt " + (doubt - lastByte) + " ms after the last byte",
+                doubt - lastByte >= LinkMachine.SILENT_MS && doubt - lastByte <= LinkMachine.SILENT_MS + LinkRig.POLL_MS);
+        assertEquals(Trigger.SILENCE, rig.machine.trigger());
+        assertEquals("a spare dials at once", 1, rig.dialsSince(doubt));
         assertFalse(rig.machine.status().down());
         rig.advance(LinkMachine.MARK_MS);
-        assertTrue("the mark shows at 4.7 s", rig.machine.status().down());
+        assertTrue("the mark shows", rig.machine.status().down());
 
-        rig.advance(lastByte + 6_000 - 1 - rig.clock.now());
-        assertEquals("still in doubt just before 6 s", Phase.RACING, rig.machine.phase());
+        rig.advance(doubt + LinkMachine.SILENCE_DEADLINE_MS - 1 - rig.clock.now());
+        assertEquals("still in doubt just before its deadline", Phase.RACING, rig.machine.phase());
         rig.advance(1);
-        assertTrue("dead at 6 s", rig.effects.contains(Effect.dropLive(OLD)));
+        assertTrue("dead at the deadline", rig.effects.contains(Effect.dropLive(OLD)));
 
         rig.advance(lastByte + 30_000 - rig.clock.now());
         assertTrue(rig.machine.status().reconnecting());
@@ -211,6 +216,15 @@ public class ReconnectScenarioTest {
         long took = rig.untilLive(6_000);
         assertTrue("live " + took + " ms after the signal", took <= 4_800 + 1_000);
         assertEquals(Trigger.SILENCE, rig.machine.lastTrigger());
+    }
+
+    /** A link busy with a slow call still pings beside it: it never goes in doubt while it answers. */
+    @Test
+    public void aLiveLinkThatAnswersItsPingsIsNeverInDoubt() {
+        LinkRig rig = LinkRig.liveOnWifiAndCell();
+        rig.advance(60_000);
+        assertEquals(Phase.LIVE, rig.machine.phase());
+        assertEquals(0, rig.dialedAt.size());
     }
 
     /** T2: a three-minute tunnel never stops the dials, and slows them to one each 10 s. */
@@ -294,19 +308,30 @@ public class ReconnectScenarioTest {
     }
 
     /**
-     * T6: in the first ten seconds of a dead spot the signal returns with no event, at any
-     * moment: the ladder's next dial finds it, live within 2 s.
+     * T6: a dead spot with no network event: the old stream goes silent for good and the signal
+     * returns, with no event either, at any moment of the first ten seconds. Detection is part
+     * of it (two missed pings put the link in doubt and a spare dials), as is the ladder's next
+     * dial finding the signal back. Swept over where the outage falls between two pings.
+     * Target: a signal back 1 s or more after the outage began is live within 2 s of its
+     * return; one back sooner, within 3 s of the outage.
      */
     @Test
-    public void theSignalReturningAnyTimeEarlyInADeadSpotIsLiveWithinTwoSeconds() {
-        for (long returns = 0; returns < 10_000; returns += 50) {
-            LinkRig rig = LinkRig.liveOnWifiAndCell();
-            rig.host = Host.BLACKHOLE;
-            rig.on(Event.liveLost(OLD));
-            rig.advance(returns);
-            rig.host = Host.REACHABLE;
-            long took = rig.untilLive(3_000);
-            assertTrue("live " + took + " ms after the signal returned at " + returns + " ms", took <= 2_000);
+    public void theSignalReturningAnyTimeEarlyInASilentDeadSpotIsLiveWithinTwoSeconds() {
+        for (long offset = 0; offset < LinkRig.PING_MS; offset += 250) {
+            for (long returns = 0; returns < 10_000; returns += 50) {
+                LinkRig rig = LinkRig.liveOnWifiAndCell();
+                rig.advance(offset);
+                rig.host = Host.BLACKHOLE;
+                rig.oldAlive = false;
+                long outage = rig.clock.now();
+                rig.advance(returns);
+                rig.host = Host.REACHABLE;
+                long live = until(rig, () -> rig.machine.phase() == Phase.LIVE && rig.machine.owner() != OLD, 4_000);
+                String when = "back at " + returns + " ms (offset " + offset + "): live at " + (live - outage) + " ms";
+                if (returns >= 1_000) assertTrue(when, live - outage - returns <= 2_000);
+                else assertTrue(when, live - outage <= 3_000);
+                assertTrue(when, rig.mostInFlight <= LinkMachine.MAX_RACERS);
+            }
         }
     }
 
@@ -347,10 +372,22 @@ public class ReconnectScenarioTest {
         quiet.advance(30_000);
         noisy.advance(30_000);
         assertEquals("the same dials, at the same times", quiet.dialedAt, noisy.dialedAt);
-        // A real change (a new address) dials at once.
+        // A real change (a new address) dials at once, and starts the ladder again: its next
+        // step is the first one, not the slow one the dead spot had reached.
         int dials = noisy.dialedAt.size();
-        noisy.on(Event.shape(PHYSICAL, WIFI, CELL_TOWER_B));
+        List<Effect> change = noisy.on(Event.shape(PHYSICAL, WIFI, CELL_TOWER_B));
         assertEquals(dials + 1, noisy.dialedAt.size());
+        assertTrue(change.toString(), change.contains(Effect.arm(Timer.RETRY, LinkLadder.STEPS_MS[0])));
+    }
+
+    /** Moves time on in 10 ms steps until {@code done}; returns when, failing past {@code mostMs}. */
+    private static long until(LinkRig rig, BooleanSupplier done, long mostMs) {
+        long start = rig.clock.now();
+        while (!done.getAsBoolean()) {
+            if (rig.clock.now() - start > mostMs) throw new AssertionError("not within " + mostMs + " ms: " + rig.machine.phase());
+            rig.advance(10);
+        }
+        return rig.clock.now();
     }
 
     private static LinkRig deadSpot() {

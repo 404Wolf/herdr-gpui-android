@@ -189,12 +189,14 @@ public class LinkMachineTest {
                 on(Event.foreground(0, nets(WIFI))), Phase.DIALING, dial(1)),
         new Row("off screen, shown with Home's session", LinkMachineTest::offScreen,
                 on(Event.foreground(OLD, nets(WIFI))), Phase.LIVE),
+        new Row("off screen, shown with Home's session but no network: in doubt, not live", LinkMachineTest::offScreen,
+                on(Event.foreground(OLD, none())), Phase.RACING),
         new Row("off screen, shown with no network: nothing dials", LinkMachineTest::offScreen,
                 on(Event.foreground(0, none())), Phase.NO_NETWORK),
         new Row("off screen ignores networks", LinkMachineTest::offScreen,
                 on(Event.available(PHYSICAL, OTHER_NET)), Phase.OFF_SCREEN),
         new Row("off screen ignores silence", LinkMachineTest::offScreen,
-                on(Event.heard(OLD, 60_000, false)), Phase.OFF_SCREEN),
+                on(Event.heard(OLD, 60_000)), Phase.OFF_SCREEN),
         new Row("off screen ignores an attempt it does not know", LinkMachineTest::offScreen,
                 on(Event.listed(3)), Phase.OFF_SCREEN),
         new Row("off screen, a switch that finished is parked", LinkMachineTest::offScreen,
@@ -206,18 +208,14 @@ public class LinkMachineTest {
                 on(Event.lost(PHYSICAL, WIFI)), Phase.RACING, probe(OLD, 1), dial(1)),
         new Row("live, the default network changes (the VPN)", LinkMachineTest::live,
                 on(Event.available(DEFAULT, VPN)), Phase.RACING, probe(OLD, 1), dial(1)),
-        new Row("live, the last network lost: in doubt, nothing to dial over", LinkMachineTest::liveOnWifiOnly,
-                on(Event.lost(PHYSICAL, WIFI)), Phase.RACING, probe(OLD, 1)),
-        new Row("live, two missed refreshes", LinkMachineTest::live,
-                on(Event.heard(OLD, LinkMachine.SILENT_MS, false)), Phase.RACING, probe(OLD, 1), dial(1)),
-        new Row("live, one missed refresh is normal", LinkMachineTest::live,
-                on(Event.heard(OLD, LinkMachine.SILENT_MS - 1, false)), Phase.LIVE),
-        new Row("live, silence while a core call waits is normal for a while", LinkMachineTest::live,
-                on(Event.heard(OLD, LinkMachine.BUSY_SILENT_MS - 1, true)), Phase.LIVE),
-        new Row("live, but not for ever", LinkMachineTest::live,
-                on(Event.heard(OLD, LinkMachine.BUSY_SILENT_MS, true)), Phase.RACING, probe(OLD, 1), dial(1)),
+        new Row("live, the last network lost: in doubt, nothing to dial or probe over", LinkMachineTest::liveOnWifiOnly,
+                on(Event.lost(PHYSICAL, WIFI)), Phase.RACING),
+        new Row("live, two missed pings", LinkMachineTest::live,
+                on(Event.heard(OLD, LinkMachine.SILENT_MS)), Phase.RACING, probe(OLD, 1), dial(1)),
+        new Row("live, one missed ping is normal", LinkMachineTest::live,
+                on(Event.heard(OLD, LinkMachine.SILENT_MS - 1)), Phase.LIVE),
         new Row("live, another session's silence", LinkMachineTest::live,
-                on(Event.heard(STRANGER, 60_000, false)), Phase.LIVE),
+                on(Event.heard(STRANGER, 60_000)), Phase.LIVE),
         new Row("live, the same shape again is no change", LinkMachineTest::liveShaped,
                 on(Event.shape(PHYSICAL, WIFI, WIFI_HOME)), Phase.LIVE),
         new Row("live, a new address on the network", LinkMachineTest::liveShaped,
@@ -240,7 +238,7 @@ public class LinkMachineTest {
         new Row("racing, another session's proof", LinkMachineTest::racing,
                 on(Event.proved(STRANGER, 1)), Phase.RACING),
         new Row("racing, a read is no proof", LinkMachineTest::racing,
-                on(Event.heard(OLD, 0, false)), Phase.RACING),
+                on(Event.heard(OLD, 0)), Phase.RACING),
         new Row("racing, the spare listed first: the old link is dropped, the spare lands",
                 LinkMachineTest::racing, on(Event.listed(1)), Phase.DIALING, dropLive(OLD), land(1)),
         new Row("racing, the spare failed: the ladder's next dial is pending", LinkMachineTest::racing,
@@ -257,9 +255,9 @@ public class LinkMachineTest {
                 on(Event.userRetry()), Phase.RACING, dial(2)),
         new Row("racing with no network, the grace is over: dropped", LinkMachineTest::racingOffline,
                 fire(Timer.GRACE), Phase.NO_NETWORK, dropLive(OLD)),
-        new Row("racing with no network, one returns: probed again, a spare dials",
+        new Row("racing with no network, one returns: probed over it, a spare dials",
                 LinkMachineTest::racingOffline, on(Event.available(PHYSICAL, WIFI)), Phase.RACING,
-                probe(OLD, 2), dial(1)),
+                probe(OLD, 1), dial(1)),
 
         new Row("dialing, listed: it lands", LinkMachineTest::dialing,
                 on(Event.listed(1)), Phase.DIALING, land(1)),
@@ -267,10 +265,14 @@ public class LinkMachineTest {
                 on(Event.failed(1)), Phase.BACKOFF),
         new Row("dialing, a network event adds a racer", LinkMachineTest::dialing,
                 on(Event.available(PHYSICAL, OTHER_NET)), Phase.DIALING, dial(2)),
+        new Row("dialing two, the second listed first: it lands, the first is cancelled", LinkMachineTest::dialingTwo,
+                on(Event.listed(2)), Phase.DIALING, cancel(1), land(2)),
         new Row("dialing two, a third racer replaces the oldest", LinkMachineTest::dialingTwo,
                 on(Event.available(PHYSICAL, 8L)), Phase.DIALING, cancel(1), dial(3)),
         new Row("dialing, the last network lost", LinkMachineTest::dialing,
                 on(Event.lost(PHYSICAL, WIFI)), Phase.NO_NETWORK, cancel(1)),
+        new Row("no network, a switch's session adopted: in doubt until a network is back", LinkMachineTest::noNetwork,
+                on(Event.adopted(9)), Phase.RACING),
         new Row("dialing, a switch's session adopted", LinkMachineTest::dialing,
                 on(Event.adopted(9)), Phase.LIVE, cancel(1)),
         new Row("dialing, leaving the screen", LinkMachineTest::dialing,
@@ -290,6 +292,10 @@ public class LinkMachineTest {
                 on(Event.failed(1)), Phase.DIALING, dial(2)),
         new Row("landing, a network event waits for it", LinkMachineTest::landing,
                 on(Event.available(PHYSICAL, OTHER_NET)), Phase.DIALING),
+        new Row("landing, Reconnect gives up a stalled landing for a fresh dial", LinkMachineTest::landing,
+                on(Event.userRetry()), Phase.DIALING, cancel(1), dial(2)),
+        new Row("landing, past its deadline: given up, a fresh dial", LinkMachineTest::landing,
+                fire(Timer.STALL), Phase.DIALING, cancel(1), dial(2)),
         new Row("landing, adopted", LinkMachineTest::landing,
                 on(Event.adopted(LinkRig.handleOf(1))), Phase.LIVE),
 
@@ -320,8 +326,8 @@ public class LinkMachineTest {
                 dial(1)),
         new Row("parked, back on other networks than it last heard of: a spare at once", LinkMachineTest::parked,
                 on(Event.foreground(0, nets(CELL))), Phase.RACING, unpark(OLD), probe(OLD, 1), dial(1)),
-        new Row("parked, back with no network: probed out its grace", LinkMachineTest::parked,
-                on(Event.foreground(0, none())), Phase.RACING, unpark(OLD), probe(OLD, 1)),
+        new Row("parked, back with no network: in doubt out its grace, nothing to probe over", LinkMachineTest::parked,
+                on(Event.foreground(0, none())), Phase.RACING, unpark(OLD)),
         new Row("parked, the minute is over: closed", LinkMachineTest::parked,
                 fire(Timer.PARK), Phase.OFF_SCREEN, closeParked(OLD)),
         new Row("parked, back after the minute without its timer: closed, then a dial",
@@ -407,7 +413,7 @@ public class LinkMachineTest {
                     case 2: case 3: rig.on(Event.available(source, net)); break;
                     case 4: case 5: rig.on(Event.lost(source, net)); break;
                     case 6: rig.on(Event.shape(source, net, shapes[random.nextInt(shapes.length)])); break;
-                    case 7: rig.on(Event.heard(anyone, random.nextInt(15_000), random.nextBoolean())); break;
+                    case 7: rig.on(Event.heard(anyone, random.nextInt(15_000))); break;
                     case 8: rig.on(Event.proved(anyone, random.nextInt(6))); break;
                     case 9: rig.on(Event.liveLost(anyone)); break;
                     case 10: rig.on(Event.adopted(random.nextBoolean() ? 1 + random.nextInt(50)
@@ -566,6 +572,96 @@ public class LinkMachineTest {
         }
         assertTrue(rig.dialedAt.size() + " dials in 6 s", rig.dialedAt.size() >= 5);
         assertEquals(start, (long) rig.dialedAt.get(0));
+    }
+
+    /**
+     * Review of PR #135: a probe sent over a path that then went (the last network lost while
+     * racing) proves nothing; its late answer never makes the link live with no network. Only a
+     * probe sent once a network is back can.
+     */
+    @Test
+    public void aProbeAnsweredAfterTheLastNetworkWentIsNoProof() {
+        LinkRig rig = live();
+        rig.on(Event.lost(PHYSICAL, WIFI));
+        assertTrue(rig.effects.contains(probe(OLD, 1)));
+        // The last network goes before the answer, which then arrives (it was on its way).
+        rig.on(Event.lost(PHYSICAL, CELL));
+        assertEquals(Arrays.asList(), rig.act(Event.proved(OLD, 1)));
+        assertEquals(Phase.RACING, rig.machine.phase());
+        assertFalse(rig.machine.inputAllowed(OLD));
+        assertTrue(rig.machine.armed(Timer.GRACE));
+        // A network back: a new probe, and only its answer counts.
+        assertEquals(Arrays.asList(probe(OLD, 2), dial(2)), rig.act(Event.available(PHYSICAL, WIFI)));
+        assertEquals(Arrays.asList(), rig.act(Event.proved(OLD, 1)));
+        assertEquals(Phase.RACING, rig.machine.phase());
+        assertEquals(Arrays.asList(cancel(2)), rig.act(Event.proved(OLD, 2)));
+        assertTrue(rig.machine.inputAllowed(OLD));
+    }
+
+    /**
+     * Review of PR #135: a landing has its own deadline, from its list on: a dial that listed
+     * just before its dial deadline still has its time to attach, and one that never does is
+     * given up then, never holding the link for the landing's whole focus wait.
+     */
+    @Test
+    public void aLandingHasItsOwnDeadlineFromItsListOn() {
+        LinkRig rig = dialing();
+        rig.advance(rig.dialedAt.get(0) + LinkMachine.DIAL_DEADLINE_MS - 100 - rig.clock.now());
+        rig.on(Event.listed(1));
+        long listed = rig.clock.now();
+        rig.advance(LinkMachine.LANDING_DEADLINE_MS - 1);
+        assertEquals(1, rig.machine.landing());
+        assertFalse(rig.effects.contains(cancel(1)));
+        rig.advance(1);
+        assertEquals(0, rig.machine.landing());
+        assertTrue(rig.effects.contains(cancel(1)));
+        assertEquals(listed + LinkMachine.LANDING_DEADLINE_MS, rig.clock.now());
+    }
+
+    /** A race's deadline, delivered late into the next race, is not that race's: it drops nothing. */
+    @Test
+    public void aDeadlineFromAnEarlierRaceNeverDropsTheNextOne() {
+        LinkRig rig = live();
+        rig.on(Event.lost(PHYSICAL, WIFI));
+        int first = armedToken(rig, Timer.DEADLINE);
+        rig.on(Event.proved(OLD, 1));
+        rig.on(Event.available(PHYSICAL, WIFI));
+        assertEquals(Phase.RACING, rig.machine.phase());
+        assertTrue(armedToken(rig, Timer.DEADLINE) != first);
+        assertEquals(Arrays.asList(), rig.act(Event.timer(Timer.DEADLINE, first)));
+        assertEquals(Phase.RACING, rig.machine.phase());
+        assertFalse(rig.effects.contains(dropLive(OLD)));
+    }
+
+    /**
+     * The session's own input gate follows the machine: closed before anything else the moment
+     * the link is in doubt or parked, opened once it is proved; a session the machine takes
+     * while not live is closed at once (sessions start open).
+     */
+    @Test
+    public void eachSessionsOwnInputGateClosesFirstAndOpensLast() {
+        LinkRig rig = live();
+        List<Effect> doubt = rig.on(Event.lost(PHYSICAL, WIFI));
+        assertEquals(Effect.closeInput(OLD), doubt.get(0));
+        List<Effect> proved = rig.on(Event.proved(OLD, 1));
+        assertEquals(Effect.openInput(OLD), proved.get(proved.size() - 1));
+        assertEquals(Effect.closeInput(OLD), rig.on(Event.background()).get(0));
+
+        LinkRig offline = offScreen();
+        assertEquals(Effect.closeInput(OLD), offline.on(Event.foreground(OLD, none())).get(0));
+
+        LinkRig away = offScreen();
+        List<Effect> parked = away.on(Event.adopted(9));
+        assertEquals(Phase.PARKED, away.machine.phase());
+        assertEquals(Effect.closeInput(9), parked.get(0));
+    }
+
+    private static int armedToken(LinkRig rig, Timer timer) {
+        int token = -1;
+        for (Effect effect : rig.effects) {
+            if (effect.kind == EffectKind.ARM && effect.timer == timer) token = effect.token;
+        }
+        return token;
     }
 
     private static List<Effect> dials(LinkRig rig) {

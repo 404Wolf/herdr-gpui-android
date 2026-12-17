@@ -31,7 +31,9 @@ import java.util.function.Consumer;
  * once both its capabilities and its link properties have been seen.
  *
  * <p>Each callback is registered on its own: one Android refuses is retried on the next call to
- * {@link #listen}, and the other keeps working meanwhile.
+ * {@link #listen}, and on a timer meanwhile (from {@link #RETRY_FIRST_MS}, doubling to
+ * {@link #RETRY_MOST_MS}), so a phone left with no network and no callbacks still finds the
+ * next one unattended; the other keeps working meanwhile.
  */
 final class LinkNetworks {
     /** Transports that make a path different, as Android numbers them. */
@@ -41,6 +43,9 @@ final class LinkNetworks {
         NetworkCapabilities.TRANSPORT_VPN, NetworkCapabilities.TRANSPORT_USB,
     };
 
+    static final long RETRY_FIRST_MS = 1_000;
+    static final long RETRY_MOST_MS = 30_000;
+
     private final ConnectivityManager connectivity;
     private final Handler main;
     private final Consumer<LinkMachine.Event> sink;
@@ -48,6 +53,11 @@ final class LinkNetworks {
     private final Watch defaults = new Watch(LinkMachine.Source.DEFAULT);
     /** The callbacks should be registered (the terminal is on screen, or its session parked). */
     private boolean listening;
+    /** The wait before the next try at a refused registration; 0 while none is pending. */
+    private long retryMs;
+    private final Runnable retry = () -> {
+        if (listening) listen(true);
+    };
 
     LinkNetworks(Context context, Handler main, Consumer<LinkMachine.Event> sink) {
         this.connectivity = context.getSystemService(ConnectivityManager.class);
@@ -63,6 +73,8 @@ final class LinkNetworks {
         if (connectivity == null) return;
         listening = on;
         if (!on) {
+            main.removeCallbacks(retry);
+            retryMs = 0;
             unregister(physical);
             unregister(defaults);
             return;
@@ -73,6 +85,14 @@ final class LinkNetworks {
                     .build(), physical, main));
         }
         if (!defaults.registered) register(defaults, () -> connectivity.registerDefaultNetworkCallback(defaults, main));
+        main.removeCallbacks(retry);
+        if (physical.registered && defaults.registered) {
+            retryMs = 0;
+            return;
+        }
+        // Refused: once a registration takes, Android reports the networks the phone has then.
+        retryMs = retryMs == 0 ? RETRY_FIRST_MS : Math.min(RETRY_MOST_MS, retryMs * 2);
+        main.postDelayed(retry, retryMs);
     }
 
     /**

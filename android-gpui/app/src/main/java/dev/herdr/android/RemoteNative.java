@@ -42,6 +42,14 @@ final class RemoteNative {
     static native void setVisible(long handle, boolean visible);
 
     /**
+     * Whether the session takes input now (LinkMachine's gate, mirrored): its session thread
+     * reads this right before each write, so keys, a held message, a send-now press, an action
+     * or a file put queued while the link was live write nothing once it is closed. Sessions
+     * start open (a shell or the companion has no machine). Any thread; an atomic store.
+     */
+    static native void setInputAllowed(long handle, boolean allowed);
+
+    /**
      * Asks for proof number {@code probe} (numbers only grow) that the session's link is alive: the
      * core is refreshed at once, and the poll's {@code proved} reaches {@code probe} when that round
      * trip has completed. A closed session ignores it.

@@ -1049,9 +1049,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return effects;
     }
 
-    /** The physical networks the phone has now, for LinkMachine's starting point. Main thread. */
+    /**
+     * The physical networks the phone has now, for LinkMachine's starting point. The callbacks
+     * are registered first, so a network lost after this read still reports its loss (Android
+     * posts their reports to the main thread, after the machine took this starting point).
+     * Main thread.
+     */
     private java.util.Set<Long> networksNow() {
-        return networks == null ? Collections.emptySet() : networks.physicalNow();
+        if (networks == null) return Collections.emptySet();
+        networks.listen(true);
+        return networks.physicalNow();
     }
 
     /**
@@ -1076,7 +1083,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             case LAND: landAttempt(effect.attempt); return;
             case CANCEL: {
                 LinkAttempt attempt = attempts.remove(effect.attempt);
-                if (attempt != null) attempt.cancel();
+                if (attempt != null) dials.cancel(attempt);
                 return;
             }
             case DROP_LIVE: dropLiveLink(effect.handle); return;
@@ -1084,6 +1091,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             case UNPARK: unparkLink(effect.handle); return;
             case CLOSE_PARKED: closeParkedLink(effect.handle); return;
             case PROBE: RemoteNative.probe(effect.handle, effect.probe); return;
+            case OPEN_INPUT: RemoteNative.setInputAllowed(effect.handle, true); return;
+            case CLOSE_INPUT: RemoteNative.setInputAllowed(effect.handle, false); return;
             case ARM: {
                 LinkMachine.Event fired = LinkMachine.Event.timer(effect.timer, effect.token);
                 Runnable run = () -> {
@@ -1111,11 +1120,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      */
     private void dialAttempt(int id) {
         final String hostId = currentHostId;
-        final LinkAttempt attempt = new LinkAttempt(SystemClock.elapsedRealtime(), this::closeOffMain);
+        final LinkAttempt attempt = new LinkAttempt(SystemClock.elapsedRealtime(), linkCloser, RemoteNative::close);
         attempts.put(id, attempt);
         clearLinkProblem();
         publishCurrent("Reconnecting…");
-        dials.run(attempt, () -> {
+        dials.dial(attempt, () -> {
             SavedRemoteHost host = storedHost(hostId);
             if (host == null) {
                 main.post(() -> {
@@ -1164,7 +1173,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private void landAttempt(int id) {
         final LinkAttempt attempt = attempts.get(id);
         if (attempt == null) return;
-        dials.run(attempt, () -> {
+        boolean landing = dials.land(attempt, () -> {
             try {
                 long handle = attempt.handle();
                 if (handle <= 0) throw new IllegalStateException("cancelled");
@@ -1182,15 +1191,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     android.util.Log.i("herdr-link", "#" + id + " adopted "
                             + (SystemClock.elapsedRealtime() - attempt.startedAt) + " ms after it began" + linkNote());
                     clearLinkProblem();
-                    // Its pane is remembered only now that this terminal owns the session.
-                    rememberHostPane(attempt.host().id, pane);
-                    adoptHost(attempt.host(), owned, pane);
-                    // A pane picked offline after the session chose where to land.
+                    // The user's latest pick, read before anything here writes one: a pane picked
+                    // offline after the landing returned wins over where it landed.
                     String picked = rememberedHostPane(attempt.host().id);
+                    adoptHost(attempt.host(), owned, pane);
                     Connection now;
                     synchronized (stateLock) { now = connection; }
                     if (now != null && !picked.isEmpty() && !picked.equals(pane) && hasPane(now.panes, picked)) {
                         focusRemotePane(now, picked);
+                    } else {
+                        // Its pane is remembered only now that this terminal owns the session.
+                        rememberHostPane(attempt.host().id, pane);
                     }
                 });
             } catch (Exception | LinkageError failure) {
@@ -1201,18 +1212,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 });
             }
         });
-    }
-
-    /**
-     * Closes session {@code handle} on {@link #linkCloser}; once the activity is gone (a dial
-     * thread finishing late), on the calling thread, which is then never the main one.
-     */
-    private void closeOffMain(long handle) {
-        try {
-            linkCloser.execute(() -> RemoteNative.close(handle));
-        } catch (java.util.concurrent.RejectedExecutionException late) {
-            RemoteNative.close(handle);
-        }
+        if (landing) return;
+        // Its session was closed meanwhile: nothing to land. Posted, as this runs inside a step.
+        main.post(() -> {
+            if (attempts.remove(id) != null) linkStep(LinkMachine.Event.failed(id));
+        });
     }
 
     /** The saved host {@code id}, read from the store (the rail's cached list is often empty); null if gone. */
@@ -1294,14 +1298,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * or the live session silent past its bound. At most one report is on its way to the main
      * thread; the machine ignores one about a session no longer its own. Poll thread.
      */
-    private void reportHeard(Connection current, long proved, boolean busy) {
+    private void reportHeard(Connection current, long proved) {
         LinkMachine link = machine;
         if (link == null) return;
         LinkMachine.Phase phase = link.status().phase;
         final long handle = current.remoteHandle;
         final boolean racing = phase == LinkMachine.Phase.RACING && proved > 0;
         boolean silent = phase == LinkMachine.Phase.LIVE && current.ready
-                && current.quietMs >= (busy ? LinkMachine.BUSY_SILENT_MS : LinkMachine.SILENT_MS);
+                && current.quietMs >= LinkMachine.SILENT_MS;
         if (!racing && !silent || !heardPending.compareAndSet(false, true)) return;
         final long quiet = current.quietMs;
         final long readAt = SystemClock.elapsedRealtime();
@@ -1309,7 +1313,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             heardPending.set(false);
             if (racing) linkStep(LinkMachine.Event.proved(handle, proved));
             // The silence as of now, not as of the poll.
-            else linkStep(LinkMachine.Event.heard(handle, quiet + SystemClock.elapsedRealtime() - readAt, busy));
+            else linkStep(LinkMachine.Event.heard(handle, quiet + SystemClock.elapsedRealtime() - readAt));
         });
     }
 
@@ -5316,6 +5320,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 actionWorker.execute(() -> {
                     long within = (deadline - System.nanoTime()) / 1_000_000;
                     if (within <= 0) return; // late: the messages wait in the agent's own queue
+                    // An early out: the session thread checks the link's gate again at the write.
+                    if (!handleTakesInput(tap.handle)) return;
                     try {
                         RemoteNative.press(tap.handle, tap.attach, provider.name.wire, within);
                     } catch (IllegalArgumentException | IllegalStateException | LinkageError refused) {
@@ -7034,10 +7040,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (rawState == null || rawState.length() > 1024 * 1024) throw new IOException("Oversized remote state");
                 JSONObject state = new JSONObject(rawState);
                 current.quietMs = state.optLong("quiet_ms", 0);
-                // herdr-core answers a refresh every two seconds: silence past two of them puts
-                // the link in doubt (TCP would take far longer to say so), unless the core is
-                // busy with something asked of it.
-                reportHeard(current, state.optLong("proved", 0), state.optBoolean("busy", false));
+                // The session pings its core every second, beside any slow call: silence past
+                // two pings puts the link in doubt (TCP would take far longer to say so).
+                reportHeard(current, state.optLong("proved", 0));
                 // A checkpoint of the pane on screen, so it reads offline as it
                 // was (item 77): at its turn's end, and every two minutes at most
                 // while it prints.
@@ -7283,7 +7288,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (!current(failed)) return;
             // The agent's dialog belongs to this connection: its sheet closes with it.
             main.post(elicitation::close);
-            failed.cancel();
+            // Closed to everything here; its native close runs below, outside the lock and off main.
+            failed.stop();
             if (failed.poll != null) failed.poll.cancel(false);
             if (resumable(failed)) {
                 // The frame stays, in full colour, with the keyboard up; input not yet
@@ -8000,6 +8006,15 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (client != null) client.cancel();
             else if (shell) closeShell();
             else closeRemote();
+        }
+        /**
+         * Marks it closed without waiting on anything (safe under stateLock on the UI thread):
+         * a remote session's native close is left to {@link #close}, which the caller runs after.
+         */
+        void stop() {
+            closed = true;
+            if (client != null) client.cancel();
+            else if (shell) closeShell();
         }
         void close() {
             closed = true;
