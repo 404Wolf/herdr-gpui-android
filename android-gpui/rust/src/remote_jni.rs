@@ -582,6 +582,19 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_setVisible(
     let _ = remote::set_visible(handle as u64, visible != 0);
 }
 
+/// The phone wants proof number `probe` of this session's link: see [`remote::probe`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_probe(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    probe: jlong,
+) {
+    // A session already closed has nothing to prove; its race is lost anyway.
+    let _ = remote::probe(handle as u64, probe.max(0) as u64);
+}
+
 /// Wolf used the phone (item 71): see [`remote::used`]. Cheap: an atomic store.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

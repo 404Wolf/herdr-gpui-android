@@ -40,6 +40,13 @@ final class RemoteNative {
      * pane's size and focus without detaching, and is shown again with a fresh size.
      */
     static native void setVisible(long handle, boolean visible);
+
+    /**
+     * Asks for proof number {@code probe} (numbers only grow) that the session's link is alive: the
+     * core is refreshed at once, and the poll's {@code proved} reaches {@code probe} when that round
+     * trip has completed. A closed session ignores it.
+     */
+    static native void probe(long handle, long probe);
     /** Paints the native body and returns metadata only; zero tokens refresh frame/navigation. */
     static native String pollTerminal(long handle, long sinceRevision, long sinceChromeRevision,
             long generation, String hostId, String shortcuts);

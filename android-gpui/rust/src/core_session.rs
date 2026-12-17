@@ -1450,7 +1450,9 @@ impl Connection<'_> {
             terminal_session.set_grid(cols, rows);
         }
         *lock(&session_slot) = Arc::downgrade(&terminal_session);
-        crate::remote::release_held();
+        // The held frame stays until the terminal that adopts this session
+        // polls it painted (remote::poll_terminal): a reconnect candidate
+        // attaching here may still lose its race.
         self.channel = channel;
         self.output = Some(tx);
         self.painted = false;
@@ -2542,18 +2544,23 @@ fn serve(
                 }
             }
         }
-        if refreshed.elapsed() >= Duration::from_secs(2)
-            || (connection.dirty
-                && refreshed.elapsed()
-                    >= if connection.channel != 0 {
-                        // The session on screen: quick, but no busier than the
-                        // rail's eye needs while agents report constantly.
-                        Duration::from_millis(400)
-                    } else {
-                        // A host only sampled for the rail or Home.
-                        Duration::from_secs(1)
-                    })
-        {
+        // The phone's probe: a round trip now, whose answer proves the link.
+        let probe = owner.heard.probe_due();
+        // Parked off screen (hidden), nothing is refreshed on its own: the
+        // phone probes when it shows the session again.
+        let due = connection.wants_visible()
+            && (refreshed.elapsed() >= Duration::from_secs(2)
+                || (connection.dirty
+                    && refreshed.elapsed()
+                        >= if connection.channel != 0 {
+                            // The session on screen: quick, but no busier than the
+                            // rail's eye needs while agents report constantly.
+                            Duration::from_millis(400)
+                        } else {
+                            // A host only sampled for the rail or Home.
+                            Duration::from_secs(1)
+                        }));
+        if probe.is_some() || due {
             let started = Instant::now();
             connection.refresh()?;
             #[cfg(feature = "android-ui")]
@@ -2563,6 +2570,9 @@ fn serve(
             #[cfg(not(feature = "android-ui"))]
             let _ = started;
             refreshed = Instant::now();
+            if let Some(probe) = probe {
+                owner.heard.probe_answered(probe);
+            }
         }
     }
     Ok(())
@@ -4196,6 +4206,136 @@ mod connection_tests {
         })
     }
 
+    /// A herdr-core for tests: answers the hello with `features`, then every
+    /// request with `answer` (method, params, its nth call), logging each to
+    /// `log`, until the phone closes or 5 s pass without a request.
+    fn mock_core(
+        mut core: UnixStream,
+        features: &'static [&'static str],
+        answer: impl Fn(&str, &Value, usize) -> std::result::Result<Value, &'static str>,
+        log: &Mutex<Vec<(String, Value)>>,
+    ) {
+        let mut hello = String::new();
+        read_hello(&core, &mut hello);
+        let mut answer_hello = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":0,"result":{
+            "generation":1,"core":{"id":"fixture"},"framed":true,"features":features}})).unwrap();
+        answer_hello.push(b'\n');
+        core.write_all(&answer_hello).unwrap();
+        let mut decoder = Decoder::default();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        loop {
+            let until = Instant::now() + Duration::from_secs(5);
+            let request = loop {
+                if let Some(frame) = decoder.next().unwrap() {
+                    if frame.channel == 0 { break Some(frame); }
+                    continue;
+                }
+                if Instant::now() > until { break None; }
+                let mut bytes = [0; 4096];
+                match core.read(&mut bytes) {
+                    Ok(0) => break None,
+                    Ok(n) => decoder.bytes.extend_from_slice(&bytes[..n]),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                    Err(_) => break None,
+                }
+            };
+            let Some(frame) = request else { break };
+            let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
+            let method = request["method"].as_str().unwrap_or("").to_owned();
+            let nth = { let n = counts.entry(method.clone()).or_insert(0); *n += 1; *n };
+            lock(log).push((method.clone(), request["params"].clone()));
+            let reply = match answer(&method, &request["params"], nth) {
+                Ok(result) => json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+                Err(kind) => json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":kind,"data":{"kind":kind}}}),
+            };
+            write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
+        }
+    }
+
+    /// What a core with terminals t1 and t2 answers.
+    fn two_terminals(method: &str) -> Value {
+        match method {
+            "events.subscribe" => json!({"channel":1,"seq":0,"terminals":[]}),
+            "terminal.list" => json!({"terminals":[
+                {"address":"t1","state":"live","labels":{},"cwd":"/tmp"},
+                {"address":"t2","state":"live","labels":{},"cwd":"/tmp"}]}),
+            "terminal.attach" => json!({"channel":2,"resize_notifications":true,"terminal":{"cols":80,"rows":24}}),
+            _ => json!({"value":null,"version":0}),
+        }
+    }
+
+    /// Waits up to `limit` for `done`; whether it came.
+    fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + limit;
+        while !done() {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// A session with no pane attached, against [`two_terminals`]: when each
+    /// `terminal.list` reached the core, and how to stop it.
+    fn listing_session(visible: bool) -> (Arc<Session>, Arc<Mutex<Vec<Instant>>>, impl FnOnce()) {
+        let (commands, rx) = mpsc::sync_channel(256);
+        let owner = operation_owner(commands);
+        owner.visible.store(visible, Ordering::Relaxed);
+        let (phone, core) = UnixStream::pair().unwrap();
+        core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let worker = owner.clone();
+        let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, false, rx));
+        let lists = Arc::new(Mutex::new(Vec::new()));
+        let peer = {
+            let lists = lists.clone();
+            std::thread::spawn(move || {
+                let log = Mutex::new(Vec::new());
+                mock_core(core, &[], |method, _, _| {
+                    if method == "terminal.list" {
+                        lock(&lists).push(Instant::now());
+                    }
+                    Ok(two_terminals(method))
+                }, &log);
+            })
+        };
+        let stop = {
+            let owner = owner.clone();
+            move || {
+                owner.cancel.cancel();
+                let _ = runtime.join();
+                let _ = peer.join();
+            }
+        };
+        (owner, lists, stop)
+    }
+
+    #[test]
+    fn a_probe_is_proved_by_a_round_trip_begun_after_it() {
+        let (owner, lists, stop) = listing_session(true);
+        assert!(within(Duration::from_secs(5), || lock(&lists).len() == 1));
+        // Past the first refresh's own bookkeeping.
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        owner.heard.ask_probe(1);
+        assert!(within(Duration::from_secs(1), || owner.heard.proved() == 1), "never proved");
+        let list = lock(&lists)[1];
+        assert!(list > asked, "the proof is a list sent after the probe");
+        assert!(list.duration_since(asked) < Duration::from_millis(500), "not at the 2 s turn");
+        stop();
+    }
+
+    #[test]
+    fn a_parked_session_refreshes_nothing_until_probed() {
+        let (owner, lists, stop) = listing_session(false);
+        assert!(within(Duration::from_secs(5), || lock(&lists).len() == 1));
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(lock(&lists).len(), 1, "no refresh while parked");
+        owner.heard.ask_probe(1);
+        assert!(within(Duration::from_secs(1), || owner.heard.proved() == 1));
+        stop();
+    }
+
     /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).
     fn operation_on(
         owner: &Arc<Session>,
@@ -4204,50 +4344,14 @@ mod connection_tests {
         make: impl FnOnce(mpsc::SyncSender<Result<String>>) -> Operation,
         answer: impl Fn(&str, &Value, usize) -> std::result::Result<Value, &'static str> + Send + 'static,
     ) -> (Result<String>, Vec<(String, Value)>) {
-        let (phone, mut core) = UnixStream::pair().unwrap();
+        let (phone, core) = UnixStream::pair().unwrap();
         core.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let commands = owner.commands.clone();
         let worker = owner.clone();
         let runtime = std::thread::spawn(move || run(&worker, phone, 80, 24, true, rx));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let peer = std::thread::spawn(move || {
-            let mut hello = String::new();
-            read_hello(&core, &mut hello);
-            let mut answer_hello = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":0,"result":{
-                "generation":1,"core":{"id":"fixture"},"framed":true,"features":features}})).unwrap();
-            answer_hello.push(b'\n');
-            core.write_all(&answer_hello).unwrap();
-            let mut decoder = Decoder::default();
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            loop {
-                let until = Instant::now() + Duration::from_secs(5);
-                let request = loop {
-                    if let Some(frame) = decoder.next().unwrap() {
-                        if frame.channel == 0 { break Some(frame); }
-                        continue;
-                    }
-                    if Instant::now() > until { break None; }
-                    let mut bytes = [0; 4096];
-                    match core.read(&mut bytes) {
-                        Ok(0) => break None,
-                        Ok(n) => decoder.bytes.extend_from_slice(&bytes[..n]),
-                        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-                        Err(_) => break None,
-                    }
-                };
-                let Some(frame) = request else { break };
-                let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
-                let method = request["method"].as_str().unwrap_or("").to_owned();
-                let nth = { let n = counts.entry(method.clone()).or_insert(0); *n += 1; *n };
-                lock(&log).push((method.clone(), request["params"].clone()));
-                let reply = match answer(&method, &request["params"], nth) {
-                    Ok(result) => json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
-                    Err(kind) => json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":kind,"data":{"kind":kind}}}),
-                };
-                write_frame(&mut core, 0, 0, &serde_json::to_vec(&reply).unwrap()).unwrap();
-            }
-        });
+        let peer = std::thread::spawn(move || mock_core(core, features, answer, &log));
         let (tx, reply) = mpsc::sync_channel(1);
         commands.try_send(make(tx)).unwrap();
         let result = reply.recv_timeout(Duration::from_secs(60)).unwrap();

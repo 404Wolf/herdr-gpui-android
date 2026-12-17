@@ -426,6 +426,12 @@ pub(crate) struct Heard {
     /// put, a transcript read, discovery) is waiting on the core, which may
     /// say nothing until it answers: silence then is not a dead link.
     busy: AtomicBool,
+    /// The newest probe the phone asked for: proof the link is alive after
+    /// its network changed. The core is refreshed at once (a round trip).
+    probe_asked: AtomicU64,
+    /// The newest probe whose round trip completed: asked before the refresh
+    /// began, so its answer crossed the link after the phone asked.
+    probe_answered: AtomicU64,
 }
 impl Default for Heard {
     fn default() -> Self {
@@ -434,6 +440,8 @@ impl Default for Heard {
             at_ms: AtomicU64::new(0),
             output: AtomicU64::new(0),
             busy: AtomicBool::new(false),
+            probe_asked: AtomicU64::new(0),
+            probe_answered: AtomicU64::new(0),
         }
     }
 }
@@ -452,6 +460,23 @@ impl Heard {
     }
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed)
+    }
+    /// The phone asks for proof number `probe` (numbers only grow).
+    pub(crate) fn ask_probe(&self, probe: u64) {
+        self.probe_asked.fetch_max(probe, Ordering::Relaxed);
+    }
+    /// The probe a round trip starting now answers, if one is waiting.
+    pub(crate) fn probe_due(&self) -> Option<u64> {
+        let asked = self.probe_asked.load(Ordering::Relaxed);
+        (asked > self.probe_answered.load(Ordering::Relaxed)).then_some(asked)
+    }
+    /// The round trip begun for `probe` completed.
+    pub(crate) fn probe_answered(&self, probe: u64) {
+        self.probe_answered.fetch_max(probe, Ordering::Relaxed);
+    }
+    /// The newest probe answered, 0 for none.
+    pub(crate) fn proved(&self) -> u64 {
+        self.probe_answered.load(Ordering::Relaxed)
     }
     pub(crate) fn printed(&self, bytes: usize) {
         self.output.fetch_add(bytes as u64, Ordering::Relaxed);
@@ -857,7 +882,16 @@ fn cached() -> &'static Mutex<Cached> {
     }
     CACHED.with(|cached| *cached)
 }
-/// A new pane attached: its live grid is the one to scroll and draw now.
+/// Whether the terminal that adopted a session shows its pane (`render_id`)
+/// now. A held frame (the pane kept while the link was down, or a saved one)
+/// stays until that pane has painted: one attached but not drawn yet would
+/// replace it with nothing.
+#[cfg(any(test, feature = "android-ui"))]
+pub(crate) fn shows_live(held: bool, render_id: u64, painted: bool) -> bool {
+    !held || render_id != 0 && painted
+}
+/// A new pane is shown: its live grid is the one to scroll and draw now.
+#[cfg(any(test, feature = "android-ui"))]
 pub(crate) fn release_held() {
     lock(held()).take();
     lock(cached()).take();
@@ -972,6 +1006,7 @@ pub fn poll(id: u64, _since: u64, _mirror: bool) -> Result<String> {
     };
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
     view["busy"] = json!(owner.heard.is_busy());
+    view["proved"] = json!(owner.heard.proved());
     Ok(view.to_string())
 }
 #[cfg(feature = "android-ui")]
@@ -994,7 +1029,13 @@ pub fn poll_terminal(
         // last one, or a saved pane) stays until there is something live.
         // The renderer is recorded with the host and pane it was attached
         // for, under the same lock that installs it.
-        if state.render_id != 0 || !mailbox.state().held {
+        // Held, the frame on screen stays until this session (polled by the
+        // terminal that adopted it) has painted: a pane attached but not yet
+        // drawn, or a candidate never adopted, cannot clear it.
+        if shows_live(mailbox.state().held, state.render_id, state.painted) {
+            if state.render_id != 0 {
+                release_held();
+            }
             let pane = state.view["pane_id"].as_str().unwrap_or("");
             let target = model::FrameTarget {
                 footer_kind: state.footer_kind(),
@@ -1026,6 +1067,7 @@ pub fn poll_terminal(
             "local_offset": local_offset,
             "quiet_ms": owner.heard.quiet_ms(),
             "busy": owner.heard.is_busy(),
+            "proved": owner.heard.proved(),
             "output": owner.heard.output(),
         })
         .to_string());
@@ -1036,6 +1078,7 @@ pub fn poll_terminal(
     view["local_offset"] = json!(local_offset);
     view["quiet_ms"] = json!(owner.heard.quiet_ms());
     view["busy"] = json!(owner.heard.is_busy());
+    view["proved"] = json!(owner.heard.proved());
     view["output"] = json!(owner.heard.output());
     Ok(view.to_string())
 }
@@ -1333,6 +1376,14 @@ fn run(
     result
 }
 
+/// The phone wants proof number `probe` that session `id`'s link is alive:
+/// the core is refreshed at once, and the poll's `proved` reaches `probe` when
+/// that round trip completes.
+pub fn probe(id: u64, probe: u64) -> Result<()> {
+    session(id)?.heard.ask_probe(probe);
+    Ok(())
+}
+
 /// Discovery uses the already authenticated SSH/core connection, so Android
 /// needs neither root nor access to another app's private LocalAPI socket.
 pub fn discover(id: u64) -> Result<String> {
@@ -1364,6 +1415,25 @@ mod last_use_tests {
         assert_eq!((refused.kind(), refused.core_kind()), (ErrorKind::Refused, Some("unavailable")));
         assert_eq!(Error::Rpc { kind: String::new(), message: "x".into() }.core_kind(), None);
         assert_eq!(Error::Busy.core_kind(), None);
+    }
+
+    #[test]
+    fn a_held_frame_stays_until_the_adopted_pane_has_painted() {
+        assert!(!shows_live(true, 0, false), "nothing attached yet");
+        assert!(!shows_live(true, 7, false), "attached, nothing drawn yet");
+        assert!(shows_live(true, 7, true));
+        assert!(shows_live(false, 0, false), "nothing held: the session draws as it comes");
+    }
+
+    #[test]
+    fn a_probe_is_due_until_its_round_trip_completes_and_only_newer_ones_count() {
+        let heard = Heard::default();
+        assert_eq!((heard.probe_due(), heard.proved()), (None, 0));
+        heard.ask_probe(3);
+        heard.ask_probe(2);
+        assert_eq!(heard.probe_due(), Some(3), "numbers only grow");
+        heard.probe_answered(3);
+        assert_eq!((heard.probe_due(), heard.proved()), (None, 3));
     }
 
     #[test]
