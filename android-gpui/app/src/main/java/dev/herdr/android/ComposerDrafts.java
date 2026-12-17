@@ -533,6 +533,23 @@ final class ComposerDrafts {
         return null;
     }
 
+    /**
+     * Gives {@code text}, a message that was never typed, back to {@code onHost}'s draft of
+     * {@code pane}: at its end while that draft can still be saved with it, else as a piece of
+     * that pane's offer of its own (each piece is saved apart), so every message given back
+     * survives a restart. Whether it was appended.
+     */
+    boolean giveBack(String onHost, String pane, String text) {
+        String key = key(onHost, pane);
+        Draft draft = drafts.getOrDefault(key, Draft.EMPTY);
+        if (join(draft.text, text).length() <= MAX_SAVED_CHARS) {
+            append(onHost, pane, text, null);
+            return true;
+        }
+        offer(key, new Draft(text, null, clock.getAsLong()));
+        return false;
+    }
+
     /** Adds {@code spoken} to the end of {@code pane}'s draft, e.g. a dictation whose token was deleted. */
     String append(String pane, String spoken) {
         return append(pane, spoken, null);

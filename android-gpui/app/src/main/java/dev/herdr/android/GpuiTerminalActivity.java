@@ -3124,6 +3124,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 nativeHold(next.generation);
                 if (imeSession > 0) nativeSetImeSession(next.generation, imeSession);
             } else nativeSetActive(next.generation, false);
+            // The new generation's mailbox discarded the old one's: its messages go back.
+            liveSends.drained(next.generation - 1);
             if (previous != null) linkCloser.execute(previous::close);
             publish(next, "Connecting to " + host.name + "…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
@@ -4552,22 +4554,28 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** The composer's way in: the same queue and checks as the toolbar keys. */
     private ComposerBar.Host composerHost() {
         return new ComposerBar.Host() {
-            @Override public boolean queue(String commandJson) { return queueComposerInput(commandJson); }
+            @Override public dev.herdr.android.composer.SendOwner owner(String hostId, String revision, String pane) {
+                synchronized (stateLock) {
+                    Connection c = connection;
+                    return c == null ? null : dev.herdr.android.composer.SendOwner.of(hostId, revision, pane,
+                            c.hostId, c.connectionRevision, c.paneId, c.generation, c.attach);
+                }
+            }
 
-            @Override public boolean send(String text) { return sendComposerMessage(text, java.util.UUID.randomUUID().toString()); }
-
-            @Override public boolean send(String text, String id) { return sendComposerMessage(text, id); }
+            @Override public boolean send(String text, String id, dev.herdr.android.composer.SendOwner owner) {
+                return sendComposerMessage(text, id, owner);
+            }
 
             @Override public void typed() { markUsed(); }
 
-            @Override public void enterKey() {
+            @Override public void enterKey(dev.herdr.android.composer.SendOwner owner) {
                 // The agent's submit key, chosen where it is written: Antigravity's Vim Insert
                 // mode takes Enter as a newline.
-                queueComposerInput("{\"type\":\"enter\"}");
+                queueComposerInput("{\"type\":\"enter\"}", owner, null);
             }
 
-            @Override public boolean flushHeld() {
-                return GpuiTerminalActivity.this.flushHeld();
+            @Override public boolean flushHeld(dev.herdr.android.composer.SendOwner owner) {
+                return GpuiTerminalActivity.this.flushHeld(owner);
             }
 
             @Override public void toLive() {
@@ -5126,9 +5134,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         /** Read once, with {@link #live}: the session handle, its attach, and its Herdr session. */
         final long handle, attach;
         final String session;
+        /** The connection's profile revision and generation, read in the same snapshot. */
+        final String revision;
+        final long generation;
 
         Here(Connection c, String host, String pane, MachineKey machine, boolean live, String refusedBy,
                 Long createdMs, String label, String status, long handle, long attach, String session) {
+            this.revision = c == null ? null : c.connectionRevision;
+            this.generation = c == null ? 0 : c.generation;
             this.handle = handle;
             this.attach = attach;
             this.session = session == null ? "" : session;
@@ -5155,6 +5168,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
         boolean mayType(OfferGate.Tap tap, boolean covered) {
             return OfferGate.mayType(tap, pane, handle, attach, live, covered);
+        }
+
+        /** Whether this snapshot is {@code owner}'s pane, on its connection and attach. */
+        boolean ownedBy(dev.herdr.android.composer.SendOwner owner) {
+            return owner != null && owner.writesTo(host, revision, pane, generation, attach);
         }
     }
 
@@ -5209,8 +5227,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * proven machine, a refused one, or a relayed pane works live only and holds nothing. False
      * keeps the draft.
      */
-    private boolean sendComposerMessage(String text, String id) {
+    private boolean sendComposerMessage(String text, String id, dev.herdr.android.composer.SendOwner owner) {
+        // One snapshot, checked against the owner read with the draft at the tap: every target
+        // below (the live write, the held message's Outbox.Target) is that owner's, or nothing.
         Here here = here();
+        if (!here.ownedBy(owner)) {
+            note(ComposerBar.NOT_ITS_PANE);
+            return false;
+        }
         boolean awaits = DictationToken.in(text);
         if (here.machine == null || here.relayed) {
             boolean liveHere;
@@ -5218,7 +5242,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 Connection c = here.connection;
                 liveHere = c != null && c.ready && !c.isClosed() && !c.offline;
             }
-            if (liveHere && !awaits) return typeLiveOnly(text);
+            if (liveHere && !awaits) return typeLiveOnly(text, owner);
             note(here.relayed ? "Open that computer directly to hold messages for it; the draft is kept"
                     : here.refusedBy != null ? "This computer reports the same Herdr as " + here.refusedBy
                             + "; it works live only. The draft is kept. ⋮ › Re-confirm this computer"
@@ -5298,7 +5322,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /** A live-only pane: typed at once through the input queue, as before stage 1; nothing held. */
-    private boolean typeLiveOnly(String text) {
+    private boolean typeLiveOnly(String text, dev.herdr.android.composer.SendOwner owner) {
         String command;
         try {
             command = GpuiTerminalProtocol.composeCommand(text);
@@ -5306,7 +5330,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             note("Message is too long to send in one piece");
             return false;
         }
-        return queueComposerInput(command);
+        return queueComposerInput(command, owner, text);
     }
 
     /**
@@ -5387,9 +5411,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * to edit queued messages, Enter to send them immediately") so a busy turn takes them at
      * once. Codex steers each typed message by itself. False when nothing is held here.
      */
-    private boolean flushHeld() {
+    private boolean flushHeld(dev.herdr.android.composer.SendOwner owner) {
         Here here = here();
-        if (outbox == null || !here.live || covered()) return false;
+        if (outbox == null || !here.live || covered() || !here.ownedBy(owner)) return false;
         Outbox.Message head = outbox.outbox().offer(here.lane());
         if (head == null) return false;
         flushNext(here.tap(), 0);
@@ -5826,7 +5850,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /** False leaves the composer's draft in place: unlike a key, it is never lost. */
-    private boolean queueComposerInput(String commandJson) {
+    /**
+     * Queues {@code commandJson} for {@code owner}; {@code text} is the draft's message it types,
+     * or null (Enter). A core pane's message is tracked until written ({@link #liveSends}): its
+     * draft is cleared now, and anything but a write gives it back.
+     */
+    private boolean queueComposerInput(String commandJson, dev.herdr.android.composer.SendOwner owner, String text) {
         if (displayDialog != null && displayDialog.isShowing()) return false;
         clearControl();
         synchronized (stateLock) {
@@ -5848,7 +5877,26 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 return false;
             }
             if (compositionBlocksInput(target)) return false;
-            if (nativeSendCommand(target.generation, commandJson)) return true;
+            // Only for the pane the draft or the tap was for, on its connection and attach.
+            if (owner == null || !owner.writesTo(target.hostId, target.connectionRevision, target.paneId,
+                    target.generation, target.attach)) {
+                note(ComposerBar.NOT_ITS_PANE);
+                return false;
+            }
+            String queued = commandJson;
+            if (target.remoteHandle > 0 || target.client != null) {
+                // The pump writes it into that pane and attach, or refuses it, whatever is on screen then.
+                try {
+                    queued = GpuiTerminalProtocol.owned(commandJson, owner);
+                } catch (JSONException | IllegalArgumentException invalid) {
+                    note("This pane cannot take a message from here; the draft is kept");
+                    return false;
+                }
+            }
+            if (nativeSendCommand(target.generation, queued)) {
+                if (text != null && target.remoteHandle > 0) liveSends.queued(target.generation, owner, text);
+                return true;
+            }
             publish(target, "Input queue is full; the draft is kept");
             return false;
         }
@@ -6128,6 +6176,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             } else next = new Connection(GENERATIONS.incrementAndGet(), new CompanionClient(launch.host.profile));
             connection = next;
             nativeSetActive(next.generation, false);
+            liveSends.drained(next.generation - 1);
             publish(next, "Connecting…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
         }
@@ -6190,6 +6239,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     @Override protected void onStop() {
+        // A message a worker gave back is in its draft before the drafts are saved.
+        applyGiveBacks();
         if (composer != null) composer.persist();
         if (foldWatcher != null) {
             foldWatcher.stop();
@@ -6205,6 +6256,13 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         elicitation.destroy();
         attachWorker.shutdownNow();
         if (outbox != null) outbox.unlisten(outboxChanged);
+        synchronized (stateLock) {
+            // Before the drafts are saved for the last time: a live-only message still queued
+            // goes back to its draft (stopConnection, below, finds nothing left).
+            if (connection != null) liveSends.retire(connection.generation, generation -> nativeSetActive(generation, false));
+        }
+        // And what a worker gave back whose posted apply has not run yet.
+        applyGiveBacks();
         if (composer != null) composer.destroy();
         if (usageFeed != null) usageFeed.detach(this);
         if (workPanel != null) workPanel.detach();
@@ -6937,7 +6995,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (old == null) return;
             old.cancel();
             if (old.poll != null) old.poll.cancel(false);
-            nativeSetActive(old.generation, false);
+            // Its queued input is discarded; a live-only message in it goes back to its draft now.
+            liveSends.retire(old.generation, generation -> nativeSetActive(generation, false));
             old.text = "";
             old.remotePainted = false;
             publish(old, "Disconnected; unsent input discarded");
@@ -6974,18 +7033,20 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 }
                 if (!current(current)) return;
                 mutation = true;
+                // A composer Send or Enter goes to the pane it was tapped for, by name.
+                String pane = command.ownerPane != null ? command.ownerPane : current.paneId;
                 if ("submit".equals(command.type) || "compose".equals(command.type)) {
-                    GpuiTerminalProtocol.requireAck(current.client.sendText(current.paneId, command.text));
+                    GpuiTerminalProtocol.requireAck(current.client.sendText(pane, command.text));
                     // One FIFO item owns both requests. Never submit after an uncertain text
                     // acknowledgment or after this connection was paused/replaced.
                     if (!current(current)) return;
-                    GpuiTerminalProtocol.requireAck(current.client.sendKeys(current.paneId,
+                    GpuiTerminalProtocol.requireAck(current.client.sendKeys(pane,
                             Collections.singletonList("enter")));
                 } else {
                     // The companion knows no provider: its Enter button is Enter.
                     String response = "text".equals(command.type)
-                            ? current.client.sendText(current.paneId, command.text)
-                            : current.client.sendKeys(current.paneId, "enter".equals(command.type)
+                            ? current.client.sendText(pane, command.text)
+                            : current.client.sendKeys(pane, "enter".equals(command.type)
                                     ? Collections.singletonList("enter") : command.keys);
                     GpuiTerminalProtocol.requireAck(response);
                 }
@@ -7022,6 +7083,24 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** The double-Enter "send now" gesture (pump thread). */
     private final dev.herdr.android.composer.EnterTwice enterTwice = new dev.herdr.android.composer.EnterTwice();
 
+    /** Live-only messages queued for a core pane, given back to their drafts unless written. */
+    private final dev.herdr.android.composer.LiveSends liveSends = new dev.herdr.android.composer.LiveSends(() -> {
+        // On main (a stop, the window going): at once, so the drafts saved next hold it.
+        if (Looper.myLooper() == Looper.getMainLooper()) applyGiveBacks();
+        else main.post(this::applyGiveBacks);
+    });
+
+    /**
+     * Puts every live-only message given back, and not yet applied, into its draft. Main thread.
+     * Each is applied once, by whichever call comes first: a posted one finds nothing left after
+     * a stop or the window going applied it before saving the drafts.
+     */
+    private void applyGiveBacks() {
+        boolean any = liveSends.apply((host, pane, text) -> { if (composer != null) composer.unsent(host, pane, text); });
+        // One kept as an offered piece (its draft was full) shows as an offer.
+        if (any && !destroyed) refreshOffer();
+    }
+
     /**
      * Enter twice in quick succession, with nothing typed between, sends a message the agent
      * queued while it works right away: its send-now key from the view (Claude Code's Ctrl+Enter,
@@ -7033,7 +7112,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private String doubleEnter(Connection current, GpuiTerminalProtocol.Command command, String raw) {
         boolean enter = "enter".equals(command.type) || ("keys".equals(command.type) && command.keys.size() == 1
                 && "enter".equals(command.keys.get(0)));
-        if (!enter) {
+        // An owned Enter for a pane no longer shown is refused as it is, never turned into another key.
+        if (!enter || (command.ownerPane != null && !command.ownerPane.equals(current.paneId))) {
             enterTwice.other();
             return raw;
         }
@@ -7082,34 +7162,57 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     private void pumpRemote(Connection current) {
         boolean mutation = false;
+        dev.herdr.android.composer.LiveSends.Sent taken = null;
         try {
-            String raw = nativeTakeCommand(current.generation);
+            String raw;
+            synchronized (stateLock) {
+                // With the enqueue's lock: an empty mailbox dropped whatever live message is left.
+                raw = nativeTakeCommand(current.generation);
+                if (raw == null) liveSends.drained(current.generation);
+            }
             if (raw != null) {
                 GpuiTerminalProtocol.Command command = GpuiTerminalProtocol.command(raw);
+                taken = liveSends.take(current.generation, command.ownerPane,
+                        "compose".equals(command.type) ? command.text : null);
                 if ("close".equals(command.type)) {
                     synchronized (stateLock) {
                         if (!current(current)) return;
                         current.ready = false;
-                        nativeSetActive(current.generation, false);
+                        // Leaving: a live-only message still queued goes back to its draft first.
+                        liveSends.retire(current.generation, generation -> nativeSetActive(generation, false));
                         if (current.poll != null) current.poll.cancel(false);
                     }
                     main.post(() -> { if (current(current)) finish(); });
                     return;
                 }
-                if (!current(current)) return;
-                if (!current.ready || !linkInputAllowed(current)) {
+                if (!current(current)) {
+                    liveSends.giveBack(taken);
+                    return;
+                }
+                boolean open = current.ready && linkInputAllowed(current);
+                if (!open && taken == null) {
                     // Taken in the moment the pane stopped being ready, or while its link is in
                     // doubt: what a key
                     // means depends on the screen at that moment, so it is never
-                    // replayed later (messages are held by the outbox instead).
+                    // replayed later (messages are held by the outbox instead). A message goes
+                    // back to its draft (below).
                     main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
                     return;
                 }
                 mutation = true;
                 keyboardRaisedByApp = false;   // typed: the keyboard is in use
                 raw = doubleEnter(current, command, raw);
-                String result = RemoteNative.input(current.remoteHandle, current.paneId, raw);
-                if (!new JSONObject(result).optBoolean("queued", false)) throw new IOException("Input was not queued");
+                // An owned Send or Enter is written for its owner's pane and attach, decided once
+                // natively: one switched away from while it waited is refused, nothing written and
+                // the link fine, and a message goes back to its draft (as on any other failure).
+                dev.herdr.android.composer.LiveSends.Sent writing = taken;
+                taken = null;
+                if (!liveSends.write(writing, open, command.ownerPane, current.paneId, raw,
+                        (terminal, input) -> RemoteNative.input(current.remoteHandle, terminal, input))) {
+                    mutation = false;
+                    if (writing == null) note(ComposerBar.NOT_ITS_PANE);
+                    return;
+                }
                 // Keep full-speed polling briefly after typing so echo stays immediate.
                 current.fastUntil = SystemClock.uptimeMillis() + 1500;
                 // Binary input has no daemon receipt. Submit is one TextCommit+Enter
@@ -7371,6 +7474,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (chromeChanged || attachChanged) main.post(() -> rail.refreshSidebar(false));
             }
         } catch (IOException | JSONException | RuntimeException failure) {
+            // A message taken but never handed to the write goes back to its draft.
+            liveSends.giveBack(taken);
             fail(current, mutation
                     ? "SSH input stopped; it may have reached the host. Reconnect and inspect before retrying"
                     : "Remote session stopped. Reconnect from Remote hosts");
@@ -7405,6 +7510,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 publish(failed, message);
                 showLinkProblem(message);
             }
+            // Its mailbox is cleared: a live-only message still in it goes back to its draft.
+            liveSends.drained(failed.generation);
             if (failed.remoteHandle > 0 && machine != null) {
                 // In order behind whatever the main thread has queued (leaving the screen, say):
                 // LinkMachine ends this session only if it is still its own.
@@ -7510,6 +7617,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             connection = offline;
             checkpoint.reset();
             nativeHold(offline.generation);
+            liveSends.drained(offline.generation - 1);
             if (imeSession > 0) nativeSetImeSession(offline.generation, imeSession);
             publish(offline, "Offline");
         }
@@ -7893,6 +8001,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             Connection next = new Connection(GENERATIONS.incrementAndGet());
             connection = next;
             nativeSetActive(next.generation, false);
+            liveSends.drained(next.generation - 1);
             publish(next, "Opening a shell…");
             // Connecting holds the worker; the pump below runs once it is done.
             worker.execute(() -> connectShell(next, host, grid));
