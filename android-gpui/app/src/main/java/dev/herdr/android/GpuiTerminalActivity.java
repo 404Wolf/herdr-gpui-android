@@ -6874,9 +6874,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     current.chromeRevision = chromeRevision;
                     current.workspaces = state.optJSONArray("workspaces");
                     current.tabs = state.optJSONArray("tabs");
-                    // An update without its pane list keeps the last one: none would make every pane unknown.
-                    JSONArray panes = state.optJSONArray("panes");
-                    if (panes != null) current.panes = panes;
+                    current.panes = state.optJSONArray("panes");
                     // A ready poll's list is this connection's own, not one inherited on resume.
                     if (selected) current.ownList = true;
                     current.projectsOrder = state.optJSONObject("projects_order");
