@@ -17,7 +17,7 @@ public final class HeldFlushTest {
     @Test public void anEmptySendFlushesFirstAndTheNextGoesOnlyAfterTheOneBeforeWasWritten() throws Exception {
         String composer = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
                 "src/main/java/dev/herdr/android/ComposerBar.java")), java.nio.charset.StandardCharsets.UTF_8);
-        assertTrue(composer.contains("if (agent && host.flushHeld()) return;\n            host.enterKey();"));
+        assertTrue(composer.contains("if (composing && host.flushHeld()) return;\n            host.enterKey();"));
         String gta = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
                 "src/main/java/dev/herdr/android/GpuiTerminalActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
         int next = gta.indexOf("private void flushNext(OfferGate.Tap tap, int sent) {");

@@ -24,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import dev.herdr.android.composer.BarLayout;
 import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.PendingClip;
 import java.util.Collections;
@@ -298,8 +299,11 @@ final class ComposerBar {
      * for (it types into {@link #field}) and the keys' strip.
      */
     private final BarState state = new BarState();
-    /** The quick buttons show: an agent's pane, or typing into the draft (set by {@link #apply}). */
-    private boolean agent;
+    /**
+     * The quick buttons show (set by {@link #apply}): an agent's pane, or typing into the draft.
+     * The draft, its sending and dictation work only then.
+     */
+    private boolean composing;
     /** The keyboard has shown since typing began, so its hiding ends typing. */
     private boolean imeShown;
     /** Something (the file page) lies over the terminal: nothing floats over it. */
@@ -461,7 +465,7 @@ final class ComposerBar {
 
     /** Whether {@code kind} (a pane's program, lowercase) gets the composer: any agent, not a shell. */
     static boolean isAgent(String kind) {
-        return BarLayout.Kind.listed(kind) == BarLayout.Kind.AGENT;
+        return PaneKind.isAgentLabel(kind);
     }
 
     /** Recordings waiting for the desktop changed: their lengths label their chips and rows. */
@@ -725,9 +729,9 @@ final class ComposerBar {
     /**
      * The pane on screen changed, or what it runs did. {@code paneKind} is the
      * program's kind ("claude", "codex", another agent's), or "" for a shell;
-     * {@code listed} is what the pane list says it runs (UNKNOWN while it says nothing).
+     * {@code seen} is what the pane list proves it runs ({@link BarState#pane}).
      */
-    void setPane(String hostId, String revision, String paneId, String paneKind, BarLayout.Kind listed) {
+    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen) {
         String previous = drafts.pane();
         String previousOwner = drafts.owner();
         String onHost = hostId == null ? "" : hostId;
@@ -763,9 +767,9 @@ final class ComposerBar {
             nothingHeard = null;
             showText(text);
         }
-        BarLayout.Out before = state.layout(false);
-        // A pane that really is a shell now takes no draft: the keyboard goes too, not only focus.
-        if (state.pane(onHost, paneId, listed)) putKeyboardAway();
+        BarLayout before = state.layout(false);
+        // A pane proven a shell takes no draft: the keyboard goes too, not only focus.
+        if (state.pane(onHost, revision, paneId, seen)) putKeyboardAway();
         String next = paneKind == null ? "" : paneKind;
         if (next.equals(kind) && !switched && state.layout(false).equals(before)) return;
         kind = next;
@@ -789,7 +793,7 @@ final class ComposerBar {
      */
     boolean terminalTapped(boolean clickedProgram, float x, float y) {
         switch (TerminalTap.after(
-                clickedProgram ? TerminalTap.Outcome.CLICKED : TerminalTap.Outcome.PLAIN, agent)) {
+                clickedProgram ? TerminalTap.Outcome.CLICKED : TerminalTap.Outcome.PLAIN, composing)) {
             case NOTHING:
                 return true;
             case TYPE_INTO_DRAFT:
@@ -997,14 +1001,14 @@ final class ComposerBar {
     }
 
     /** What shows now ({@link BarLayout}); {@code deckRoom}: a tabletop fold leaves room for the key deck. */
-    BarLayout.Out layout(boolean deckRoom) {
+    BarLayout layout(boolean deckRoom) {
         return state.layout(deckRoom);
     }
 
     /** Puts every part where the pane and mode want it; only a shell's bar takes terminal rows. */
     private void apply() {
-        BarLayout.Out shown = state.layout(false);
-        agent = shown.cluster == BarLayout.Cluster.QUICK;
+        BarLayout shown = state.layout(false);
+        composing = shown.cluster == BarLayout.Cluster.QUICK;
         boolean shellKeys = shown.cluster == BarLayout.Cluster.SHELL_KEYS;
         if (bar != null) bar.setVisibility(shellKeys ? View.VISIBLE : View.GONE);
         if (keyStrip != null && slot != null) {
@@ -1020,7 +1024,7 @@ final class ComposerBar {
         }
         keysOverlay.setVisibility(shown.keysStrip ? View.VISIBLE : View.GONE);
         field.setVisibility(typing() ? View.VISIBLE : View.GONE);
-        if (!agent || covered) {
+        if (!composing || covered) {
             tapGuard.hidden();
             targets.setVisibility(View.GONE);
         }
@@ -1044,7 +1048,7 @@ final class ComposerBar {
         frame.getLocationInWindow(origin);
         float left = at[0] - origin[0], top = at[1] - origin[1];
         // While typing too: "talk", "✕" and "send" work ("type" is left out).
-        boolean showing = agent && !covered;
+        boolean showing = composing && !covered;
         boolean drawn = !layout.controls.isEmpty();
         placeTargets(showing && drawn, left, top, surface.getHeight() / density);
         if (keysOverlay.getVisibility() == View.VISIBLE) {
@@ -1560,7 +1564,7 @@ final class ComposerBar {
     /** Hands the renderer the pane's draft, queued messages and controls, unless unchanged. */
     private void pushGhost() {
         String json = "";
-        if (agent) {
+        if (composing) {
             // While typing, the keyboard's underlined word reads as the
             // revisable tail, as an engine's partial words do.
             String draft = drafts.text();
@@ -1594,7 +1598,7 @@ final class ComposerBar {
             // Its actions on the row itself: selecting one never changes the controls' line.
             if (selected != null) json = GhostText.withRowActions(json, selected.id, ControlLine.rowRungs(selected));
         }
-        actions.bind(agent ? ladder : Collections.<List<GhostText.Control>>emptyList());
+        actions.bind(composing ? ladder : Collections.<List<GhostText.Control>>emptyList());
         if (json.equals(lastGhost)) return;
         lastGhost = json;
         host.setGhost(json);
@@ -1645,7 +1649,7 @@ final class ComposerBar {
 
     /** Herdr draws "talk" on this pane: an agent's, with dictation set up. */
     boolean drawsTalk() {
-        return agent && dictation.isAvailable();
+        return composing && dictation.isAvailable();
     }
 
     private EditText createField() {
@@ -1841,7 +1845,7 @@ final class ComposerBar {
     }
 
     private void startDictation() {
-        if (!agent || dictating() || Dictation.busyElsewhere(this)) return;
+        if (!composing || dictating() || Dictation.busyElsewhere(this)) return;
         if (typing()) drafts.edit(field.getText().toString());
         drafts.dictationStarted();
         transcribedOnPhone = false;
@@ -1876,14 +1880,14 @@ final class ComposerBar {
             if (input != null && field.hasFocus()) input.restartInput(field);
             drafts.edit(field.getText().toString());
         }
-        String outgoing = agent ? drafts.outgoing() : null;
+        String outgoing = composing ? drafts.outgoing() : null;
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
             // oldest first, each once; the harness then takes them in its own way (Codex steers
             // its running turn; Claude Code queues them and its send-now key, Enter on an empty
             // prompt, sends them at once). Nothing held: Enter as before, which is that same
             // send-now key for Claude's own queue and does nothing on an empty Codex prompt.
-            if (agent && host.flushHeld()) return;
+            if (composing && host.flushHeld()) return;
             host.enterKey();
             return;
         }

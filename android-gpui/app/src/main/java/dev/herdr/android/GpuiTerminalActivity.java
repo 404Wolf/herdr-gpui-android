@@ -37,7 +37,8 @@ import android.widget.TextView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import dev.gpui.mobile.GpuiInputActivity;
-import dev.herdr.android.composer.BarLayout;
+import dev.herdr.android.composer.BarState;
+import dev.herdr.android.composer.PaneKind;
 import dev.herdr.android.core.ClientException;
 import dev.herdr.android.core.CompanionClient;
 import dev.herdr.android.core.KeyChord;
@@ -3182,13 +3183,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A touch from now on carries this pane's stamp with its down.
         terminalTap.show(current == null ? "" : current.generation + ":" + current.paneId);
         if (composer != null) {
-            String kind = current == null || shellMode() ? "" : agentKind(current);
-            // A raw shell is a shell; with no session yet the pane runs nothing known.
-            BarLayout.Kind listed = current == null ? BarLayout.Kind.UNKNOWN
-                    : shellMode() ? BarLayout.Kind.SHELL : barKind(current);
+            // The pane's row, read once: its agent's kind for the draft, and what it proves for the bar.
+            JSONObject row = current == null || shellMode() ? null : PinsRail.paneOf(current.panes, current.paneId);
             composer.setPane(current == null ? "" : current.hostId,
                     current == null ? null : current.connectionRevision,
-                    current == null ? "" : current.paneId, kind, listed);
+                    current == null ? "" : current.paneId, agentKindOf(row), barSeen(current, row));
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -6675,32 +6674,31 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     /** "claude", "codex" or "gemini" for the pane on screen, from its agent.kind label. */
     private static String agentKind(Connection current) {
-        JSONArray panes = current.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject pane = panes.optJSONObject(i);
-            if (pane == null || !current.paneId.equals(pane.optString("id"))) continue;
-            String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
-            if (kind.contains("claude")) return "claude";
-            if (kind.contains("codex")) return "codex";
-            if (kind.contains("gemini")) return "gemini";
-            return kind;
-        }
-        return "";
+        return agentKindOf(PinsRail.paneOf(current.panes, current.paneId));
+    }
+
+    /** {@link #agentKind} of one pane row; "" for none. */
+    private static String agentKindOf(JSONObject pane) {
+        if (pane == null) return "";
+        String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
+        if (kind.contains("claude")) return "claude";
+        if (kind.contains("codex")) return "codex";
+        if (kind.contains("gemini")) return "gemini";
+        return kind;
     }
 
     /**
-     * What the pane list says the pane on screen runs, for the bar: UNKNOWN while there is
-     * no list (a fresh reconnect, an offline stand-in) or it does not name the pane yet.
+     * What the composer's bar may take from the pane on screen ({@link BarState#pane}). Proof
+     * comes only from this connection's own list, of the pane the core attached: a pick still
+     * queued, a list inherited from the last connection and an offline stand-in's cached one
+     * are not proof. A raw shell connection is a shell.
      */
-    private static BarLayout.Kind barKind(Connection current) {
-        JSONArray panes = current.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject pane = panes.optJSONObject(i);
-            if (pane != null && current.paneId.equals(pane.optString("id"))) {
-                return BarLayout.Kind.listed(agentKind(current));
-            }
-        }
-        return BarLayout.Kind.UNKNOWN;
+    private BarState.Seen barSeen(Connection current, JSONObject row) {
+        if (current == null) return new BarState.Seen(PaneKind.UNKNOWN, "", false);
+        if (shellMode()) return new BarState.Seen(PaneKind.SHELL, current.remoteBoot, true);
+        boolean confirmed = current.ready && !current.offline && current.ownList && current.remoteBoot != null
+                && current.paneId.equals(current.attachedPane);
+        return new BarState.Seen(PaneKind.of(row), current.remoteBoot, confirmed);
     }
 
     private void pumpRemote(Connection current) {
@@ -6825,12 +6823,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (pending && pane.equals(current.pendingPane)) current.pendingPane = "";
                 else if (!pending && !pane.isEmpty()) current.paneId = pane;
                 boolean selected = "ready".equals(phase) && !pane.isEmpty() && !boot.isEmpty();
+                // The core attached another pane (a pick confirmed): the composer's bar may act on it.
+                boolean attachChanged = selected && !pane.equals(current.attachedPane);
                 boolean chromeChanged;
                 if (current.remoteBoot != null && !current.remoteBoot.equals(boot)) {
                     fail(current, "Herdr restarted. Reopen the remote session before sending input");
                     return;
                 }
                 if (selected) {
+                    // The pane the core attached: a pick is confirmed only once it is this.
+                    current.attachedPane = pane;
                     current.remoteBoot = boot;
                     bindMachine(current, boot);
                 }
@@ -6977,7 +6979,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 current.remotePainted = true;
                 rememberSnapshot(current, status);
                 nativeSetActive(current.generation, selected);
-                if (chromeChanged) main.post(() -> rail.refreshSidebar(false));
+                if (chromeChanged || attachChanged) main.post(() -> rail.refreshSidebar(false));
             }
         } catch (IOException | JSONException | RuntimeException failure) {
             fail(current, mutation
@@ -7674,6 +7676,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         volatile String paneId = launch.paneId;
         /** A pane switch asked for and not yet confirmed by the daemon, and until when to wait. */
         volatile String pendingPane = "";
+        /** The pane the core last said it attached (a ready poll's pane_id); "" before the first. */
+        volatile String attachedPane = "";
         volatile long pendingUntil;
         volatile long remoteRevision;
         volatile long chromeRevision;

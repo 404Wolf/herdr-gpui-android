@@ -3,72 +3,138 @@ package dev.herdr.android.composer;
 import static dev.herdr.android.composer.BarLayout.Cluster.NONE;
 import static dev.herdr.android.composer.BarLayout.Cluster.QUICK;
 import static dev.herdr.android.composer.BarLayout.Cluster.SHELL_KEYS;
-import static dev.herdr.android.composer.BarLayout.Kind.AGENT;
-import static dev.herdr.android.composer.BarLayout.Kind.SHELL;
-import static dev.herdr.android.composer.BarLayout.Kind.UNKNOWN;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
-/** The composer's input mode through pane updates, typing and the keys' strip, as ComposerBar drives it. */
+/**
+ * The composer's bar through what the activity sees of the pane on screen: rows as the core's
+ * list carries them, classified by {@link PaneKind#of}, proof or not ({@link BarState.Seen}).
+ * A true return from {@link BarState#pane} is the composer's cue to put the keyboard away.
+ */
 public final class BarStateScenarioTest {
+    private static final String BOOT = "boot-a";
     private final BarState bar = new BarState();
+
+    private static JSONObject row(String label, String program) throws Exception {
+        return PaneKindTest.row(label, program);
+    }
+
+    /** The pane on host h (revision r1) as this connection's own list shows it, attached. */
+    private boolean confirmed(String pane, JSONObject row) {
+        return bar.pane("h", "r1", pane, new BarState.Seen(PaneKind.of(row), BOOT, true));
+    }
+
+    /** The same, from a list that is not proof (inherited, cached, or a pick still queued). */
+    private boolean unproven(String pane, JSONObject row, String boot) {
+        return bar.pane("h", "r1", pane, new BarState.Seen(PaneKind.of(row), boot, false));
+    }
 
     private BarLayout.Cluster cluster() {
         return bar.layout(false).cluster;
     }
 
-    @Test public void aPaneListLostWhileTypingToClaudeKeepsTypingAndTheQuickButtons() {
-        assertFalse(bar.pane("h", "t1", AGENT));
+    @Test public void anAgentsLabelLostAndBackWhileTypingKeepsTypingThenAProvenShellEndsIt() throws Exception {
+        confirmed("t1", row("claude", "claude"));
         assertTrue(bar.startTyping());
-        // A reconnect that is not a resume: the list is gone, the pane is the same.
-        assertFalse("the keyboard stays", bar.pane("h", "t1", UNKNOWN));
+        // /clear, or a quit and a restart: the row loses its label, claude still runs.
+        assertFalse("the keyboard stays", confirmed("t1", row("", "claude")));
         assertTrue(bar.typing());
         assertEquals(QUICK, cluster());
-        // The pane really is a shell now (claude quit): the keyboard goes, its keys come.
-        assertTrue("the keyboard is put away", bar.pane("h", "t1", SHELL));
+        assertFalse(confirmed("t1", row("claude", "claude")));
+        assertTrue(bar.typing());
+        // Claude quit for good: no label, and the shell runs again.
+        assertTrue("the keyboard is put away", confirmed("t1", row("", "zsh")));
         assertFalse(bar.typing());
         assertEquals(SHELL_KEYS, cluster());
+        assertFalse("no draft on a shell", bar.startTyping());
     }
 
-    @Test public void anUnknownKindKeepsTheLastAnswerOnlyForTheSamePane() {
-        bar.pane("h", "t1", AGENT);
-        bar.pane("h", "t1", UNKNOWN);
-        assertEquals(QUICK, cluster());
-        // The pane on screen ran ahead of the list: nothing is known of it yet.
-        bar.pane("h", "t2", UNKNOWN);
-        assertEquals(NONE, cluster());
-        assertFalse("no draft where no composer shows", bar.startTyping());
-        // The same pane id on another computer is another pane.
-        bar.pane("h", "t1", AGENT);
-        bar.pane("other", "t1", UNKNOWN);
-        assertEquals(NONE, cluster());
-        bar.pane("h", "t3", SHELL);
-        bar.pane("h", "t3", UNKNOWN);
-        assertEquals("a shell's answer is kept too", SHELL_KEYS, cluster());
-    }
-
-    @Test public void typingNeverStartsOnAShell() {
-        bar.pane("h", "t1", SHELL);
-        assertFalse(bar.startTyping());
+    @Test public void anUnlabelledRowKeepsTheComposerOfAnAgentButAPlainOneKeepsItsKeys() throws Exception {
+        confirmed("t1", row("claude", "claude"));
+        confirmed("t1", row("", null));
+        assertEquals("a core that does not report programs: the agent's composer stays", QUICK, cluster());
+        confirmed("t2", row("", null));
+        assertEquals("a pane never seen as an agent keeps the keys it always had", SHELL_KEYS, cluster());
+        confirmed("t3", row("", "vim"));
         assertEquals(SHELL_KEYS, cluster());
     }
 
-    @Test public void typingOnAfterASwitchToAPaneNotListedYet() {
-        bar.pane("h", "t1", AGENT);
+    @Test public void aMissingListKeepsTheLastProvenKindForTheSamePane() throws Exception {
+        confirmed("t1", row("claude", "claude"));
         bar.startTyping();
-        bar.pane("h", "t2", UNKNOWN);
+        // A reconnect that is not a resume: no list yet, and no boot until the first ready poll.
+        assertFalse(unproven("t1", null, ""));
         assertTrue(bar.typing());
+        bar.stopTyping();
         assertEquals(QUICK, cluster());
-        // Typing ends before the list names it: nothing is known of it.
-        assertTrue(bar.stopTyping());
-        assertEquals(NONE, cluster());
+        assertTrue("typing can start again", bar.startTyping());
+        bar.stopTyping();
+        confirmed("t4", row("", "zsh"));
+        unproven("t4", null, "");
+        assertEquals(SHELL_KEYS, cluster());
+        unproven("t5", null, "");
+        assertEquals("nothing known of it", NONE, cluster());
+        assertFalse("no draft where no composer shows", bar.startTyping());
     }
 
-    @Test public void theKeysStripIsResetWhenTypingStartsOrStopsAndOnAPaneSwitch() {
-        bar.pane("h", "t1", AGENT);
+    @Test public void aQueuedPickOfAShellIsNoProofUntilTheCoreAttachesIt() throws Exception {
+        confirmed("t1", row("claude", "claude"));
+        bar.startTyping();
+        assertFalse("picked, not attached: the keyboard stays", unproven("t2", row("", "zsh"), BOOT));
+        assertTrue(bar.typing());
+        assertEquals(QUICK, cluster());
+        // The attach is refused: the core stays on the agent.
+        assertFalse(confirmed("t1", row("claude", "claude")));
+        assertTrue(bar.typing());
+        // Picked again, and this time the core attaches it.
+        unproven("t2", row("", "zsh"), BOOT);
+        assertTrue("the keyboard is put away", confirmed("t2", row("", "zsh")));
+        assertEquals(SHELL_KEYS, cluster());
+    }
+
+    @Test public void anInheritedOrCachedAgentRowShowsTheComposerButProvesNothing() throws Exception {
+        // An offline stand-in from the cache: its agent's drafts still go to the outbox.
+        unproven("t1", row("claude", "claude"), "");
+        assertEquals(QUICK, cluster());
+        assertTrue(bar.startTyping());
+        bar.stopTyping();
+        // An inherited row that says shell ends nothing, and shows the keys only as before.
+        unproven("t1", row("", "zsh"), "");
+        assertEquals("unproven, and nothing proven for this pane", SHELL_KEYS, cluster());
+        confirmed("t1", row("claude", "claude"));
+        unproven("t1", row("", "zsh"), "");
+        assertEquals("an agent proven here wins over an unproven shell", QUICK, cluster());
+    }
+
+    @Test public void theSamePaneIdOnAnotherTargetIsAnotherPane() throws Exception {
+        confirmed("t1", row("claude", "claude"));
+        bar.pane("h", "r2", "t1", new BarState.Seen(PaneKind.UNKNOWN, "", false));
+        assertEquals("the profile's endpoint or session was edited", NONE, cluster());
+        confirmed("t1", row("claude", "claude"));
+        bar.pane("other", "r1", "t1", new BarState.Seen(PaneKind.UNKNOWN, "", false));
+        assertEquals("another computer", NONE, cluster());
+        confirmed("t1", row("claude", "claude"));
+        unproven("t1", null, "");
+        assertEquals("reconnecting, the core not known yet", QUICK, cluster());
+        unproven("t1", null, BOOT);
+        assertEquals("the same core", QUICK, cluster());
+        unproven("t1", null, "boot-b");
+        assertEquals("the core restarted: its t1 is another terminal", NONE, cluster());
+    }
+
+    @Test public void aRawShellConnectionHasTheShellsKeys() {
+        bar.pane("h", "r1", "", new BarState.Seen(PaneKind.SHELL, "", true));
+        assertEquals(SHELL_KEYS, cluster());
+        assertFalse(bar.startTyping());
+    }
+
+    @Test public void theKeysStripOpensOnlyByItsToggleAndIsResetByTypingAndPaneSwitches() throws Exception {
+        confirmed("t1", row("claude", "claude"));
+        assertFalse("never by itself", bar.layout(false).keysStrip);
         bar.toggleKeys();
         assertTrue(bar.layout(false).keysStrip);
         bar.startTyping();
@@ -78,31 +144,25 @@ public final class BarStateScenarioTest {
         bar.stopTyping();
         assertFalse("typing ends with no strip", bar.layout(false).keysStrip);
         bar.toggleKeys();
-        bar.pane("h", "t2", AGENT);
+        confirmed("t2", row("codex", "node"));
         assertFalse("another pane starts with no strip", bar.layout(false).keysStrip);
-        bar.toggleKeys();
-        bar.toggleKeys();
-        assertFalse("a second toggle closes it", bar.layout(false).keysStrip);
         bar.toggleKeys();
         bar.closeKeys();
         assertFalse("a swipe down closes it", bar.layout(false).keysStrip);
-    }
-
-    @Test public void theKeysStripNeverOpensOnAShellAndHidesWhileCovered() {
-        bar.pane("h", "t1", SHELL);
-        bar.toggleKeys();
-        assertFalse(bar.layout(false).keysStrip);
-        bar.pane("h", "t1", AGENT);
         bar.toggleKeys();
         bar.covered(true);
-        assertFalse(bar.layout(false).keysStrip);
+        assertFalse("not over the file page", bar.layout(false).keysStrip);
         bar.covered(false);
-        assertTrue("uncovered, the toggle still stands", bar.layout(false).keysStrip);
+        assertTrue(bar.layout(false).keysStrip);
+        confirmed("t3", row("", "zsh"));
+        bar.toggleKeys();
+        assertFalse("a shell's keys are in its bar", bar.layout(false).keysStrip);
     }
 
-    @Test public void theKeyDeckMakesWayForComposerTyping() {
-        bar.pane("h", "t1", AGENT);
+    @Test public void theKeyDeckMakesWayForComposerTyping() throws Exception {
+        confirmed("t1", row("claude", "claude"));
         assertTrue(bar.layout(true).keyDeck);
+        assertFalse(bar.layout(false).keyDeck);
         bar.startTyping();
         assertFalse(bar.layout(true).keyDeck);
         bar.stopTyping();
