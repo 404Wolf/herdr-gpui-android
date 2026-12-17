@@ -30,7 +30,7 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void offlineRedesign_oneEpochMakesAtMostTwelveAttempts() {
+    public void oneEpochMakesAtMostTwelveAttempts() {
         ReconnectPolicy policy = new ReconnectPolicy();
         long now = 0;
         for (int i = 0; i < ReconnectPolicy.MAX_ATTEMPTS; i++) {
@@ -49,7 +49,7 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void offlineRedesign_oneEpochTriesForAtMostNinetySeconds() {
+    public void oneEpochTriesForAtMostNinetySeconds() {
         ReconnectPolicy policy = new ReconnectPolicy();
         assertEquals(0, policy.next(1_000));
         // Attempts that each hang until their deadline use the epoch up in time, not count.
@@ -59,7 +59,7 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void offlineRedesign_anAttemptIsCutWellInsideTheEpoch() {
+    public void anAttemptIsCutWellInsideTheEpoch() {
         assertTrue(ReconnectPolicy.ATTEMPT_MS * 3 < ReconnectPolicy.MAX_EPOCH_MS);
         assertEquals(10_000, ReconnectPolicy.ATTEMPT_MS);
     }
@@ -74,7 +74,7 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void offlineRedesign_aLinkIsInDoubtOnlyWhenQuietPastARefreshJustAfterAChange() {
+    public void aLinkIsInDoubtOnlyWhenQuietPastARefreshJustAfterAChange() {
         // Quiet past one missed refresh, just after a network change: nothing is sent over it.
         assertTrue(ReconnectPolicy.suspect(ReconnectPolicy.DOUBT_QUIET_MS, true));
         assertFalse(ReconnectPolicy.suspect(ReconnectPolicy.DOUBT_QUIET_MS - 1, true));
@@ -87,7 +87,7 @@ public class ReconnectPolicyTest {
     }
 
     @Test
-    public void offlineRedesign_theSameNetworkValidatingAgainNeverLiftsTheBound() {
+    public void theSameNetworkValidatingAgainNeverLiftsTheBound() {
         // The same network validates again and again, however far apart (Slurm 11177: every
         // ~50 s on the emulator): each is an immediate attempt, counted, never a new epoch.
         ReconnectPolicy bounded = new ReconnectPolicy();

@@ -13,11 +13,11 @@ import org.junit.Test;
  * corner.
  */
 public final class LinkBadgeTest {
-    @Test public void wolfAskOfflineCornerIndicator_isHiddenWhileLive() {
+    @Test public void isHiddenWhileLive() {
         assertFalse(LinkBadge.look(false, false, null, false, null, 0).shown);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_saysOfflineWithNoNetwork() {
+    @Test public void saysOfflineWithNoNetwork() {
         LinkBadge.Look look = LinkBadge.look(true, true, null, false, null, 0);
         assertTrue(look.shown);
         assertEquals("offline", look.text);
@@ -26,13 +26,13 @@ public final class LinkBadgeTest {
         assertTrue(look.description, look.description.endsWith("Tap to reconnect or open the hosts."));
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_isQuietWhileANetworkIsBackAndItConnects() {
+    @Test public void isQuietWhileANetworkIsBackAndItConnects() {
         LinkBadge.Look look = LinkBadge.look(true, false, null, false, null, 0);
         assertEquals("connecting", look.text);
         assertEquals(LinkBadge.Tone.QUIET, look.tone);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_givesACachedPanesTime() {
+    @Test public void givesACachedPanesTime() {
         assertEquals("offline · 14:32", LinkBadge.look(true, true, null, true, "14:32", 0).text);
         assertEquals("connecting · 14:32", LinkBadge.look(true, false, null, true, "14:32", 0).text);
         assertEquals("offline · not cached", LinkBadge.look(true, true, null, true, null, 0).text);
@@ -42,7 +42,7 @@ public final class LinkBadgeTest {
                 .contains("Showing the last saved screen, from 14:32; it may be outdated."));
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_countsWhatWaitsForTheLink() {
+    @Test public void countsWhatWaitsForTheLink() {
         assertEquals("offline · 14:32 · 2 queued", LinkBadge.look(true, true, null, true, "14:32", 2).text);
         // Too long with the count: the time stays, the count is in the description (and the queue rows).
         assertEquals("connecting · 14:32", LinkBadge.look(true, false, null, true, "14:32", 2).text);
@@ -51,7 +51,7 @@ public final class LinkBadgeTest {
         assertTrue(LinkBadge.look(true, true, null, false, null, 3).description.contains("3 messages wait"));
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_staysSmallWhateverItSays() {
+    @Test public void staysSmallWhateverItSays() {
         String[] whens = {null, "14:32", "2:32 PM", "Sun 14:32", "Nov 12 11:59 PM"};
         for (boolean noNetwork : new boolean[] {true, false}) {
             for (String when : whens) {
@@ -71,7 +71,7 @@ public final class LinkBadgeTest {
         assertEquals(android.view.Gravity.END, LinkBadge.GRAVITY & android.view.Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_carriesTheOldBannersFailureToItsTap() {
+    @Test public void carriesTheOldBannersFailureToItsTap() {
         String why = BannerCopy.human("Reconnect failed. Check the host and network.");
         LinkBadge.Look look = LinkBadge.look(false, false, why, false, null, 0);
         assertTrue(look.shown);
@@ -83,11 +83,11 @@ public final class LinkBadgeTest {
         assertEquals(LinkBadge.RECONNECT, look.primary);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_aRunningShellShowsNothing() {
+    @Test public void aRunningShellShowsNothing() {
         assertFalse(LinkBadge.shell(null, null).shown);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_aShellsLostConnectionIsTheSameSmallOffline() {
+    @Test public void aShellsLostConnectionIsTheSameSmallOffline() {
         LinkBadge.Look look = LinkBadge.shell(LinkBadge.ShellEnd.LOST, "Connection lost · the host timed out");
         assertTrue(look.shown);
         assertEquals("offline", look.text);
@@ -99,7 +99,7 @@ public final class LinkBadgeTest {
         assertEquals("The shell's connection was lost.", LinkBadge.shell(LinkBadge.ShellEnd.LOST, null).title);
     }
 
-    @Test public void wolfAskOfflineCornerIndicator_aShellThatExitedIsNotALostLink() {
+    @Test public void aShellThatExitedIsNotALostLink() {
         LinkBadge.Look look = LinkBadge.shell(LinkBadge.ShellEnd.EXITED, "The shell exited");
         assertTrue(look.shown);
         assertEquals("exited", look.text);
@@ -111,7 +111,7 @@ public final class LinkBadgeTest {
         }
     }
 
-    @Test public void wolfAskOfflineIndicator_aShellsFailureEndsAsASentenceBeforeTheNext() {
+    @Test public void aShellsFailureEndsAsASentenceBeforeTheNext() {
         LinkBadge.Look look = LinkBadge.shell(LinkBadge.ShellEnd.LOST,
                 "Could not open a shell on alpha: the SSH server rejected the command");
         assertTrue(look.description, look.description.contains("rejected the command. Nothing typed is sent again."));
@@ -134,7 +134,7 @@ public final class LinkBadgeTest {
         assertFalse(LinkBadge.look(true, true, null, false, null, 3).queuedOnly);
     }
 
-    @Test public void offlineRedesign_spentAttemptsSayTapToReconnect() {
+    @Test public void spentAttemptsSayTapToReconnect() {
         LinkBadge.Look look = LinkBadge.look(true, false, true, null, true, "14:32", 2);
         assertEquals(LinkBadge.STOPPED, look.text);
         assertTrue(look.text.length() <= LinkBadge.MAX_CHARS);

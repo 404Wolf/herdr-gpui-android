@@ -38,7 +38,7 @@ A pin is retired in one of three ways:
 
 | Was | Now |
 | --- | --- |
-| `HeldScrollEntryTest` (5 tests) compiled `requestScroll` and `heldFrame` out of the activity's source with the JDK's compiler, loaded through reflection | (c) Each case is in `HeldScrollTest`, against `HeldScroll.scroll`, which decides the route. The activity's entry only hands it the connection's fields. `OfflineNeverDimsTest.wolfAskOfflineNeverDims_aHeldFramesScrollReachesTheHeldFrame` pins that the entry does nothing else. |
+| `HeldScrollEntryTest` (5 tests) compiled `requestScroll` and `heldFrame` out of the activity's source with the JDK's compiler, loaded through reflection | (c) Each case is in `HeldScrollTest`, against `HeldScroll.scroll`, which decides the route. The activity's entry only hands it the connection's fields. `OfflineNeverDimsTest.aHeldFramesScrollReachesTheHeldFrame` pins that the entry does nothing else. |
 | `RailControllerTest.theActivityHoldsOneRailAndNoneOfItsRenderer` | (c) It checked where the code is, not what it does. The rail's behaviour is in `RailOrderTest`, `RailTreeTest` and `Fleet*Test`. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind`, the part about `OpTiming.reason` | (a) `ErrorWordsTest.aFailedOpsReasonIsItsKindsWordsNeverItsMessage` calls `OpTiming.reason` with a failure whose message holds a secret. |
 | `AttachRound3NewApiTest`, `AttachRound4..6Test` | Merged by class: draft tests into `ComposerDraftsTest`, URI tests into `ShareUrisTest`, share tests into the new `SharedImagesTest`. Their pins went into `attach/PasteWiringTest` unchanged. |

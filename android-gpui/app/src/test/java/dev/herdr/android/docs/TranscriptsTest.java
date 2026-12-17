@@ -168,7 +168,7 @@ public final class TranscriptsTest {
         assertEquals("transcript as of 14:02 · may be outdated", Transcripts.label("14:02"));
     }
 
-    @Test public void offlineRedesign_aScreenOnlyReadIsKeptAsScreenAndSaysSo() {
+    @Test public void aScreenOnlyReadIsKeptAsScreenAndSaysSo() {
         // factory-9zz.1 gap 2: Claude Code and Codex are full-screen, and a read without
         // stitching gives their screen only. It is kept as that, never offered as history.
         Transcripts store = store();
@@ -189,7 +189,7 @@ public final class TranscriptsTest {
                 Transcripts.title("t6", "14:02", history));
     }
 
-    @Test public void offlineRedesign_aFileFromBeforeTheScreenFlagCountsAsTheScreen() throws IOException {
+    @Test public void aFileFromBeforeTheScreenFlagCountsAsTheScreen() throws IOException {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         // A stage-2 file: one header line with no "screen", then the text.
@@ -302,7 +302,7 @@ public final class TranscriptsTest {
         return out.toString();
     }
 
-    @Test public void offlineRedesign_historyReadsJoinOnTheirOverlapAndGrowPastOneRead() {
+    @Test public void historyReadsJoinOnTheirOverlapAndGrowPastOneRead() {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         assertTrue(store.save(key, rows(0, 100) + "$ ", false, false, 1_000));
@@ -319,7 +319,7 @@ public final class TranscriptsTest {
         assertEquals(before, store.body(key).length());
     }
 
-    @Test public void offlineRedesign_readsThatDoNotOverlapAreKeptApartByAGapRow() {
+    @Test public void readsThatDoNotOverlapAreKeptApartByAGapRow() {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         assertTrue(store.save(key, rows(0, 100), false, false, 1_000));
@@ -328,7 +328,7 @@ public final class TranscriptsTest {
         assertTrue(text.contains("row 99\n" + Transcripts.GAP + "\nrow 500"));
     }
 
-    @Test public void offlineRedesign_aScreenOnlyReadReplacesWhatWasKept() {
+    @Test public void aScreenOnlyReadReplacesWhatWasKept() {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         assertTrue(store.save(key, rows(0, 10), false, true, 1_000));
@@ -337,7 +337,7 @@ public final class TranscriptsTest {
         assertTrue(store.open(key).screen);
     }
 
-    @Test public void offlineRedesign_openingReadsOnlyTheNewestWindow() {
+    @Test public void openingReadsOnlyTheNewestWindow() {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         // Grow one transcript past the window by joined reads of 2,000 rows.
@@ -352,7 +352,7 @@ public final class TranscriptsTest {
         assertTrue(store.body(key).length() > t.text.length());
     }
 
-    @Test public void offlineRedesign_depthTapersWithAgeAndVeryOldTranscriptsGo() {
+    @Test public void depthTapersWithAgeAndVeryOldTranscriptsGo() {
         long day = OfflineBudget.DAY_MS;
         Transcripts store = store();
         TranscriptKey old = TranscriptKey.of(A, "t1", 1L, INC);
@@ -382,7 +382,7 @@ public final class TranscriptsTest {
         assertNotNull(store.open(hot));
     }
 
-    @Test public void offlineRedesign_theStoreKeepsItsShareOfTheBudgetColdestFirst() {
+    @Test public void theStoreKeepsItsShareOfTheBudgetColdestFirst() {
         // A budget whose transcript share is 5/8 of 64 KiB = 40 KiB.
         Transcripts store = new Transcripts(dir.getRoot(), OfflineBudget.of(64 * 1024, 0), () -> Long.MAX_VALUE);
         store.start();
@@ -394,7 +394,7 @@ public final class TranscriptsTest {
         assertNull("the coldest went", store.open(TranscriptKey.of(A, "t0", 1L, INC)));
     }
 
-    @Test public void offlineRedesign_underTheFreeSpaceFloorNothingIsWrittenButReadsWork() {
+    @Test public void underTheFreeSpaceFloorNothingIsWrittenButReadsWork() {
         long[] free = {Long.MAX_VALUE};
         Transcripts store = new Transcripts(dir.getRoot(), OfflineBudget.of(1L << 30, 1_000), () -> free[0]);
         store.start();
@@ -405,7 +405,7 @@ public final class TranscriptsTest {
         assertEquals("kept", store.open(key).text);
     }
 
-    @Test public void offlineRedesign_theBudgetIsGenerousButASmallPhoneGetsLess() {
+    @Test public void theBudgetIsGenerousButASmallPhoneGetsLess() {
         OfflineBudget phone = OfflineBudget.forFree(432L * 1000 * 1000 * 1000);
         assertEquals(4 * OfflineBudget.GIB, phone.totalBytes);
         assertEquals(2560 * OfflineBudget.MIB, phone.transcriptBytes);

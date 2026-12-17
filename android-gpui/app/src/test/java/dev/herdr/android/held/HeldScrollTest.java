@@ -29,26 +29,26 @@ public final class HeldScrollTest {
         }
     }
 
-    @Test public void wolfAskOfflineScrolling_aClosedPaneScrollsItsHeldFrame() {
+    @Test public void aClosedPaneScrollsItsHeldFrame() {
         Recorder sink = new Recorder();
         assertTrue(HeldScroll.scroll(false, true, true, 7, false, false, 3, sink));
         assertTrue(HeldScroll.scroll(false, true, true, 0, false, false, -2, sink));
         assertEquals("held 3;held -2;", sink.went.toString());
     }
 
-    @Test public void wolfAskOfflineScrolling_aReconnectNotYetAttachedScrollsTheHeldFrame() {
+    @Test public void aReconnectNotYetAttachedScrollsTheHeldFrame() {
         Recorder sink = new Recorder();
         assertTrue(HeldScroll.scroll(false, true, false, 7, false, false, 1, sink));
         assertEquals("held 1;", sink.went.toString());
     }
 
-    @Test public void wolfAskOfflineScrolling_noPaneAtAllScrollsTheCachedCopy() {
+    @Test public void noPaneAtAllScrollsTheCachedCopy() {
         Recorder sink = new Recorder();
         assertTrue(HeldScroll.scroll(false, false, false, 0, false, false, 5, sink));
         assertEquals("held 5;", sink.went.toString());
     }
 
-    @Test public void wolfAskOfflineScrolling_aFlingStopsOnlyWhereTheHeldFrameDoes() {
+    @Test public void aFlingStopsOnlyWhereTheHeldFrameDoes() {
         HeldScroll.Sink atEnd = new HeldScroll.Sink() {
             @Override public boolean held(int lines) { return false; }
             @Override public boolean live(int lines) { throw new AssertionError("no link"); }
@@ -57,14 +57,14 @@ public final class HeldScrollTest {
         assertFalse(HeldScroll.scroll(false, true, true, 7, false, false, 4, atEnd));
     }
 
-    @Test public void wolfAskOfflineScrolling_aLivePaneScrollsThroughItsSession() {
+    @Test public void aLivePaneScrollsThroughItsSession() {
         Recorder sink = new Recorder();
         assertTrue(HeldScroll.scroll(false, true, false, 7, true, false, 2, sink));
         assertEquals("live 2;", sink.went.toString());
         assertFalse(HeldScroll.held(false, true, false, 7, true));
     }
 
-    @Test public void wolfAskOfflineScrolling_aRawShellIsNeverAHeldFrame() {
+    @Test public void aRawShellIsNeverAHeldFrame() {
         Recorder sink = new Recorder();
         // Its own terminal scrolls it; the Herdr held frame is never touched.
         assertFalse(HeldScroll.scroll(true, true, true, 0, false, false, 2, sink));
@@ -72,7 +72,7 @@ public final class HeldScrollTest {
         assertEquals("", sink.went.toString());
     }
 
-    @Test public void offlineRedesign_aLivePaneInDoubtScrollsOnThePhoneAndSendsNothing() {
+    @Test public void aLivePaneInDoubtScrollsOnThePhoneAndSendsNothing() {
         // factory-9zz.1: in the seconds after airplane mode, before the link is given up, a
         // drag on a full-screen agent went out as wheel input over the dead link.
         Recorder sink = new Recorder();
@@ -87,7 +87,7 @@ public final class HeldScrollTest {
         assertEquals("held 2;live 2;", held.went.toString());
     }
 
-    @Test public void offlineRedesign_aDragBackThatMovesNothingIsAlwaysAnswered() {
+    @Test public void aDragBackThatMovesNothingIsAlwaysAnswered() {
         // A full-screen agent's held frame keeps no rows above its screen.
         assertEquals(HeldScroll.Edge.SCREEN_ONLY, HeldScroll.edge(3, false, 0, false, false));
         // A saved history of more than the screen opens instead.
@@ -97,7 +97,7 @@ public final class HeldScrollTest {
         assertEquals(HeldScroll.Edge.NO_OLDER, HeldScroll.edge(1, false, 500, false, false));
     }
 
-    @Test public void offlineRedesign_theEdgeIsAnsweredOncePerGestureAndOnlyGoingBack() {
+    @Test public void theEdgeIsAnsweredOncePerGestureAndOnlyGoingBack() {
         assertEquals(HeldScroll.Edge.NONE, HeldScroll.edge(3, true, 0, false, false));
         assertEquals(HeldScroll.Edge.NONE, HeldScroll.edge(-3, false, 0, true, false));
         assertEquals(HeldScroll.Edge.NONE, HeldScroll.edge(0, false, 0, true, false));

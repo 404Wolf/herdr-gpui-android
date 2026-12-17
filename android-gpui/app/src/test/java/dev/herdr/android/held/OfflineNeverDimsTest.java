@@ -21,7 +21,7 @@ public final class OfflineNeverDimsTest {
         return SourceText.of("GpuiTerminalActivity");
     }
 
-    @Test public void wolfAskOfflineNeverDims_theIndicatorAndItsActionsLiveInTheTabRowOnly() throws IOException {
+    @Test public void theIndicatorAndItsActionsLiveInTheTabRowOnly() throws IOException {
         String terminal = terminal();
         // Built once, in the top row beside More: never over the terminal or above the bar.
         assertTrue(terminal.contains("tabRow.addView(linkBox, badgeAt);"));
@@ -36,7 +36,7 @@ public final class OfflineNeverDimsTest {
         assertTrue(SourceText.body(terminal, "toggleLinkActions").contains("linkActions.tap(linkLook.shown)"));
     }
 
-    @Test public void wolfAskOfflineNeverDims_aRawShellsEndIsTheSameIndicator() throws IOException {
+    @Test public void aRawShellsEndIsTheSameIndicator() throws IOException {
         String terminal = terminal();
         assertTrue(SourceText.body(terminal, "updateLinkBadge").contains("LinkBadge.shell(shellEnd, linkProblem)"));
         // Exited and lost stay apart, from what the host said.
@@ -57,7 +57,7 @@ public final class OfflineNeverDimsTest {
         return n;
     }
 
-    @Test public void wolfAskOfflineNeverDims_aHeldFramesScrollReachesTheHeldFrame() throws IOException {
+    @Test public void aHeldFramesScrollReachesTheHeldFrame() throws IOException {
         // The routing is HeldScroll's (HeldScrollTest); the drag and the fling use it, and
         // its held side scrolls the phone's own rows.
         String terminal = terminal();
@@ -76,7 +76,7 @@ public final class OfflineNeverDimsTest {
         assertTrue(terminal.contains("boolean atEdge = step != 0 && !requestScroll(step);"));
     }
 
-    @Test public void wolfAskOfflineNeverDims_theTerminalSurfaceDrawsNoFocusWash() throws IOException {
+    @Test public void theTerminalSurfaceDrawsNoFocusWash() throws IOException {
         // When the keyboard's input proxy lets focus go (a shell ends, the link drops after
         // typing), focus returns to the terminal out of touch mode and Android's default focus
         // highlight would wash the whole terminal grey (#2d3138). The surface keeps its focus
@@ -92,7 +92,7 @@ public final class OfflineNeverDimsTest {
         assertTrue(!SourceText.code(terminal).contains("setDefaultFocusHighlightEnabled(true)"));
     }
 
-    @Test public void wolfAskOfflineNeverDims_theIndicatorsTouchesAreDecidedByItsPress() throws IOException {
+    @Test public void theIndicatorsTouchesAreDecidedByItsPress() throws IOException {
         // LinkActions.Press decides every event (LinkActionsTest): a press begun under the
         // row goes on to the terminal, a drag is never a click. The activity only does what
         // it says: it clicks only the control Press names and keeps an event only when told.
@@ -114,7 +114,7 @@ public final class OfflineNeverDimsTest {
         assertTrue(SourceText.code(SourceText.body(terminal, "linkRowBottom")).contains("(View) linkBox.getParent()"));
     }
 
-    @Test public void wolfAskOfflineNeverDims_theActionsStayAsLongAsTheUserGivesControls() throws IOException {
+    @Test public void theActionsStayAsLongAsTheUserGivesControls() throws IOException {
         // Six seconds by default; the user's "Time to take action" when longer; never while
         // TalkBack is on one of them (LinkActionsTest has the rules).
         String terminal = terminal();

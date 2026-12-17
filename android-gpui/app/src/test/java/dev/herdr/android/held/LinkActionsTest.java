@@ -14,7 +14,7 @@ import org.junit.Test;
  * terminal), and each is touched in a 48 dp region though drawn small.
  */
 public final class LinkActionsTest {
-    @Test public void wolfAskOfflineInPlaceActions_aTapOpensThemBesideTheIndicatorAndASecondClosesThem() {
+    @Test public void aTapOpensThemBesideTheIndicatorAndASecondClosesThem() {
         LinkActions actions = new LinkActions();
         assertFalse(actions.expanded());
         assertTrue(actions.tap(true));
@@ -23,7 +23,7 @@ public final class LinkActionsTest {
         assertFalse(actions.expanded());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aHiddenIndicatorHasNone() {
+    @Test public void aHiddenIndicatorHasNone() {
         LinkActions actions = new LinkActions();
         assertFalse(actions.tap(false));
         assertFalse(actions.expanded());
@@ -33,7 +33,7 @@ public final class LinkActionsTest {
         assertFalse(actions.expanded());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_useOrATouchElsewhereClosesThem() {
+    @Test public void useOrATouchElsewhereClosesThem() {
         LinkActions actions = new LinkActions();
         actions.tap(true);
         assertTrue("used, or touched elsewhere", actions.collapse());
@@ -41,7 +41,7 @@ public final class LinkActionsTest {
         assertFalse("nothing to close twice", actions.collapse());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_closeByThemselvesButAnOldTimerNeverClosesNewOnes() {
+    @Test public void closeByThemselvesButAnOldTimerNeverClosesNewOnes() {
         LinkActions actions = new LinkActions();
         actions.tap(true);
         int first = actions.generation();
@@ -59,7 +59,7 @@ public final class LinkActionsTest {
         assertTrue(LinkActions.COLLAPSE_MS >= 3_000 && LinkActions.COLLAPSE_MS <= 10_000);
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_eachIsTouchedInAtLeast48dp() {
+    @Test public void eachIsTouchedInAtLeast48dp() {
         assertEquals(48, LinkActions.TOUCH_DP);
         // A 30 px tall, 120 px wide indicator at the screen's top right grows to 48 tall, centred.
         assertArrayEquals(new int[] {900, 91, 1020, 139}, LinkActions.grow(900, 100, 1020, 130, 48, 1080, 2400));
@@ -71,7 +71,7 @@ public final class LinkActionsTest {
         assertArrayEquals(new int[] {10, 10, 110, 70}, LinkActions.grow(10, 10, 110, 70, 48, 1080, 2400));
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aTouchOutsideEveryRegionIsElsewhere() {
+    @Test public void aTouchOutsideEveryRegionIsElsewhere() {
         int[][] regions = {{900, 91, 1020, 139}, null, {1024, 91, 1072, 139}};
         assertEquals(0, LinkActions.pick(regions, 950, 95));
         // Below the drawn row but inside the 48 dp region: still the indicator.
@@ -82,7 +82,7 @@ public final class LinkActionsTest {
         assertEquals(-1, LinkActions.pick(regions, 950, 139));
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_stayAsLongAsTheUserGivesControlsAndWhileTalkBackIsOnThem() {
+    @Test public void stayAsLongAsTheUserGivesControlsAndWhileTalkBackIsOnThem() {
         // The user's "Time to take action" when longer than six seconds; never shorter.
         assertEquals(6_000, LinkActions.collapseAfter(0));
         assertEquals(6_000, LinkActions.collapseAfter(6_000));
@@ -118,7 +118,7 @@ public final class LinkActionsTest {
         };
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aDragFromTheTerminalsTopEdgeIsTheTerminalsAndNeverAClick() {
+    @Test public void aDragFromTheTerminalsTopEdgeIsTheTerminalsAndNeverAClick() {
         int[][] regions = openRegions();
         assertTrue("the region reaches into the terminal", regions[1][3] > ROW_BOTTOM);
         LinkActions.Press press = new LinkActions.Press();
@@ -136,7 +136,7 @@ public final class LinkActionsTest {
         assertEquals(-1, press.takeClick());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aTapInTheOverlapIsTheControlsAndTheTerminalIsCancelled() {
+    @Test public void aTapInTheOverlapIsTheControlsAndTheTerminalIsCancelled() {
         LinkActions.Press press = new LinkActions.Press();
         assertEquals(LinkActions.Press.PASS, press.down(openRegions(), ROW_BOTTOM, 760, 215));
         assertEquals(LinkActions.Press.PASS, press.move(762, 218, 1, SLOP));
@@ -145,7 +145,7 @@ public final class LinkActionsTest {
         assertEquals("one click", -1, press.takeClick());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aPressInTheRowClicksOnlyAsATap() {
+    @Test public void aPressInTheRowClicksOnlyAsATap() {
         int[][] regions = openRegions();
         LinkActions.Press press = new LinkActions.Press();
         // A tap on Reconnect, drawn or just outside it in the row.
@@ -181,7 +181,7 @@ public final class LinkActionsTest {
         assertEquals(-1, press.takeClick());
     }
 
-    @Test public void wolfAskOfflineInPlaceActions_aTouchOutsideTheRegionsIsUntouched() {
+    @Test public void aTouchOutsideTheRegionsIsUntouched() {
         LinkActions.Press press = new LinkActions.Press();
         assertEquals(LinkActions.Press.PASS, press.down(openRegions(), ROW_BOTTOM, 500, 800));
         assertEquals(-1, press.target());
