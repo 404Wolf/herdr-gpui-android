@@ -67,4 +67,80 @@ public final class DraftOfferTest {
         assertEquals("plain", after.offered().text);
         assertEquals(0, after.offered().at);
     }
+
+    @Test public void typingAfterLaterKeepsBothDraftsAcrossAnotherRestart() {
+        ComposerDrafts before = new ComposerDrafts();
+        before.setHost("h");
+        before.switchTo("t1");
+        before.edit("from before the restart");
+        ComposerDrafts after = new ComposerDrafts();
+        after.restoreOffered(before.encode());
+        after.setHost("h");
+        after.switchTo("t1");
+        after.edit("typed since");
+        ComposerDrafts again = new ComposerDrafts();
+        again.restoreOffered(after.encode());
+        again.setHost("h");
+        again.switchTo("t1");
+        String kept = again.offered().text;
+        assertTrue(kept, kept.contains("from before the restart") && kept.contains("typed since"));
+    }
+
+    @Test public void aSendBesideAnOfferedDraftClearsOnlyItsOwnWords() {
+        ComposerDrafts before = new ComposerDrafts();
+        before.setHost("p");
+        before.switchTo("t1");
+        before.edit("older words");
+        ComposerDrafts app = new ComposerDrafts();
+        app.restoreOffered(before.encode());
+        app.setHost("p");
+        app.switchTo("t1");
+        app.edit("new words");
+        // Step 1 of a Send of "new words": the drafts on disk, then the app dies after step 2.
+        String disk = app.encode();
+        ComposerDrafts restarted = new ComposerDrafts();
+        restarted.restoreOffered(disk);
+        restarted.setHost("p");
+        restarted.switchTo("t1");
+        assertTrue(restarted.removeSent(ComposerDrafts.key("p", "t1"), "new words"));
+        assertEquals("the sent words never come back; the older ones still do", "older words",
+                restarted.offered().text);
+    }
+
+    @Test public void anOfferedDraftAndANewOneNearTheCapBothSurvive() {
+        String big = "x".repeat(ComposerDrafts.MAX_SAVED_CHARS - 10);
+        ComposerDrafts before = new ComposerDrafts();
+        before.setHost("p");
+        before.switchTo("t1");
+        before.edit(big);
+        ComposerDrafts app = new ComposerDrafts();
+        app.restoreOffered(before.encode());
+        app.setHost("p");
+        app.switchTo("t1");
+        app.edit("typed since");
+        ComposerDrafts again = new ComposerDrafts();
+        again.restoreOffered(app.encode());
+        again.setHost("p");
+        again.switchTo("t1");
+        String offered = again.offered().text;
+        assertTrue(offered.contains(big));
+        assertTrue(offered.contains("typed since"));
+    }
+
+    @Test public void restoreWaitsUntilTheDictationEnds() {
+        ComposerDrafts before = new ComposerDrafts();
+        before.setHost("p");
+        before.switchTo("t1");
+        before.edit("only copy of an edited message");
+        ComposerDrafts app = new ComposerDrafts();
+        app.restoreOffered(before.encode());
+        app.setHost("p");
+        app.switchTo("t1");
+        app.dictationStarted();
+        app.dictationPartial("spoken");
+        assertNull("refused while dictating", app.acceptOffered());
+        assertNotNull(app.offered());
+        app.dictationCancelled();
+        assertEquals("only copy of an edited message", app.acceptOffered());
+    }
 }

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -160,5 +161,44 @@ public final class SendHandoffTest {
         assertEquals("a\nb", r.text);
         assertNull(SendHandoff.Record.decode("{broken"));
         assertEquals(SendHandoff.Recovery.NONE, SendHandoff.reconcile(null, id -> true));
+    }
+
+    @Test public void aFailedDraftClearNeverTypesAndARestartStillFindsTheMessageHeld() {
+        AtomicInteger acted = new AtomicInteger();
+        Outbox outbox = new Outbox(new File(dir.getRoot(), Outbox.FILE_NAME));
+        outbox.load();
+        SendHandoff.Record record = new SendHandoff.Record("sub", "h\u0001t1", "go");
+        SendHandoff.Result result = SendHandoff.run(record, new SendHandoff.Steps() {
+            @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
+
+            @Override public boolean holdMessage(SendHandoff.Record r) {
+                return outbox.add(r.id, Targets.of(Machines.of("A"), "h", "s", "t1"), r.text, Messages.at(1)) != null && outbox.save();
+            }
+
+            @Override public boolean clearDraft(SendHandoff.Record r) { return false; }
+
+            @Override public void forget(SendHandoff.Record r) { }
+
+            @Override public void act(SendHandoff.Record r) { acted.incrementAndGet(); }
+        });
+        assertEquals(SendHandoff.Result.HELD_DRAFT_STALE, result);
+        assertEquals("not typed while the draft may still say it was not sent", 0, acted.get());
+        Outbox after = new Outbox(new File(dir.getRoot(), Outbox.FILE_NAME));
+        after.load();
+        assertEquals(SendHandoff.Recovery.CLEAR_DRAFT, SendHandoff.reconcile(record, id -> after.text(id) != null));
+        assertEquals(Outbox.State.PENDING, after.message("sub").state);
+    }
+
+    @Test public void aClearedDraftActsOnce() {
+        AtomicInteger acted = new AtomicInteger();
+        SendHandoff.Result result = SendHandoff.run(new SendHandoff.Record("s", "o", "x"), new SendHandoff.Steps() {
+            @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
+            @Override public boolean holdMessage(SendHandoff.Record r) { return true; }
+            @Override public boolean clearDraft(SendHandoff.Record r) { return true; }
+            @Override public void forget(SendHandoff.Record r) { }
+            @Override public void act(SendHandoff.Record r) { acted.incrementAndGet(); }
+        });
+        assertEquals(SendHandoff.Result.HELD, result);
+        assertEquals(1, acted.get());
     }
 }

@@ -18,6 +18,14 @@ final class Targets {
         return new Outbox.Live(Machines.of(host), host, pane, null);
     }
 
+    /**
+     * Pane {@code pane} of profile {@code profile} ("computer profile") on {@code machine}, in
+     * Herdr session {@code session}, the terminal created at 7.
+     */
+    static Outbox.Target of(MachineKey machine, String profile, String session, String pane) {
+        return on(machine).profile(profile, "computer " + profile).session(session).pane(pane).created(7L).build();
+    }
+
     static Builder on(MachineKey machine) {
         return new Builder(machine);
     }

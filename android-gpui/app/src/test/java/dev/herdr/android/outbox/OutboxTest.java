@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
@@ -395,5 +396,111 @@ public final class OutboxTest {
         List<String> out = new ArrayList<>();
         for (Outbox.Message m : messages) out.add(m.id);
         return out;
+    }
+
+    /** A courier whose load and writes wait in {@code later}; it never types. */
+    private OutboxCourier pausedCourier(List<Runnable> later) {
+        return new OutboxCourier(file(), later::add, (h, a, t) -> {
+            throw new AssertionError("nothing is typed");
+        });
+    }
+
+    @Test public void aSendBeforeTheStartupLoadKeepsTheQueueAlreadyOnDisk() {
+        Outbox before = new Outbox(file());
+        before.load();
+        assertNotNull(before.add("old", Targets.of(A, "p", "s", "t1"), "held earlier", Messages.at(1)));
+        assertTrue(before.save());
+        // The courier's loader has not run yet: its executor holds it.
+        List<Runnable> later = new ArrayList<>();
+        OutboxCourier courier = pausedCourier(later);
+        assertNotNull(courier.add("new", Targets.of(A, "p", "s", "t1"), "typed now", Messages.at(2)));
+        for (Runnable r : later) r.run();
+        Outbox after = new Outbox(file());
+        after.load();
+        assertNotNull("the queue already on disk survives the first Send", after.message("old"));
+        assertNotNull(after.message("new"));
+        assertEquals(2, after.size());
+        assertEquals("the old one stays first in its lane", "old",
+                after.offer(new Outbox.Live(A, "p", "t1", 7L)).id);
+    }
+
+    @Test public void clearOnARepointedProfileLeavesThePreviousMachinesRows() {
+        Outbox outbox = new Outbox(file());
+        outbox.load();
+        Outbox.Message onA = outbox.add("a", Targets.of(A, "p", "s", "t1"), "for A", Messages.at(1));
+        Outbox.Message onB = outbox.add("b", Targets.of(B, "p", "s", "t1"), "for B", Messages.at(2));
+        // The profile now reaches B: its pane shows B's row only, and Clear takes only that.
+        assertEquals(Collections.singletonList(onB.id), outbox.clearable(B, "p", "t1", 3));
+        assertEquals(Collections.singletonList(onB.id), outbox.clearAll(B, "p", "t1", 100, 3));
+        assertTrue(outbox.purgeExpired(100));
+        assertNotNull("A's hidden row is not cleared", outbox.message(onA.id));
+        // Recovery after a restart looks at the same rows only.
+        outbox.clear(Collections.singletonList(onA.id), 500);
+        assertTrue(outbox.clearedOn(B, "p", 200).isEmpty());
+        assertEquals(1, outbox.clearedOn(A, "p", 200).size());
+    }
+
+    @Test public void aColdSendIntoAFullQueueIsRefusedAndTheQueueKept() {
+        Outbox full = new Outbox(file());
+        full.load();
+        for (int i = 0; i < Outbox.MAX_MESSAGES; i++) {
+            assertNotNull(full.add("old" + i, Targets.of(A, "p", "s", "t" + i), "held " + i, Messages.at(i)));
+        }
+        assertTrue(full.save());
+        List<Runnable> later = new ArrayList<>();
+        OutboxCourier courier = pausedCourier(later);
+        assertNull("the queue is full: the draft stays", courier.add("new", Targets.of(A, "p", "s", "t1"), "one more", Messages.at(99)));
+        Outbox after = new Outbox(file());
+        after.load();
+        assertEquals(Outbox.MAX_MESSAGES, after.size());
+        assertNotNull(after.message("old" + (Outbox.MAX_MESSAGES - 1)));
+    }
+
+    @Test public void aColdSendNeverTakesTheLastMigrationSlot() throws Exception {
+        JSONArray list = new JSONArray();
+        for (int i = 0; i < Outbox.MAX_MESSAGES; i++) {
+            list.put(new JSONObject().put("id", "v1-" + i).put("host", "p").put("pane", "t1").put("text", "legacy " + i)
+                    .put("created", i).put("state", "QUEUED").put("clearedUntil", 0));
+        }
+        Files.write(new File(dir.getRoot(), Outbox.V1_FILE_NAME).toPath(),
+                new JSONObject().put("version", 1).put("messages", list).toString().getBytes(StandardCharsets.UTF_8));
+        OutboxCourier courier = pausedCourier(new ArrayList<>());
+        assertNull(courier.add("new", Targets.of(A, "p", "s", "t1"), "one more", Messages.at(99)));
+        Outbox after = new Outbox(file());
+        after.load();
+        assertNotNull("the last legacy message is still in the queue", after.message("v1-" + (Outbox.MAX_MESSAGES - 1)));
+    }
+
+    @Test public void aSentMessageIsNeverOfferedAgainAfterItsReceiptExpires() {
+        Outbox outbox = new Outbox(file());
+        outbox.load();
+        outbox.add("sub", Targets.of(A, "p", "s", "t1"), "go", Messages.at(1));
+        assertTrue(outbox.claim("sub", new Outbox.Live(A, "p", "t1", 7L), "go", 2, false));
+        outbox.settle("sub", Outbox.Outcome.WRITTEN, 2, true);
+        assertTrue(outbox.purgeSent(2 + Outbox.SENT_KEEP_MS));
+        assertTrue(outbox.save());
+        Outbox after = new Outbox(file());
+        after.load();
+        assertNull(after.message("sub"));
+        SendHandoff.Record record = new SendHandoff.Record("sub", "p\u0001t1", "go");
+        assertEquals("its draft is cleared, never offered again", SendHandoff.Recovery.CLEAR_DRAFT,
+                SendHandoff.reconcile(record, after::known));
+        // A message typed at once (it leaves when written) is known too.
+        after.add("now", Targets.of(A, "p", "s", "t1"), "typed now", Messages.at(3));
+        assertTrue(after.claim("now", new Outbox.Live(A, "p", "t1", 7L), "typed now", 4, true));
+        after.settle("now", Outbox.Outcome.WRITTEN, 4, false);
+        assertTrue(after.known("now"));
+        assertFalse(after.known("never-held"));
+    }
+
+    @Test public void aRowIsOfferedAndClaimedOnlyInTheSessionItWasTypedFor() {
+        Outbox outbox = new Outbox(file());
+        outbox.load();
+        Outbox.Message row = outbox.add("m", Targets.of(A, "p", "offA", "t1"), "for the original", Messages.at(1));
+        Outbox.Live copy = new Outbox.Live(A, "pc", "t1", 7L, "offCopy");
+        assertNull(outbox.offer(copy));
+        assertFalse(outbox.claim(row.id, copy, row.text, 2, false));
+        Outbox.Live own = new Outbox.Live(A, "p", "t1", 7L, "offA");
+        assertEquals(row.id, outbox.offer(own).id);
     }
 }
