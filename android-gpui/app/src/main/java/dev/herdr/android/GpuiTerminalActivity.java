@@ -3591,10 +3591,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             status = pane.optString("status", "");
             cwd = pane.optString("cwd", "");
         }
-        // The agent's name (AgentNames), as its rail row says it: no role badge, no id (factory-jmc).
-        for (FleetTree.Member m : rail.railMembers) {
-            if (m.id.equals(current.paneId) && !AgentNames.unnamed(m)) title = FleetPanes.displayTitle(m);
-        }
+        // The agent's name, as its rail row says it: no role badge, no id (factory-jmc).
+        title = AgentNames.crumbTitle(title, rail.railMembers, current.paneId);
         String named = RailTree.labels(current.workspaces, current.tabs, panes).get(space);
         if (named != null) spaceLabel = chromeTitle(named, space);
         String repo = RailTree.repoOfPath(cwd);

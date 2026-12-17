@@ -4,10 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import dev.herdr.android.testing.SourceText;
 import java.util.Arrays;
 import java.util.List;
 import org.json.JSONArray;
@@ -111,8 +108,35 @@ public final class AgentNamesTest {
         assertEquals(AgentNames.UNNAMED, FleetPanes.displayTitle(m.get(2)));
     }
 
-    @Test public void noIdIsDrawnInTheRailOrHome() throws IOException {
-        String rail = source("GpuiTerminalActivity"), home = source("HomeActivity");
+    @Test public void theCrumbNamesTheAgentOnScreenAsItsRowDoesNeverItsId() {
+        FleetTree.Member named = agent("t19", "phone-rail", "", "", "Phone-rail lane B");
+        named.role = "pm";
+        FleetTree.Member bare = agent("t20", "", "", "", "t20");
+        List<FleetTree.Member> members = Arrays.asList(named, bare);
+        assertEquals(FleetPanes.displayTitle(named), AgentNames.crumbTitle("✳ Claude Code", members, "t19"));
+        assertEquals("phone-rail", AgentNames.crumbTitle("✳ Claude Code", members, "t19"));
+        // Without a name of its own (nothing but its id) or a row at all, the pane's own title.
+        assertEquals("✳ Claude Code", AgentNames.crumbTitle("✳ Claude Code", members, "t20"));
+        assertEquals("vim", AgentNames.crumbTitle("vim", members, "t21"));
+        assertEquals("vim", AgentNames.crumbTitle("vim", java.util.Collections.<FleetTree.Member>emptyList(), "t19"));
+    }
+
+    @Test public void aRowsMarkIsOnlyTheFoldedNeedAndItsStateIsSaidInWords() {
+        // The dot is the state: no word beside it, only a "!" for blocked work folded under the row.
+        assertEquals("", AgentNames.rowMark(false));
+        assertEquals("!", AgentNames.rowMark(true));
+        assertEquals("Focus pane factory, working", AgentNames.rowDescription("factory", "", "working", false, false));
+        assertEquals("Focus pane factory, needs you", AgentNames.rowDescription("factory", "", "question", false, false));
+        assertEquals("Focus pane factory, needs you", AgentNames.rowDescription("factory", "", "blocked", false, false));
+        assertEquals("Focus pane factory, state unknown", AgentNames.rowDescription("factory", "", "", false, false));
+        assertEquals("Focus pane factory, 2 workers, idle, something under it needs you, long press for more",
+                AgentNames.rowDescription("factory", "2 workers", "idle", true, true));
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet". Wiring, needs a device test.
+    @Test public void noIdIsDrawnInTheRailOrHome() {
+        String rail = SourceText.terminal(), home = SourceText.of("HomeActivity");
+        // Old spellings that drew an id or a role badge: none comes back.
         assertFalse(rail.contains("\"Copy terminal id\""));
         assertFalse(home.contains("\"Copy terminal id\""));
         assertFalse(rail.contains("chromeTitle(FleetPanes.displayTitle(m), m.id)"));
@@ -121,26 +145,16 @@ public final class AgentNamesTest {
         assertFalse(home.contains("\"Deacon \" + deacon.id"));
         assertFalse(home.contains("second.add(agent.id)"));
         assertFalse(rail.contains("\" (\" + w.terminal + \" only)\""));
-        // The pane's crumb: the agent's name, no "PM·t19" / "worker·…" badge.
         assertFalse(rail.contains("FleetTree.roleBadge("));
-        String crumb = section(rail, "private void updateCrumb(", "crumb.setVisibility(View.VISIBLE);");
-        assertTrue(crumb.contains("FleetPanes.displayTitle(m)"));
-        // The state is the dot; only a folded "!" is drawn, and TalkBack still hears the state.
-        String row = section(rail, "private void updateRailPaneRow(", "private View railRule(");
-        assertTrue(row.contains("String state = bubbled ? \"!\" : \"\";"));
-        assertTrue(row.contains("AgentNames.stateWords("));
-    }
-
-    private static String source(String name) throws IOException {
-        if (name.equals("GpuiTerminalActivity")) return TerminalSource.text();
-        return new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/" + name + ".java")), StandardCharsets.UTF_8);
-    }
-
-    private static String section(String source, String start, String end) {
-        int first = source.indexOf(start);
-        assertTrue(start, first >= 0);
-        int last = source.indexOf(end, first);
-        assertTrue(end, last > first);
-        return source.substring(first, last);
+        // The crumb's and a row's words are AgentNames' (tested above); the views take them.
+        String crumb = SourceText.body(SourceText.of("GpuiTerminalActivity"), "updateCrumb");
+        assertTrue(crumb.contains("        title = AgentNames.crumbTitle(title, rail.railMembers, current.paneId);\n"
+                + "        String named = "));
+        String row = SourceText.body(SourceText.of("RailController"), "updateRailPaneRow");
+        assertTrue(row.contains("String state = AgentNames.rowMark(bubbled);\n"
+                + "        if (!state.contentEquals(holder.state.getText())) holder.state.setText(state);"));
+        assertTrue(row.contains("String described = AgentNames.rowDescription(title, sub, status, bubbled, holder.foldKey != null);\n"
+                + "        if (!described.contentEquals("));
+        assertTrue(row.contains("holder.row.setContentDescription(described);"));
     }
 }
