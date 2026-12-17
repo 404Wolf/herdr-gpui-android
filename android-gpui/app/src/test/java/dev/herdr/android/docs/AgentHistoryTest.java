@@ -37,9 +37,10 @@ public final class AgentHistoryTest {
 
     @Test public void anAgentsListedLabelsAreReadOnlyWhenPlain() throws Exception {
         JSONArray list = new JSONArray()
-                .put(new JSONObject().put("id", "t5").put("kind", "codex").put("session", SESSION))
-                .put(new JSONObject().put("id", "t6").put("kind", "claude").put("session", "../etc"))
-                .put(new JSONObject().put("id", "t7").put("kind", "").put("session", SESSION));
+                .put(new JSONObject().put("id", "t5").put("history", "codex").put("session", SESSION))
+                .put(new JSONObject().put("id", "t6").put("history", "claude").put("session", "../etc"))
+                // Labelled claude, but the native view found Antigravity there: no history file.
+                .put(new JSONObject().put("id", "t7").put("kind", "claude").put("history", "").put("session", SESSION));
         String[] agent = TranscriptKeeper.agentOf(list, "t5");
         assertEquals("codex", agent[0]);
         assertEquals(SESSION, agent[1]);

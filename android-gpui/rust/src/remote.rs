@@ -1,6 +1,6 @@
 //! herdr-core sessions over embedded SSH. No TUI bridge or binary projection.
 use crate::model;
-use crate::submit::Submit;
+use crate::provider::{Key, Provider};
 #[cfg(feature = "android-ui")]
 use gpui_rio::ghost::PromptKind;
 use herdr_remote_transport::{CancellationToken, Config, Credentials, IrohTarget, Transport};
@@ -492,10 +492,33 @@ impl ReadRequest {
         Ok(Self { terminal: terminal.into(), lines, max_bytes })
     }
 }
-/// A held message's bytes (the paste, then Enter), bound to one attach.
+/// A held message's bytes (the paste, then its submit key), or a send-now
+/// key, bound to one attach and, for a send-now key, to its intent.
 pub(crate) struct Compose {
     pub(crate) attach: u64,
     pub(crate) parts: Vec<Vec<u8>>,
+    pub(crate) only_if: Option<SendNow>,
+}
+/// Why a send-now key is pressed: `provider`'s turn was working when the
+/// phone decided, and the key means "take what I queued now" only while it
+/// still is. Checked by the session thread right before it writes, against
+/// the newest view it projected; the key is dropped once that no longer
+/// holds or `until` passed. Only the daemon could say whose queue it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SendNow {
+    pub(crate) provider: Provider,
+    pub(crate) until: Instant,
+}
+impl SendNow {
+    /// Whether `view`'s focused pane still runs this agent, working, at `now`.
+    pub(crate) fn holds(&self, view: &Value, now: Instant) -> bool {
+        let focused = &view["pane_id"];
+        let working = view["panes"]
+            .as_array()
+            .and_then(|panes| panes.iter().find(|pane| !focused.is_null() && pane["id"] == *focused))
+            .is_some_and(|pane| pane["status"] == "working");
+        now < self.until && working && Provider::for_view(view) == self.provider
+    }
 }
 /// How far a held message got. The phone never learns more: the bytes go
 /// to a local SSH bridge, and the core may drop a retired viewer's input.
@@ -1021,7 +1044,11 @@ fn focus_group(id: u64, field: &str, value: &str) -> Result<String> {
     focus(id, &target)
 }
 pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
-    let owner = session(id)?;
+    input_on(&*session(id)?, terminal, raw)
+}
+/// [`input`] on a session already found. The composer's message and its
+/// Enter button take the submit key of the agent the view shows there.
+pub(crate) fn input_on(owner: &Session, terminal: &str, raw: &str) -> Result<String> {
     let state = lock(&owner.state);
     if state.view["pane_id"] != terminal || state.view["state"] != "ready" {
         return Err(Error::StaleTarget);
@@ -1030,9 +1057,10 @@ pub fn input(id: u64, terminal: &str, raw: &str) -> Result<String> {
     let sent = match model::parse_command(raw)? {
         // A composer message submits as the program on screen needs.
         model::Command::Compose { text } => {
-            let submit = Submit::for_view(&state.view);
+            let submit = Provider::for_view(&state.view).input().submit;
             crate::shell::compose(terminal, &text, submit)
         }
+        model::Command::Enter {} => terminal.key(&Provider::for_view(&state.view).input().submit.press()),
         command => crate::shell::send(terminal, &command),
     };
     Ok(json!({"queued":sent}).to_string())
@@ -1067,15 +1095,13 @@ fn action_reply(reply: std::result::Result<Result<String>, mpsc::RecvTimeoutErro
     }
 }
 /// Types a held message into the attach `attach` (the phone's AttachId, the
-/// one on screen when Wolf tapped Send): its paste, then Enter, both on that
-/// attach's stream or not at all. An idle Antigravity gets the paste, then,
-/// with its screen as the paste left it, Escape and Enter after
-/// `submit::ESCAPE_GAP` in Vim Insert mode, else Enter, each a write of its
-/// own; should one of those fail, the outcome is `unsure`. Blocks the caller (the outbox's own
-/// thread) until the session thread wrote it. `{"outcome": ..}` is
-/// `written` (every byte left for that attach; nothing says it arrived),
-/// `unwritten` (nothing was written: that attach is gone or not painted,
-/// or the session is) or `unsure`.
+/// one on screen when Wolf tapped Send): its paste and the key that submits
+/// to the program there (`provider::Input::submit`: Antigravity's Ctrl+Enter,
+/// else Enter), as one write on that attach's stream or not at all. Blocks
+/// the caller (the outbox's own thread) until the session thread wrote it.
+/// `{"outcome": ..}` is `written` (every byte left for that attach; nothing
+/// says it arrived), `unwritten` (nothing was written: that attach is gone
+/// or not painted, or the session is) or `unsure`.
 pub fn compose(id: u64, attach: u64, text: &str) -> Result<String> {
     if !composable(text) {
         return Err(Error::Input(crate::Error::InvalidText));
@@ -1084,6 +1110,21 @@ pub fn compose(id: u64, attach: u64, text: &str) -> Result<String> {
         return Ok(outcome(Typed::Unwritten));
     };
     Ok(outcome(compose_on(&owner, attach, text, Duration::from_secs(15))))
+}
+/// Presses the send-now key of `provider` (its view name) on the attach
+/// `attach` only, as [`compose`] types: after a flush of held messages into
+/// a working agent. Written only while that attach is on screen and its
+/// pane still runs `provider`, working, and within `within` of now (see
+/// [`SendNow`]); else nothing is written (`unwritten`). Answers as
+/// `compose` does.
+pub fn press(id: u64, attach: u64, provider: &str, within: Duration) -> Result<String> {
+    let provider = Provider::parse(provider).ok_or(Error::Input(crate::Error::InvalidKeys))?;
+    let key = provider.input().send_now.ok_or(Error::Input(crate::Error::InvalidKeys))?;
+    let Ok(owner) = session(id) else {
+        return Ok(outcome(Typed::Unwritten));
+    };
+    let intent = SendNow { provider, until: Instant::now() + within };
+    Ok(outcome(press_on(&owner, attach, key, intent, Duration::from_secs(15))))
 }
 fn outcome(typed: Typed) -> String {
     json!({"outcome": typed.word()}).to_string()
@@ -1096,72 +1137,44 @@ fn composable(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 pub(crate) fn compose_on(owner: &Session, attach: u64, text: &str, wait: Duration) -> Typed {
-    // The paste and how it is submitted; Enter last, after a pause of its
-    // own when the program needs Escape first (see `Submit`).
-    let (parts, then_enter) = {
-        let state = lock(&owner.state);
-        // Checked again by the session thread just before it writes; this
-        // check only spares encoding for an attach that is already gone.
-        if attach == 0 || state.render_id != attach || !state.painted || state.view["state"] != "ready" {
-            return Typed::Unwritten;
-        }
-        let Some(terminal) = state.terminal.as_ref() else {
-            return Typed::Unwritten;
-        };
-        let enter = gpui_rio::KeyPress {
-            key: "enter".into(),
-            control: false,
-            alt: false,
-            shift: false,
-            text: None,
-        };
-        let Some(enter) = terminal.key_bytes(&enter) else {
-            return Typed::Unwritten;
-        };
-        let paste = terminal.paste_bytes(text);
-        match Submit::for_view(&state.view) {
-            Submit::Enter => (vec![paste, enter], None),
-            Submit::AfterPaste => (vec![paste], Some(enter)),
-        }
+    let Some(parts) = encode_for(owner, attach, |terminal, view| {
+        let submit = Provider::for_view(view).input().submit;
+        Some(vec![terminal.paste_bytes(text), terminal.key_bytes(&submit.press())?])
+    }) else {
+        return Typed::Unwritten;
     };
-    let typed = write_compose(owner, attach, parts, wait);
-    let Some(enter) = then_enter else {
-        return typed;
-    };
-    if typed != Typed::Written {
-        return typed;
-    }
-    // This is the outbox's own thread: the waits block nothing else. Another
-    // attach on screen meanwhile reads as no badge; its Enter is refused.
-    let screen = || {
-        let state = lock(&owner.state);
-        match &state.terminal {
-            Some(terminal) if state.render_id == attach => terminal.live_screen_text(),
-            _ => String::new(),
-        }
-    };
-    if crate::submit::leaves_insert_after_paste(screen) {
-        let escape = lock(&owner.state).terminal.as_ref().map(|t| t.escape_bytes());
-        let Some(escape) = escape else {
-            return Typed::Unsure;
-        };
-        if write_compose(owner, attach, vec![escape], wait) != Typed::Written {
-            return Typed::Unsure;
-        }
-        std::thread::sleep(crate::submit::ESCAPE_GAP);
-    }
-    match write_compose(owner, attach, vec![enter], wait) {
-        Typed::Written => Typed::Written,
-        // The paste was written: it may sit unsent in the input box.
-        Typed::Unwritten | Typed::Unsure => Typed::Unsure,
-    }
+    write_compose(owner, Compose { attach, parts, only_if: None }, wait)
 }
-/// One write of `parts` to the attach `attach`, on the session thread.
-fn write_compose(owner: &Session, attach: u64, parts: Vec<Vec<u8>>, wait: Duration) -> Typed {
+pub(crate) fn press_on(owner: &Session, attach: u64, key: Key, intent: SendNow, wait: Duration) -> Typed {
+    let Some(parts) = encode_for(owner, attach, |terminal, view| {
+        intent.holds(view, Instant::now()).then_some(())?;
+        Some(vec![terminal.key_bytes(&key.press())?])
+    }) else {
+        return Typed::Unwritten;
+    };
+    write_compose(owner, Compose { attach, parts, only_if: Some(intent) }, wait)
+}
+/// `encode`'s bytes for the attach `attach` while it is the one on screen,
+/// painted and ready, with the program's current keyboard modes; None
+/// otherwise. The session thread checks the attach again just before it
+/// writes: this only spares encoding for an attach that is already gone.
+fn encode_for(
+    owner: &Session,
+    attach: u64,
+    encode: impl FnOnce(&gpui_rio::Session, &Value) -> Option<Vec<Vec<u8>>>,
+) -> Option<Vec<Vec<u8>>> {
+    let state = lock(&owner.state);
+    if attach == 0 || state.render_id != attach || !state.painted || state.view["state"] != "ready" {
+        return None;
+    }
+    encode(state.terminal.as_ref()?, &state.view)
+}
+/// One write of `compose` on the session thread.
+fn write_compose(owner: &Session, compose: Compose, wait: Duration) -> Typed {
     let (tx, rx) = mpsc::sync_channel(1);
     if owner
         .commands
-        .try_send(Operation::Compose(Compose { attach, parts }, tx))
+        .try_send(Operation::Compose(compose, tx))
         .is_err()
     {
         return Typed::Unwritten;

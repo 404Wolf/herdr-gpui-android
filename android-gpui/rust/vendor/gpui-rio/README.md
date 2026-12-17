@@ -23,6 +23,13 @@ repository's [LICENSE](../../../../LICENSE). The changes below are this copy's.
   focus taken, and a cursor drawn without focus.
 - `KeyPress` and `key_bytes` encode keys without GPUI types, and the session
   sends them with the program's application-cursor and bracketed-paste modes.
+  It also follows the kitty keyboard protocol where legacy bytes are
+  ambiguous: Shift+Enter is `CSI 13;2u` and Ctrl+Enter `CSI 13;5u` under any
+  kitty flag (else `ESC CR` and xterm's `CSI 27;5;13~`). Alt with a letter or
+  digit is `CSI <code point>;3u` once the program asks to disambiguate escape
+  codes or to report all keys as escape codes, else `ESC` and the key.
+  Escape, where it must not read as the start of another key, is `CSI 27u`
+  under the protocol.
 - A cell is the font's own line height (ascent plus descent), not 1.35 × its
   size, as other terminals size cells: box drawing meets row to row, and no
   added leading takes rows from a phone screen.
