@@ -1,5 +1,7 @@
 package dev.herdr.android;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.SourceText;
@@ -57,11 +59,19 @@ public final class FocusByUseTest {
         assertTrue("before anything is sent to the terminal", !branch.contains("nativeSend"));
     }
 
+    @Test public void onlyAStartedHerdrSessionReportsUse() {
+        GpuiLaunch.Session herdr = new GpuiLaunch.Session((SavedRemoteHost) null, 0, "t1", "pane", 0, false);
+        GpuiLaunch.Session shell = new GpuiLaunch.Session((SavedRemoteHost) null, "shell", 0);
+        assertTrue(GpuiLaunch.Session.reportsUse(herdr, true));
+        assertFalse("not yet started", GpuiLaunch.Session.reportsUse(herdr, false));
+        assertFalse("a raw shell has no daemon to tell", GpuiLaunch.Session.reportsUse(shell, true));
+        assertFalse("no session", GpuiLaunch.Session.reportsUse(null, true));
+    }
+
     // Source-text pin: docs/source-pins.md, "remote".
-    @Test public void onlyAHerdrSessionOnScreenReportsUse() throws IOException {
-        String used = SourceText.section(SourceText.of(UI), "private void markUsed(", "@Override public boolean dispatchTouchEvent(");
-        assertTrue(used.contains("launch.shell") && used.contains("!hostStarted"));
-        assertTrue(used.contains("RemoteNative.used();"));
+    @Test public void aUseIsReportedByTheSessionsRule() {
+        assertEquals("        if (!GpuiLaunch.Session.reportsUse(launch, hostStarted)) return;\n        RemoteNative.used();\n",
+                SourceText.body(SourceText.of(UI), "markUsed").replaceAll("^\\{\\n|    \\}$", ""));
         assertTrue(SourceText.of("RemoteNative").contains("static native void used();"));
     }
 }

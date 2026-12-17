@@ -151,7 +151,8 @@ spelling of code, not what it does. No new ones: write a behaviour test (above) 
 
 The ones left are listed in [`docs/source-pins.md`](docs/source-pins.md) by theme, with the
 behaviour test that should replace each. The migrated ones read source through
-`testing/SourceText` and carry a comment pointing to their entry, so
+`testing/SourceText`, which drops Java comments before any match (so commented-out
+wiring fails a pin; it does not understand text blocks, which the app has none of), and carry a comment pointing to their entry, so
 `grep -rn 'SourceText\.' app/src/test` finds them. Pins not yet migrated still use
 `TerminalSource` or their own readers; the ledger's last section lists those files.
 When a pin's replacement lands, delete the pin and move its ledger entry to *Retired*, one

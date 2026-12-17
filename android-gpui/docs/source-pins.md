@@ -12,6 +12,10 @@ The rules for new tests are in [TESTING.md](../TESTING.md#source-text). In short
 - Migrated pins read source only through `testing/SourceText`, so
   `grep -rn 'SourceText\.' app/src/test` finds them, and each has a comment above it that
   points to its section below.
+- `SourceText` reads Java without its comments (outside string and char literals), so a pin
+  matches only code that runs: commented-out wiring fails it, and rewording a comment never
+  does (`testing/SourceTextTest`). It does not understand Java text blocks (`"""`); the app has
+  none today, and the first one needs `SourceText` taught them.
 - Pins not yet migrated still use `TerminalSource` or their own readers
   (`Files.readAllBytes` on a source path). They are listed in the last section,
   [Not yet migrated](#not-yet-migrated).
@@ -58,6 +62,11 @@ A pin is retired in one of three ways:
 | `UsageModelTest.theMenuOffersUsageOnlyWithHerdrAndAsksTheSameMachine`, the menu part (Usage added unless a raw shell, with `ic_bar_usage`) | (a) `MoreMenuTest.aRawShellOffersOnlyItsOwn` (no Usage in a raw shell), `aPaneOffersPanesUsageAndThePanelAndANavigationOneHostsAndGestures` (its words) and `eachEntryHasItsIconAndTheRestNone` (its icon). Call site still pinned: `MoreMenuTest.theMenuIsBuiltFromItsItemsAndEachRunsItsAction` (each entry's icon set and tinted). The rest of the test (the sheet asks the machine on screen) stays a pin. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
+| `KbTalkRound2Test.aPaneSwitchTakesThePartialOutOfTheOldDraftAndTheFinalLandsOnceNotWithIt`, the error's words (`DictationRouting` names `lastPartial`) | (a) `DictationRoutingTest.anErrorAfterAPaneSwitchLandsTheLastWordsHeardInTheirOwnPaneOnce`: after a switch, an error lands the last words heard in their own pane's draft, once, after what was there, and says where; nothing heard adds nothing; with the same pane id on two computers, into the one it was spoken on. Still pinned, wiring: the switch's own part (the partial leaves the old draft), now exact for both of its branches (`KbTalkRound3Test.switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft`); the bar appending the words to the host and pane they are handed, and the activity always naming a pane (`KbTalkRound2Test.aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor`). |
+| `KbTalkRound2Test.aSessionAndItsEnterAreBoundToTheOwnerOfTheDraftNotJustThePaneId` (`DictationRouting` names `sessionOwner`, `drafts.owner()`, `enterFor(`) | (a) `KbTalkRound2NewApiTest.enterOnAnotherPaneNeverWaitsOnTheOldPanesSession` (an Enter waits only in the session's own pane) and `theSameIdOnAnotherHostIsAnotherPane` (the owner is host and pane); a late final's own host is `KbTalkRound3Test.aLateFinalNeverLandsInAnotherHostsDraftOfTheSamePaneId`. Still pinned, wiring: the bar's Enter asks `enterFor` (never `onEnter`) and a session's listener is registered with the pane it starts in (`KbTalkRound2Test.theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting`). |
+| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`, the read gate (`syncReads();` before `if (inFlight \|\| paused \|\| host.typing()) return;`) | (a) `PanelModel.nextBeadRead` picks the bead the panel reads alone: none in flight, paused, typing or off a project's Tasks; open beads the mirror lacks when stale or maybe stale (confirmed), then beads in view read ahead, each once while the panel's `refreshed` and `confirmed` last (the panel instance; a saved-host change clears them, closing and opening a bead does not), a stale one again when its store moved; each bead's age read after its lookups. `PanelModelTest` (+4). Call site still pinned, now verbatim: the same test (`step()`, `beadsKept`, `beadKey`, `storeFp`, the read's request and the host-change block). |
+| `TasksLookTest.keptBeadsDrawFirstAndAnEmptyReadEndsTheSkeleton` | (a) `PanelModel.TaskStores` holds the Tasks tab's stores: a loading mirror leaves the skeleton, and after an answer keeps what was taken; any answer (empty, kept or failed) ends it, kept beads older than `BEADS_AGE_SHOWN_MS` say their age, its signature changes with each, and `forget` goes back to the skeleton (`TasksLookTest.theTasksSkeletonEndsWithTheFirstAnswerAndKeptBeadsSayTheirAge`, `aLoadingMirrorAfterAnAnswerKeepsTheStoresTheirAgeAndError`, `theAgeIsReadAfterTheStoresAreTakenAndOnlyForAKeptRead`). Call sites still pinned: `TasksLookTest.tasksTakesTheKeptMirrorBeforeDrawingAndRedrawsOnIt`. |
+| `FocusByUseTest.onlyAHerdrSessionOnScreenReportsUse` | (a) `GpuiLaunch.Session.reportsUse`: only a Herdr session that has started, never a raw shell or none (`FocusByUseTest.onlyAStartedHerdrSessionReportsUse`). Call site still pinned, verbatim: `FocusByUseTest.aUseIsReportedByTheSessionsRule`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneThroughItsSession` | (a) `HeldScrollEntryTest.aLivePaneScrollsThroughItsSession`. |
 | `HeldScrollEntryTest.theEntryScrollsALivePaneInDoubtOnThePhoneOnly` | (a) `HeldScrollEntryTest.aLivePaneInDoubtScrollsOnThePhoneOnlyAndAHeldOneStaysHeld`. |
@@ -87,6 +96,15 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `attach/PasteWiringTest` (9): the clear's undo owner, legacy draft adoption, native paste newlines, mixed clips, the paste menu off the UI thread, paste cancelled by a pane or draft change, the upload's revision check | (a) A paste job class that owns the stamps, the mixed-clip choice and the revision check, used by both `ComposerBar` and the activity. This waits for the bar-layout work, which changes `ComposerBar`. |
 
+### composer
+
+| Pins | Replace with |
+| --- | --- |
+| `KbTalkTest.cancelStopsAndDiscardsWhatWasDictatedKeepingTheEarlierText`: the control line's Cancel tap runs `cancelDictation`, which cancels as the clear does, and is described; what the draft keeps is tested in the same test | Wiring, needs a device test (the tap's dispatch in `ComposerBar`). |
+| `KbTalkRound3Test.switchingAwayWhileListeningTakesThePartialOutOfTheOriginalDraft`: `setPane`'s two switch branches, exactly: a kept session stops recording and withdraws its partial; any other dictation is cancelled, its Enter forgotten and its partial withdrawn | (a) A pane-switch decision beside `DictationRouting` (keep or cancel the session; withdraw the partial), when `ComposerBar` is reworked with the bar's layout. Where the words then land is `DictationRoutingTest`'s. |
+| `KbTalkRound2Test.theBarsEnterAndDictationStartGoThroughTheOwnerAwareRouting`: `ComposerBar.enter` switches on `routing.enterFor`, nothing calls `onEnter`, and `startDictation` registers the one listener with its own pane; `KbTalkRound2Test.aLateFinalOrRecoveredWordsLandInTheDraftTheyWereSpokenFor`: the bar's `appendDictation(hostId, pane, …)` appends to that host and pane, and the activity's `setPane` gets a pane ("" for none, never null) | Wiring, needs a device test: the call sites of `DictationRouting`, whose decisions are tested in `KbTalkRound2NewApiTest` and `DictationRoutingTest`. |
+| `KbTalkTest.backPutsTheKeyboardAwayFirstOnEveryScreen`, `KbTalkTest.aDownwardSwipeAlsoPutsTheKeyboardAwayOnHome` | Wiring, needs a device test: each activity's Back and Home's touch dispatch call `KeyboardHide`. |
+
 ### docs
 
 | Pins | Replace with |
@@ -96,8 +114,7 @@ there is an emulator test that CI runs.
 | `FolderListingTest.systemBackStepsOutOfAFoldersEntryFirst`: Back and the edge's Back ask the file page before leaving | (a) with the rest of the terminal's Back order, when it becomes one decision. |
 | `BeadsLinkTest.theRailShowsNoBeads` | Wiring, needs a device test, or (b) if it should hold for the whole app. |
 | `MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`: the panel renders with the text's machine and taps through `MdText.tap`. Wiring, needs a device test | What is left after the tap's dispatch moved to `MdText`. |
-| `TasksLookTest` (4): task row markers and sizes, kept beads drawn first and an empty read ending the skeleton, other machines' reads never awaited, one skeleton for loading | Wiring, needs a device test, apart from the skeleton's read order, which can move to `BeadsModel`. |
-| `ReadBackoffTest.thePanelsBeadReadsWaitOnTheBackoff`: both of `step()`'s loops skip a bead whose read is waiting; `readBead` reports a failure to the backoff and a success forgets it; every open goes through `opened()`, which forgets it too; another machine clears every wait | Wiring, needs a device test (the call sites of `ReadBackoff`). The waits themselves (2 s doubling to 60 s, a success or an open starting over) are `ReadBackoff`'s, tested beside it with a fake clock. |
+| `TasksLookTest` (4): task row markers and sizes; `tasksTakesTheKeptMirrorBeforeDrawingAndRedrawsOnIt` (the VISIBLE take present and before the tree's projection, `syncStores` verbatim (its priority, `beadsNow`, the take), the skeleton by `TaskStores.skeleton()`, the age line, the redraw signature carrying `stores.signature()`, the one `forget`, on a saved-host change); other machines' reads never awaited; one skeleton for loading | Wiring, needs a device test. What the stores keep, when the skeleton ends and what a redraw compares is `PanelModel.TaskStores`', tested in `TasksLookTest.theTasksSkeletonEndsWithTheFirstAnswerAndKeptBeadsSayTheirAge`. |
 
 ### elicitation
 
@@ -130,7 +147,7 @@ there is an emulator test that CI runs.
 | `EdgeStripTest.noWorkButtonAndTheEdgeYieldsToAGestureWithAnOwner`: no Work button, the strip's place, and the activity's one call to `EdgeStrip.opensRail` with what owns the gesture, after the selection, as the condition of the `if` that claims the gesture and opens the rail | Wiring, needs a device test. The pull itself is `EdgeStrip.opensRail`'s, tested beside it. |
 | `HiddenPanelTest.theRestoringStripSitsInTheLowerHalfAboveTheCluster`: the restoring strip's gravity | Wiring, needs a device test. |
 | `PanelClearanceTest.theActivityHandsTheClusterItselfToThePanel`, `ScreenLayoutTest.everyChangeRecomputesTheOneLayout`, `WorkPanelLayoutTest` (3) | Wiring, needs a device test. The layouts are `ScreenLayoutTest`'s, `WorkPanelLayoutTest`'s and `SplitScreenTest`'s behaviour tests. |
-| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's reads wait for typing and never redraw under a selection | (a) the panel's read gate (in flight, paused, typing) as a pure decision; the rest is wiring, needs a device test. |
+| `PanelModelTest.theActivityPlacesThePanelAndRoutesBackTypingAndQuotes`: Back asks the panel first, the panel's typing check, that the activity has a `quoteToDraft` (not that the panel calls it); the panel's `step()` verbatim (the engine's reads, then `PanelModel.nextBeadRead` asked with the panel's in-flight, paused and typing flags, Tasks-not-deacon, its sets and `beadsKept`, whose four answers are named); no redraw under a selection; the panel's thread | Wiring, needs a device test. Which bead is read alone, and when none is, is `nextBeadRead`'s, tested beside it. |
 
 ### held (offline)
 
@@ -150,7 +167,7 @@ there is an emulator test that CI runs.
 
 | Pins | Replace with |
 | --- | --- |
-| `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Wiring, needs a device test: Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
+| `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use; `markUsed` verbatim (`GpuiLaunch.Session.reportsUse`, then `RemoteNative.used()`) | Wiring, needs a device test: Android's event dispatch. Whether a use is reported is `GpuiLaunch.Session.reportsUse`', tested beside it. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind` | Goes away with the fleet row list above. |
 | `HostPickTest.everySwitchsEndRunsTheWaitingPickAndPinsOpenFromAnyState`, `ConnectorSplitTest` (2): `switchHost`'s head verbatim (the `HostPick.now` call and its arms, the pending shell cleared before the network is asked), the failure callback's `HostPick.failed` arms inside a `try` whose `finally` runs the waiting pick, three calls of `runWaitingPick` in all, a pin's pick; a switch and a reconnect connect on the connector and pump on the worker, and a switch's waits are bounded together through `HostLanding` | Wiring, needs a device test: the order of the switch's steps and the threads they run on. What a pick does and how a failed switch ends are `HostPick`'s, tested in `HostPickTest`. |
 
@@ -179,6 +196,11 @@ there is an emulator test that CI runs.
   Home's own defaults and keys, as before. Fixing it needs the stored keys moved to a form a
   name can't collide with, so no stored bit changes meaning
   (`aStoredFoldKeyEndingInOpenKeepsItsMeaningOnEachView`).
+- An open bead the mirror lacks, with nothing kept, is read again as soon as a read of it fails
+  (pre-existing, now in `PanelModel.nextBeadRead`): `BeadCache.Entry.stale` is true for no kept
+  read whatever `refreshed` says, and each read's end posts the next step at once, so while that
+  bead's read keeps failing (the machine unreachable, say) the panel asks for it back to back
+  rather than once a tick.
 - Home ignores the saved project order (`projects.order`): on `main` for repositories and their
   PMs, now also for the named groups, which Home draws in the model's default order (groups by
   name, PMs by birth) while the rail draws Wolf's. Whoever fixes it: key each view's order by the
@@ -193,6 +215,6 @@ These still use their own readers. They move to `SourceText` and get an entry ab
 theme is worked on.
 
 - Free since #129 merged (the GTA send paths wait for the send-owner rework):
-  `AttachRound3Test`, `AttachWiringTest`, `HeldFlushTest`, `KbTalk*Test`,
+  `AttachRound3Test`, `AttachWiringTest`, `HeldFlushTest`,
   `composer/NativeInputTest` (ComposerBar).
 - With the bar's layout work: `ActionBarTest`, `ControlLineTest`, `PaletteRolesTest`.
