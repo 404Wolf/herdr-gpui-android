@@ -4,11 +4,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * The coding agent in a pane, as the native session detects it (the daemon's {@code status.app},
- * then the {@code agent.kind} label, then the program after {@code aswap run}) and writes into
- * each pane of its view: {@code provider}, its {@code send_now} key and its {@code prompt} kind.
- * The native side owns how a message is submitted (rust/src/provider.rs); the phone only reads
- * these fields, never the label or the program name.
+ * The coding agent in a pane, as the native session detects it and writes into each pane of its
+ * view: {@code provider}, the key that {@code submit}s to it, its {@code send_now} key and its
+ * {@code prompt} kind. When the daemon's {@code status.app}, the foreground process, the
+ * {@code agent.kind} label and the launch argv disagree, the native side decides, in that order
+ * (rust/src/provider.rs, {@code Provider::detect}); the phone reads only these fields.
  */
 public final class PaneProvider {
     /** The agents the native side tells apart; {@link #SHELL} for any other program. */
@@ -19,7 +19,8 @@ public final class PaneProvider {
         ANTIGRAVITY("antigravity"),
         SHELL("shell");
 
-        private final String wire;
+        /** Its name in the view. */
+        public final String wire;
 
         Name(String wire) {
             this.wire = wire;
@@ -32,16 +33,19 @@ public final class PaneProvider {
     }
 
     /** A pane the view does not list, or one with no agent. */
-    public static final PaneProvider NONE = new PaneProvider(Name.SHELL, "", "other");
+    public static final PaneProvider NONE = new PaneProvider(Name.SHELL, "enter", "", "other");
 
     public final Name name;
+    /** The key that submits what its prompt holds, whatever its mode: "enter", or Antigravity's "ctrl+enter". */
+    public final String submit;
     /** The key ({@code "ctrl+enter"}, {@code "alt+m"}) that sends a message queued while it works at once; "" for none. */
     public final String sendNow;
     /** Whose prompt the screen shows, for the composer's ghost text: "claude", "codex", "gemini" or "other". */
     public final String prompt;
 
-    private PaneProvider(Name name, String sendNow, String prompt) {
+    private PaneProvider(Name name, String submit, String sendNow, String prompt) {
         this.name = name;
+        this.submit = submit;
         this.sendNow = sendNow;
         this.prompt = prompt;
     }
@@ -55,28 +59,36 @@ public final class PaneProvider {
         return NONE;
     }
 
+    /** One pane row of the view; {@link #NONE} for none. */
     public static PaneProvider of(JSONObject pane) {
         if (pane == null) return NONE;
-        return new PaneProvider(Name.of(pane.optString("provider", "")), pane.optString("send_now", ""),
+        Name name = Name.of(pane.optString("provider", ""));
+        String submit = pane.optString("submit", "");
+        return new PaneProvider(name, submit.isEmpty() ? "enter" : submit, pane.optString("send_now", ""),
                 pane.optString("prompt", "other"));
+    }
+
+    /** Whether an agent runs in it, as far as the native side detects one. */
+    public boolean isAgent() {
+        return name != Name.SHELL;
+    }
+
+    /** The input command that presses {@link #submit}: the composer's Enter button. */
+    public String submitCommand() {
+        return keys(submit);
     }
 
     /** The input command that presses {@link #sendNow}, or null when this agent has none. */
     public String sendNowCommand() {
-        if (sendNow.isEmpty()) return null;
-        try {
-            return new JSONObject().put("type", "keys").put("keys", new JSONArray().put(sendNow)).toString();
-        } catch (org.json.JSONException impossible) {
-            return null;
-        }
+        return sendNow.isEmpty() ? null : keys(sendNow);
     }
 
     /**
-     * A second Enter right after the first, on a pane reporting {@code status}: the command that
-     * presses the send-now key while it works, or null (it is an Enter like any other).
+     * The send-now key's name, only while the agent works (with nothing queued, Claude Code and
+     * Antigravity have nothing to send at once); null otherwise and when it has none.
      */
     public String sendNowWhile(String status) {
-        return "working".equals(status) ? sendNowCommand() : null;
+        return "working".equals(status) && !sendNow.isEmpty() ? sendNow : null;
     }
 
     /**
@@ -89,6 +101,14 @@ public final class PaneProvider {
             case CODEX: return "codex";
             case GEMINI: return "gemini";
             default: return "other";
+        }
+    }
+
+    private static String keys(String key) {
+        try {
+            return new JSONObject().put("type", "keys").put("keys", new JSONArray().put(key)).toString();
+        } catch (org.json.JSONException impossible) {
+            return null;
         }
     }
 }

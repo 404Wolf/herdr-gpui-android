@@ -1895,9 +1895,9 @@ final class ComposerBar {
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
             // oldest first, each once; the harness then takes them in its own way (Codex steers
-            // its running turn; Claude Code queues them and its send-now key, Enter on an empty
-            // prompt, sends them at once). Nothing held: Enter as before, which is that same
-            // send-now key for Claude's own queue and does nothing on an empty Codex prompt.
+            // its running turn; Claude Code and Antigravity queue them and their send-now key
+            // sends them at once). Nothing held: the key that submits to the pane's program
+            // (Antigravity's Ctrl+Enter, else Enter).
             if (composing && host.flushHeld()) return;
             host.enterKey();
             return;

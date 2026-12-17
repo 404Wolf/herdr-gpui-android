@@ -45,11 +45,14 @@ final class RemoteNative {
     static native String sessionAction(long handle, String action);
     /**
      * A held message typed into the attach {@code attach} (the AttachId the poll reported, on
-     * screen at the user's tap): its paste then Enter, on that attach's stream or not at all.
+     * screen at the user's tap): its paste then the key that submits there (Antigravity's Ctrl+Enter,
+     * else Enter), on that attach's stream or not at all.
      * Blocks until the session thread wrote it, so only the outbox's thread calls it.
      * {"outcome": written|unwritten|unsure}; written means the bytes left, never that they arrived.
      */
     static native String compose(long handle, long attach, String text);
+    /** A send-now key name pressed on attach {@code attach} only; {"outcome": ..} as compose. Blocks. */
+    static native String press(long handle, long attach, String key);
     /**
      * Puts {@code data} (at most 8 MB) beside the pane's terminal on its machine over the core
      * connection (terminal.put), named {@code name}; types nothing. {"queued":true,"path"} or

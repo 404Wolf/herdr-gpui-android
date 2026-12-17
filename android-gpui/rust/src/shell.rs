@@ -3,16 +3,16 @@
 //! rail and agent status do not exist in this mode; the host's shell does.
 use crate::{
     model::{self, Command, Palette},
-    provider::{self, Input, Provider, Status, Step, Submit},
     remote::{self, Error, Result},
+    provider::Key,
 };
-use gpui_rio::{KeyPress, Live, Session, TerminalColor, TerminalTheme, Then};
+use gpui_rio::{KeyPress, Session, TerminalColor, TerminalTheme};
 use herdr_remote_transport::{BridgeGuard, CancellationToken, ShellExit};
 use std::{
     collections::HashMap,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -161,90 +161,16 @@ pub(crate) fn send(session: &Session, command: &Command) -> bool {
         Command::Text { text } => session.type_text(text),
         Command::Keys { keys } => keys.iter().all(|key| send_key(session, key)),
         Command::Submit { text } => session.type_text(text) && send_key(session, "enter"),
-        // A raw SSH shell: no agent to ask.
-        Command::Compose { text } => compose(session, text, Provider::Shell.input(), Status::Unknown),
+        Command::Compose { text } => compose(session, text, Key::Enter),
         Command::Close => false,
     }
 }
 
-const ENTER: KeyPress = KeyPress {
-    key: String::new(),
-    control: false,
-    alt: false,
-    shift: false,
-    text: None,
-};
-
-/// Enter as the program reads it now.
-fn enter_bytes(session: &Session) -> Option<Vec<u8>> {
-    session.key_bytes(&KeyPress { key: "enter".into(), ..ENTER })
-}
-
-/// A composer message: one paste, then submitted as the pane's provider
-/// needs (see `provider`). Where the screen decides, the looks run on the
-/// input thread behind the paste, and what they decide is written before
-/// any later input, so nothing lands between the paste, Escape and Enter.
-pub(crate) fn compose(session: &Session, text: &str, input: &'static Input, status: Status) -> bool {
-    if !session.paste(text) {
-        return false;
-    }
-    if input.submit == Submit::Enter {
-        return send_key(session, "enter");
-    }
-    let Some(enter) = enter_bytes(session) else {
-        return false;
-    };
-    // Set when the first decision ends in a check: the second then runs it.
-    let check = Arc::new(AtomicBool::new(false));
-    let paste: Arc<str> = text.into();
-    let decided = session.then({
-        let (enter, check, paste) = (enter.clone(), check.clone(), paste.clone());
-        move |live| {
-            let steps = provider::after_paste(input, status, &paste, |wait| look(live, wait));
-            writes(&steps, live, &enter, &check)
-        }
-    });
-    decided
-        && session.then(move |live| {
-            if !check.load(Ordering::Acquire) {
-                return Vec::new();
-            }
-            let steps = provider::after_enter(input, status, &paste, |wait| look(live, wait));
-            writes(&steps, live, &enter, &check)
-        })
-}
-
-/// The toolbar's Enter, which submits what was typed into the prompt: see
-/// `provider::enter`. `submitted`: how long ago the phone last submitted to
-/// this pane, if it did.
-pub(crate) fn enter(session: &Session, input: &'static Input, status: Status, submitted: Option<Duration>) -> bool {
-    if input.submit == Submit::Enter {
-        return send_key(session, "enter");
-    }
-    let Some(enter) = enter_bytes(session) else {
-        return false;
-    };
-    let unused = AtomicBool::new(false);
-    session.then(move |live| writes(&provider::enter(input, status, &live.text(), submitted), live, &enter, &unused))
-}
-
-fn look(live: &Live, wait: Duration) -> String {
-    std::thread::sleep(wait);
-    live.text()
-}
-
-/// `steps` as the input thread writes them; a check is left to the next then.
-fn writes(steps: &[Step], live: &Live, enter: &[u8], check: &AtomicBool) -> Vec<Then> {
-    let mut writes = Vec::with_capacity(steps.len());
-    for step in steps {
-        match step {
-            Step::Escape => writes.push(Then::Write(live.escape_bytes())),
-            Step::Enter => writes.push(Then::Write(enter.to_vec())),
-            Step::Pause(gap) => writes.push(Then::Pause(*gap)),
-            Step::Check => check.store(true, Ordering::Release),
-        }
-    }
-    writes
+/// A composer message: one paste, then `submit`, the key that submits to
+/// the program on screen (`provider::Input::submit`), encoded for the
+/// keyboard mode the program asked for.
+pub(crate) fn compose(session: &Session, text: &str, submit: Key) -> bool {
+    session.paste(text) && session.key(&submit.press())
 }
 
 /// One of the app's key names (see `model::valid_key`) as a terminal key.
@@ -272,9 +198,8 @@ fn send_key(session: &Session, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Command, close, compose, enter, input, send, theme};
-    use crate::provider::{ESCAPE_GAP, PASTE_GAP, Provider, Status};
-    use std::time::Instant;
+    use super::{Command, close, compose, input, send, theme};
+    use crate::provider::Key;
     use crate::{model, remote::Error};
     use gpui_rio::Session;
     use std::{io::Read, os::unix::net::UnixStream, time::Duration};
@@ -331,20 +256,12 @@ mod tests {
         assert_eq!(received, expected);
     }
 
-    /// Antigravity's screen: its prompt box holding `prompt`, and its status line.
-    fn agy(prompt: &str, status: &str) -> Vec<u8> {
-        let rule = "─".repeat(40);
-        format!("\x1b[H\x1b[2J● Done.\r\n{rule}\r\n> {prompt}\r\n{rule}\r\n{status}").into_bytes()
-    }
-
-    /// A composer message to Antigravity: the screen as the paste left it
-    /// decides. The paste in its box, in Insert mode: Escape, then Enter as a
-    /// write of its own after the gap, so the program never reads ESC CR
-    /// (Alt+Enter, a newline). In Normal mode: Enter alone. Input typed
-    /// meanwhile waits its turn. Raw keys are as before, Escape and Enter
-    /// included, and so is a plain compose.
+    /// A composer message ends in the provider's submit key, encoded for
+    /// the keyboard mode the program asked for: Antigravity's Ctrl+Enter is
+    /// xterm's modifyOtherKeys form until it pushes the kitty keyboard
+    /// protocol, then CSI 13;5u. Its send-now Alt+M likewise. Never Escape.
     #[test]
-    fn a_compose_to_antigravity_decides_after_the_paste() {
+    fn a_compose_ends_in_the_submit_key_for_the_keyboard_mode() {
         use std::io::Write;
         let (local, mut remote) = UnixStream::pair().unwrap();
         local
@@ -366,51 +283,28 @@ mod tests {
         let mut read = |expected: &[u8]| {
             let mut received = vec![0; expected.len()];
             remote.read_exact(&mut received).unwrap();
-            assert_eq!(received, expected);
-            Instant::now()
+            assert_eq!(received, expected, "{}", String::from_utf8_lossy(&received));
         };
-        let antigravity = Provider::Antigravity.input();
-        draw.write_all(&agy("", "? for shortcuts")).unwrap();
-        assert!(compose(&session, "one\ntwo", antigravity, Status::Idle));
-        assert!(send(&session, &Command::Text { text: "z".into() }));
-        let pasted = read(b"one\rtwo");
-        draw.write_all(&agy("one\r\n  two", "-- INSERT --  ? for shortcuts")).unwrap();
-        let escaped = read(b"\x1b");
-        assert!(escaped.duration_since(pasted) >= PASTE_GAP);
-        // Enter waits the whole gap behind Escape; the typed z after it.
-        assert!(read(b"\r").duration_since(escaped) >= ESCAPE_GAP);
-        read(b"z");
-        // Normal mode, while it works: Enter alone, never Escape.
-        draw.write_all(&agy("", "esc to cancel")).unwrap();
-        assert!(compose(&session, "a", antigravity, Status::Working));
-        read(b"a");
-        draw.write_all(&agy("a", "esc to cancel")).unwrap();
-        read(b"\r");
-        // The badge on a screen that does not show this paste (stale) is no
-        // reason for Escape: Enter alone once the wait is over.
-        draw.write_all(&agy("an older message", "-- INSERT --")).unwrap();
-        assert!(compose(&session, "b", antigravity, Status::Working));
-        read(b"b\r");
-        assert!(compose(&session, "a\nb", Provider::ClaudeCode.input(), Status::Idle));
-        read(b"a\rb\r");
-        assert!(send(
-            &session,
-            &Command::Keys {
-                keys: ["esc", "enter"].map(String::from).to_vec()
-            }
-        ));
-        read(b"\x1b\r");
-        // The toolbar's Enter: an idle Antigravity in Insert mode leaves it first.
-        draw.write_all(&agy("typed", "-- INSERT --")).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(enter(&session, antigravity, Status::Idle, None));
-        read(b"\x1b");
-        read(b"\r");
-        // Working, or right after a submit: Enter alone.
-        assert!(enter(&session, antigravity, Status::Working, None));
-        read(b"\r");
-        assert!(enter(&session, antigravity, Status::Idle, Some(Duration::from_millis(10))));
-        read(b"\r");
+        let alt_m = Command::Keys { keys: vec![Key::AltM.name().into()] };
+        assert!(compose(&session, "one\ntwo", Key::CtrlEnter));
+        read(b"one\rtwo\x1b[27;5;13~");
+        assert!(send(&session, &alt_m));
+        read(b"\x1bm");
+        assert!(compose(&session, "a", Key::Enter));
+        read(b"a\r");
+        // The program pushes the kitty keyboard protocol (disambiguate).
+        draw.write_all(b"\x1b[>1u").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while session.key_bytes(&Key::CtrlEnter.press()).is_none_or(|b| b != b"\x1b[13;5u") {
+            assert!(std::time::Instant::now() < deadline, "the kitty protocol never took effect");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(compose(&session, "b", Key::CtrlEnter));
+        read(b"b\x1b[13;5u");
+        assert!(send(&session, &alt_m));
+        read(b"\x1b[109;3u");
+        assert!(compose(&session, "c", Key::Enter));
+        read(b"c\r");
     }
 
     #[test]

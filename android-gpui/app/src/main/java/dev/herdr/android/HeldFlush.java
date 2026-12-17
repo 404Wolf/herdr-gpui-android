@@ -21,4 +21,14 @@ final class HeldFlush {
     static final int MAX = 20;
 
     private HeldFlush() { }
+
+    /**
+     * The send-now key after a flush that typed {@code sent} messages into a pane of
+     * {@code provider} reporting {@code status}, or null: only when something was typed and the
+     * agent works (idle, the messages were submitted, not queued), and only for an agent that
+     * has one (Codex steers each message by itself).
+     */
+    static String sendNowKey(dev.herdr.android.composer.PaneProvider provider, String status, int sent) {
+        return sent > 0 ? provider.sendNowWhile(status) : null;
+    }
 }

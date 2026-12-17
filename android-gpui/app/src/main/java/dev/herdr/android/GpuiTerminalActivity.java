@@ -4281,7 +4281,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             @Override public void typed() { markUsed(); }
 
             @Override public void enterKey() {
-                queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}");
+                // What submits there: Antigravity's Vim Insert mode takes Enter as a newline.
+                queueComposerInput(paneProvider(here()).submitCommand());
             }
 
             @Override public boolean flushHeld() {
@@ -5116,9 +5117,18 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         Here here = here();
         Outbox.Message m = outbox == null ? null : outbox.outbox().offer(here.lane());
         if (m == null || sent >= HeldFlush.MAX || !here.mayType(tap, covered())) {
-            String sendNow = sent > 0 ? paneProvider(here).sendNowCommand() : null;
-            // The pane is still the one tapped: its agent's own send-now for what it queued.
-            if (sendNow != null && here.mayType(tap, covered())) queueComposerInput(sendNow);
+            String sendNow = HeldFlush.sendNowKey(paneProvider(here), here.status, sent);
+            // The pane is still the one tapped: its agent's own send-now for what it queued, on
+            // the attach the messages went to only (the native side refuses any other).
+            if (sendNow != null && here.mayType(tap, covered())) {
+                actionWorker.execute(() -> {
+                    try {
+                        RemoteNative.press(tap.handle, tap.attach, sendNow);
+                    } catch (IllegalArgumentException | IllegalStateException | LinkageError refused) {
+                        // Nothing was pressed: the messages wait in the agent's own queue.
+                    }
+                });
+            }
             refreshOffer();
             return;
         }
@@ -6748,16 +6758,19 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             return raw;
         }
         long window = getSharedPreferences("terminal-display", MODE_PRIVATE).getInt("double_enter_ms", 700);
+        // The same pane of the same connection: a pane id names a terminal on one machine only.
+        String where = current.hostId + "/" + current.generation + "/" + current.paneId;
         boolean second = window > 0 && lastEnterAt > 0 && now - lastEnterAt <= window
-                && current.paneId.equals(lastEnterPane);
-        String sendNow = second ? PaneProvider.of(current.panes, current.paneId).sendNowWhile(paneStatus(current)) : null;
-        lastEnterPane = current.paneId;
+                && where.equals(lastEnterPane);
+        PaneProvider provider = PaneProvider.of(current.panes, current.paneId);
+        String sendNow = second ? provider.sendNowWhile(paneStatus(current)) : null;
+        lastEnterPane = where;
         if (sendNow == null) {
             lastEnterAt = now;
             return raw;
         }
         lastEnterAt = 0;
-        return sendNow;
+        return provider.sendNowCommand();
     }
 
     private static String paneStatus(Connection current) {
@@ -6769,14 +6782,20 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return "";
     }
 
-    /** "claude", "codex" or "gemini" for the pane on screen, from its agent.kind label. */
+    /** The agent in the pane on screen ({@link #agentKindOf}); "" for none. */
     private static String agentKind(Connection current) {
         return agentKindOf(PinsRail.paneOf(current.panes, current.paneId));
     }
 
-    /** {@link #agentKind} of one pane row; "" for none. */
+    /**
+     * {@link #agentKind} of one pane row; "" for none. The agent the native view detects first
+     * (an unlabelled Antigravity is one), else the label, which keeps the composer for a harness
+     * it does not know ("aider").
+     */
     private static String agentKindOf(JSONObject pane) {
         if (pane == null) return "";
+        PaneProvider provider = PaneProvider.of(pane);
+        if (provider.isAgent()) return provider.name.wire;
         String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
         if (kind.contains("claude")) return "claude";
         if (kind.contains("codex")) return "codex";
