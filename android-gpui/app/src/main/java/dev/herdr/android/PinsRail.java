@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Pins in the terminal's chrome (factory-9zz.2, P3): the pin button at the
@@ -162,6 +163,49 @@ final class PinsRail {
                     .append(pin.restarted()).append(savedHostIds.contains(pin.profile)).append(';');
         }
         return s.append(live).append(reconnecting).append(machine == null ? "" : machine.hashCode()).toString();
+    }
+
+    /** What opening a pin does, from what is on screen when it is tapped. */
+    enum Way {
+        /** On the machine on screen and verified there: focus it. */
+        HERE,
+        /** On the machine on screen, but ended or not that terminal: say why ({@link #refusal}). */
+        REFUSED,
+        /** Another machine's while a switch is under way: kept, opened (and verified) once it settles. */
+        AFTER_SWITCH,
+        /** Its profile is on screen, but that machine hasn't said who it is: opened when it does. */
+        AFTER_HELLO,
+        /** Another machine's: switch to the profile bound to it, if there is one. */
+        ELSEWHERE
+    }
+
+    /** What opening a pin does, and for {@link Way#REFUSED} why. */
+    static final class Opening {
+        final Way way;
+        final Pins.Verify verdict;
+
+        Opening(Way way, Pins.Verify verdict) {
+            this.way = way;
+            this.verdict = verdict;
+        }
+    }
+
+    /**
+     * What opening {@code pin} does. {@code machine} is the machine on screen (null: no connection,
+     * or one whose machine hasn't said who it is), {@code live} whether that connection is open,
+     * {@code profile} the profile on screen. On the machine on screen only the very terminal that
+     * was pinned opens: an ended pin without asking, else as {@code verify} finds it in the list now
+     * (asked only then), never a reused address.
+     */
+    static Opening opening(Pins.Pin pin, MachineKey machine, boolean live, String profile, boolean switching,
+            Supplier<Pins.Verify> verify) {
+        if (machine != null && pin.key.machine.equals(machine)) {
+            Pins.Verify verdict = pin.ended() ? Pins.Verify.ENDED : verify.get();
+            return new Opening(verdict == Pins.Verify.GO ? Way.HERE : Way.REFUSED, verdict);
+        }
+        if (switching) return new Opening(Way.AFTER_SWITCH, null);
+        if (machine == null && live && pin.profile.equals(profile)) return new Opening(Way.AFTER_HELLO, null);
+        return new Opening(Way.ELSEWHERE, null);
     }
 
     /** Why a pin was not opened, for the note: its terminal ended, is not listed yet, or is another machine's. */

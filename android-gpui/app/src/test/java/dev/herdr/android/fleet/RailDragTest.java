@@ -7,7 +7,9 @@ import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.testing.SourceText;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -23,15 +25,70 @@ public final class RailDragTest {
         assertEquals(0f, RailDrag.scrollStep(10, 0, edge, max), 0f);
     }
 
-    // Source-text pin: docs/source-pins.md, "fleet".
-    @Test public void aStillFingerAtAnEdgeKeepsScrollingAndTheTargetFollows() throws IOException {
+    /** The rail's frames while a finger is held still: each frame's landing point, until it stops. */
+    private static List<Float> frames(RailDrag.Finger f, int[] scrollY, int height, int end) {
+        List<Float> lands = new ArrayList<>();
+        for (int frame = 0; frame < 1000; frame++) {
+            float step = f.step(height, 100, 18);
+            if (step == 0) break;
+            int before = scrollY[0];
+            scrollY[0] = Math.min(end, Math.max(0, before + Math.round(step)));
+            float y = f.scrolled(before, scrollY[0]);
+            if (y < 0) break;
+            lands.add(y);
+        }
+        return lands;
+    }
+
+    @Test public void aStillFingerAtAnEdgeKeepsScrollingAndTheTargetFollows() {
         // Audit t483: the finger was kept in content terms, so scrolling moved it out of the edge zone.
+        int h = 1000, end = 2000;
+        RailDrag.Finger f = new RailDrag.Finger();
+        assertEquals("not over the rail", 0f, f.step(h, 100, 18), 0f);
+        // Scrolled to 1000, the finger 50 px above the viewport's bottom: at half speed, down, every
+        // frame to the list's end, and where it lands moves with the rows under it.
+        int[] scrollY = {1000};
+        f.at(1950, scrollY[0]);
+        List<Float> lands = frames(f, scrollY, h, end);
+        assertEquals(end, scrollY[0]);
+        assertEquals(112, lands.size());
+        assertEquals(950f + 1009, lands.get(0), 0f);
+        assertEquals(950f + 1018, lands.get(1), 0f);
+        assertEquals(950f + end, lands.get(111), 0f);
+        // At the end nothing moves: no landing point, so the frames stop.
+        assertEquals(-1f, f.scrolled(end, end), 0f);
+        // 50 px below the viewport's top, the rows scrolled to 1000: up, to the top.
+        f.at(1050, 1000);
+        assertEquals(-9f, f.step(h, 100, 18), 1e-3f);
+        scrollY[0] = 1000;
+        lands = frames(f, scrollY, h, end);
+        assertEquals(0, scrollY[0]);
+        assertEquals(50f, lands.get(lands.size() - 1), 0f);
+        // Off the rail: no scroll, nowhere to land.
+        f.gone();
+        assertEquals(0f, f.step(h, 100, 18), 0f);
+        assertEquals(-1f, f.scrolled(0, 100), 0f);
+    }
+
+    // Source-text pin: docs/source-pins.md, "fleet".
+    @Test public void theDragAndEachFrameAskTheFinger() throws IOException {
         String drag = SourceText.of("RailDrag");
-        assertTrue(drag.contains("viewY = e.getY() - scroll.getScrollY();"));
-        assertTrue(drag.contains("return scrollStep(viewY, scroll.getHeight(), dp(EDGE_DP), dp(MAX_SCROLL_DP));"));
-        assertTrue(drag.contains("show(dragging, viewY + scroll.getScrollY());"));
-        assertTrue(drag.contains("if (scroll.getScrollY() == before) { scrolling = false; return; }"));
-        assertFalse(drag.contains("lastY"));
+        assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_LOCATION:\n"
+                + "                finger.at(e.getY(), scroll.getScrollY());\n"
+                + "                dragging = item;\n                show(item, e.getY());\n                autoScroll();\n"));
+        assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_EXITED:\n                finger.gone();\n"));
+        assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_ENDED:\n                finger.gone();\n"));
+        assertEquals("{\n        if (scrolling) return;\n        scrolling = true;\n"
+                + "        scroll.postOnAnimation(new Runnable() {\n            @Override public void run() {\n"
+                + "                float step = finger.step(scroll.getHeight(), dp(EDGE_DP), dp(MAX_SCROLL_DP));\n"
+                + "                if (dragged == null || dragging == null || step == 0) { scrolling = false; return; }\n"
+                + "                int before = scroll.getScrollY();\n"
+                + "                scroll.scrollBy(0, Math.round(step));\n"
+                + "                float y = finger.scrolled(before, scroll.getScrollY());\n"
+                + "                if (y < 0) { scrolling = false; return; }\n"
+                + "                show(dragging, y);\n"
+                + "                scroll.postOnAnimation(this);\n"
+                + "            }\n        });\n    }", SourceText.body(drag, "autoScroll"));
     }
 
     @Test public void aDropIsDrawnAtOnceAsTheCoreWritesIt() throws Exception {
