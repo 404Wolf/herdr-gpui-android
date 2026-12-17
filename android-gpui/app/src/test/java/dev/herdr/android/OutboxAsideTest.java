@@ -18,7 +18,7 @@ import org.junit.rules.TemporaryFolder;
 public final class OutboxAsideTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
+    private static final MachineKey A = Machines.of("a");
     private final Outbox.Live here = new Outbox.Live(A, "p", "t1", 7L);
 
     private Outbox fresh() {

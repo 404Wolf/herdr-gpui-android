@@ -5,8 +5,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import dev.herdr.android.testing.Goldens;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
@@ -20,10 +19,7 @@ import org.junit.Test;
  */
 public final class RailOrderTest {
     private static JSONObject fixture() throws Exception {
-        try (InputStream in = RailOrderTest.class.getClassLoader().getResourceAsStream("order-cases.json")) {
-            assertNotNull("order-cases.json is on the test classpath", in);
-            return new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-        }
+        return Goldens.load("order-cases.json");
     }
 
     private static List<RailOrder.Item> items(JSONArray projects) throws Exception {

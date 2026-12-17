@@ -28,8 +28,8 @@ import org.junit.rules.TemporaryFolder;
 public final class OutboxTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
-    private static final MachineKey B = MachineKey.of("core-b", "SHA256:host-b");
+    private static final MachineKey A = Machines.of("a");
+    private static final MachineKey B = Machines.of("b");
 
     private File file() {
         return new File(dir.getRoot(), Outbox.FILE_NAME);
@@ -42,8 +42,8 @@ public final class OutboxTest {
     }
 
     private static Outbox.Target target(MachineKey machine, String profile, String pane, Long created) {
-        return new Outbox.Target(machine, profile, "computer " + profile, "default", pane, created, "PM herdr",
-                "idle");
+        return Targets.on(machine).profile(profile, "computer " + profile).pane(pane).created(created)
+                .label("PM herdr").status("idle").build();
     }
 
     private static Outbox.Live live(MachineKey machine, String profile, String pane, Long created) {
@@ -128,7 +128,7 @@ public final class OutboxTest {
         assertEquals(2, saved.getInt("v"));
         JSONObject row = saved.getJSONArray("messages").getJSONObject(0);
         assertEquals("core-a", row.getJSONObject("machine").getString("core"));
-        assertEquals("SHA256:host-a", row.getJSONObject("machine").getString("hostkey"));
+        assertEquals("SHA256:key-a", row.getJSONObject("machine").getString("hostkey"));
         assertEquals("t1", row.getString("address"));
         assertEquals("sending", row.getString("state"));
         assertTrue(row.getBoolean("tap_required"));

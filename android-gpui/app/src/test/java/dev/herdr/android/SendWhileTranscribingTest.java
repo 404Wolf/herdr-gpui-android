@@ -4,10 +4,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.dictation.Behaviour;
 import dev.herdr.android.dictation.DictationEngine;
-import dev.herdr.android.dictation.DictationFakes;
-import dev.herdr.android.dictation.DictationFakes.Behaviour;
-import dev.herdr.android.dictation.DictationFakes.FakeRecognizer;
+import dev.herdr.android.dictation.FakeRecognizer;
+import dev.herdr.android.dictation.FakeServer;
+import dev.herdr.android.dictation.Rig;
+import dev.herdr.android.dictation.ServerMessages;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -91,7 +93,7 @@ public final class SendWhileTranscribingTest {
      * message sent.
      */
     private String dictateAndSend(Behaviour desktop, FakeRecognizer phone, EnterWhen when) throws Exception {
-        try (DictationFakes.Rig rig = new DictationFakes.Rig(dir.newFolder(), desktop, phone)) {
+        try (Rig rig = new Rig(dir.newFolder(), desktop, phone)) {
             Composer c = new Composer(rig.engine);
             rig.onMain(() -> {
                 c.drafts.switchTo("A");
@@ -140,46 +142,46 @@ public final class SendWhileTranscribingTest {
     }
 
     @Test public void desktopFinalEnterWhileRecording() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 50), EnterWhen.RECORDING);
-        assertSentWords(sent, DictationFakes.DESKTOP_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 50), EnterWhen.RECORDING);
+        assertSentWords(sent, FakeServer.DESKTOP_WORDS);
     }
 
     @Test public void slowDesktopFinalEnterWhileTranscribing() throws Exception {
         // The desktop answers after 1.2 s; with no phone recognizer the engine waits for it.
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU).finalAfter(1200),
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU).finalAfter(1200),
                 null, EnterWhen.TRANSCRIBING);
-        assertSentWords(sent, DictationFakes.DESKTOP_WORDS);
+        assertSentWords(sent, FakeServer.DESKTOP_WORDS);
     }
 
     @Test public void onDeviceFallbackAfterTheBudgetEnterWhileTranscribing() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU).finalAfter(4000),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 100), EnterWhen.TRANSCRIBING);
-        assertSentWords(sent, DictationFakes.PHONE_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU).finalAfter(4000),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 100), EnterWhen.TRANSCRIBING);
+        assertSentWords(sent, FakeRecognizer.PHONE_WORDS);
     }
 
     @Test public void onDeviceFallbackAfterTheBudgetEnterWhileRecording() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU).finalAfter(4000),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 100), EnterWhen.RECORDING);
-        assertSentWords(sent, DictationFakes.PHONE_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU).finalAfter(4000),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 100), EnterWhen.RECORDING);
+        assertSentWords(sent, FakeRecognizer.PHONE_WORDS);
     }
 
     @Test public void backendSlowEnterWhileRecording() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU).errorOnAudio(DictationFakes.ERROR_SLOW),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 100), EnterWhen.RECORDING);
-        assertSentWords(sent, DictationFakes.PHONE_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU).errorOnAudio(ServerMessages.ERROR_SLOW),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 100), EnterWhen.RECORDING);
+        assertSentWords(sent, FakeRecognizer.PHONE_WORDS);
     }
 
     @Test public void backendSlowEnterWhileTranscribing() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_GPU).errorOnAudio(DictationFakes.ERROR_SLOW),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 600), EnterWhen.TRANSCRIBING);
-        assertSentWords(sent, DictationFakes.PHONE_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_GPU).errorOnAudio(ServerMessages.ERROR_SLOW),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 600), EnterWhen.TRANSCRIBING);
+        assertSentWords(sent, FakeRecognizer.PHONE_WORDS);
     }
 
     @Test public void desktopOnItsCpuEnterWhileRecording() throws Exception {
-        String sent = dictateAndSend(Behaviour.fast(DictationFakes.READY_CPU).finalAfter(4000),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 100), EnterWhen.RECORDING);
-        assertSentWords(sent, DictationFakes.PHONE_WORDS);
+        String sent = dictateAndSend(Behaviour.fast(ServerMessages.READY_CPU).finalAfter(4000),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 100), EnterWhen.RECORDING);
+        assertSentWords(sent, FakeRecognizer.PHONE_WORDS);
     }
 
     @Test public void queuedRecordingIsSentOnceAsItsChip() throws Exception {

@@ -21,14 +21,14 @@ import org.junit.rules.TemporaryFolder;
 public final class Review52r2Test {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = HeldFixtures.machine("A");
+    private static final MachineKey A = Machines.of("A");
 
     private File file() {
         return new File(dir.getRoot(), Outbox.FILE_NAME);
     }
 
     private static Outbox.Target target(String session, String pane) {
-        return new Outbox.Target(A, "p", "computer p", session, pane, 7L, "", "");
+        return Targets.on(A).session(session).pane(pane).created(7L).build();
     }
 
     private OutboxCourier pausedCourier(List<Runnable> later) {
@@ -43,12 +43,12 @@ public final class Review52r2Test {
         Outbox full = new Outbox(file());
         full.load();
         for (int i = 0; i < Outbox.MAX_MESSAGES; i++) {
-            assertNotNull(full.add("old" + i, target("s", "t" + i), "held " + i, HeldFixtures.at(i)));
+            assertNotNull(full.add("old" + i, target("s", "t" + i), "held " + i, Messages.at(i)));
         }
         assertTrue(full.save());
         List<Runnable> later = new ArrayList<>();
         OutboxCourier courier = pausedCourier(later);
-        assertNull("the queue is full: the draft stays", courier.add("new", target("s", "t1"), "one more", HeldFixtures.at(99)));
+        assertNull("the queue is full: the draft stays", courier.add("new", target("s", "t1"), "one more", Messages.at(99)));
         Outbox after = new Outbox(file());
         after.load();
         assertEquals(Outbox.MAX_MESSAGES, after.size());
@@ -64,7 +64,7 @@ public final class Review52r2Test {
         Files.write(new File(dir.getRoot(), Outbox.V1_FILE_NAME).toPath(),
                 new JSONObject().put("version", 1).put("messages", list).toString().getBytes(StandardCharsets.UTF_8));
         OutboxCourier courier = pausedCourier(new ArrayList<>());
-        assertNull(courier.add("new", target("s", "t1"), "one more", HeldFixtures.at(99)));
+        assertNull(courier.add("new", target("s", "t1"), "one more", Messages.at(99)));
         Outbox after = new Outbox(file());
         after.load();
         assertNotNull("the last legacy message is still in the queue", after.message("v1-" + (Outbox.MAX_MESSAGES - 1)));
@@ -75,7 +75,7 @@ public final class Review52r2Test {
     @Test public void p2_2_aSentMessageIsNeverOfferedAgainAfterItsReceiptExpires() {
         Outbox outbox = new Outbox(file());
         outbox.load();
-        outbox.add("sub", target("s", "t1"), "go", HeldFixtures.at(1));
+        outbox.add("sub", target("s", "t1"), "go", Messages.at(1));
         assertTrue(outbox.claim("sub", new Outbox.Live(A, "p", "t1", 7L), "go", 2, false));
         outbox.settle("sub", Outbox.Outcome.WRITTEN, 2, true);
         assertTrue(outbox.purgeSent(2 + Outbox.SENT_KEEP_MS));
@@ -87,7 +87,7 @@ public final class Review52r2Test {
         assertEquals("its draft is cleared, never offered again", SendHandoff.Recovery.CLEAR_DRAFT,
                 SendHandoff.reconcile(record, after::known));
         // A message typed at once (it leaves when written) is known too.
-        after.add("now", target("s", "t1"), "typed now", HeldFixtures.at(3));
+        after.add("now", target("s", "t1"), "typed now", Messages.at(3));
         assertTrue(after.claim("now", new Outbox.Live(A, "p", "t1", 7L), "typed now", 4, true));
         after.settle("now", Outbox.Outcome.WRITTEN, 4, false);
         assertTrue(after.known("now"));
@@ -150,7 +150,7 @@ public final class Review52r2Test {
     @Test public void p2_4_aRowIsOfferedAndClaimedOnlyInTheSessionItWasTypedFor() {
         Outbox outbox = new Outbox(file());
         outbox.load();
-        Outbox.Message row = outbox.add("m", target("offA", "t1"), "for the original", HeldFixtures.at(1));
+        Outbox.Message row = outbox.add("m", target("offA", "t1"), "for the original", Messages.at(1));
         Outbox.Live copy = new Outbox.Live(A, "pc", "t1", 7L, "offCopy");
         assertNull(outbox.offer(copy));
         assertFalse(outbox.claim(row.id, copy, row.text, 2, false));

@@ -40,7 +40,7 @@ public final class ClearRecoveryTest {
 
     public void restoreDraft(ComposerDrafts.Draft draft) { drafts.restoreDraft(draft); }
 
-    public List<String> clearable(){return courier.outbox().clearable(HeldFixtures.machine("h"),"h",drafts.pane(),now());}
+    public List<String> clearable(){return courier.outbox().clearable(Machines.of("h"),"h",drafts.pane(),now());}
     public String messageText(String id){return courier.outbox().text(id);}
     public List<String> looseClips(){
       Set<String> used=new HashSet<>();for(String t:liveTexts())used.addAll(DictationToken.ids(t));
@@ -57,7 +57,7 @@ public final class ClearRecoveryTest {
       crash(record.contains("\"undone\":true")?"undone":"persist");return true;
     }
     public boolean outboxLoaded(){return courier.outbox().loaded();}
-    public List<Outbox.Cleared> clearedMessages(long t){return courier.outbox().clearedOn(HeldFixtures.machine("h"),"h",t);}
+    public List<Outbox.Cleared> clearedMessages(long t){return courier.outbox().clearedOn(Machines.of("h"),"h",t);}
     public List<String> liveTexts(){List<String> out=new ArrayList<>(drafts.all());out.addAll(courier.outbox().liveTexts());return out;}
     public void retryLater(){retries++;}
     public void failed(String why){notices++;}
@@ -76,7 +76,7 @@ public final class ClearRecoveryTest {
   static long now(){return System.currentTimeMillis();}
 
   @Test public void aDurablyAcceptedUndoSurvivesRestartAfterTheOldClearDeadline(){
-    World w=new World();w.drafts.edit("draft");HeldFixtures.add(w.courier,"h","A","queued");
+    World w=new World();w.drafts.edit("draft");Messages.add(w.courier,"h","A","queued");
     long t=now()-ClearUndo.QUEUE_WINDOW_MS-1000;
     ClearUndo c=new ClearUndo(w);c.longPress(OWNER,t);
     // Deterministic clock positioning: undo accepted before the deadline; restart occurs later.
@@ -85,7 +85,7 @@ public final class ClearRecoveryTest {
     assertTrue(w.savedRecord.contains("\"undone\":true"));
     World after=w.restart();after.attach();
     assertEquals("draft",after.drafts.text());
-    assertEquals("accepted undo must override the old clear deadline",1,HeldFixtures.shown(after.courier.outbox(),"h","A").size());
+    assertEquals("accepted undo must override the old clear deadline",1,Messages.shown(after.courier.outbox(),"h","A").size());
   }
 
   @Test public void aLooseRecordingIsRecoverableIfKilledAfterItsHoldBeforeTheRecord(){
@@ -102,40 +102,40 @@ public final class ClearRecoveryTest {
 
   @Test public void anInterruptedClearAdoptsMessagesWhosePaneIsGoneToo(){
     World w=new World();w.drafts.edit("note");
-    Outbox.Message gone=HeldFixtures.add(w.courier,"h","A","gone-pane message");
-    w.courier.observe(HeldFixtures.machine("h"),Collections.singletonMap("B",null));
-    assertEquals(Outbox.State.NEEDS_YOU,HeldFixtures.shown(w.courier.outbox(),"h","A").get(0).state);
-    assertEquals(Outbox.Reason.GONE,HeldFixtures.shown(w.courier.outbox(),"h","A").get(0).reason);
+    Outbox.Message gone=Messages.add(w.courier,"h","A","gone-pane message");
+    w.courier.observe(Machines.of("h"),Collections.singletonMap("B",null));
+    assertEquals(Outbox.State.NEEDS_YOU,Messages.shown(w.courier.outbox(),"h","A").get(0).state);
+    assertEquals(Outbox.Reason.GONE,Messages.shown(w.courier.outbox(),"h","A").get(0).reason);
     ClearUndo c=new ClearUndo(w);c.tap(OWNER,true,now());w.crashAfter="messages";
     try{c.tap(OWNER,false,now());fail("crash expected");}catch(Crash expected){}
     World after=w.restart();ClearUndo resumed=after.attach();assertTrue(resumed.undo(OWNER, now()));
-    assertEquals("the gone row must be restored to the same list",1,HeldFixtures.shown(after.courier.outbox(),"h","A").size());
-    assertEquals(gone.id,HeldFixtures.shown(after.courier.outbox(),"h","A").get(0).id);
+    assertEquals("the gone row must be restored to the same list",1,Messages.shown(after.courier.outbox(),"h","A").size());
+    assertEquals(gone.id,Messages.shown(after.courier.outbox(),"h","A").get(0).id);
   }
 
   @Test public void theSixEarlierCasesAreFixedInTheirOrdinaryPaths(){
     World w=new World();w.drafts.edit("draft");
     String a=w.clips.record(),b=w.clips.record();
-    Outbox.Message m=HeldFixtures.add(w.courier,"h","A","queued "+DictationToken.of(a));
+    Outbox.Message m=Messages.add(w.courier,"h","A","queued "+DictationToken.of(a));
     ClearUndo c=new ClearUndo(w);c.longPress(OWNER,now());
     assertTrue(w.clips.held(a));assertTrue(w.clips.held(b));
     World after=w.restart();ClearUndo resumed=after.attach();assertTrue(resumed.open(now()));
     after.failPersist=true;assertFalse(resumed.undo(OWNER, now()));assertTrue(resumed.open(now()));
     after.failPersist=false;assertTrue(resumed.undo(OWNER, now()));
-    assertEquals("draft",after.drafts.text());assertEquals(m.id,HeldFixtures.shown(after.courier.outbox(),"h","A").get(0).id);
+    assertEquals("draft",after.drafts.text());assertEquals(m.id,Messages.shown(after.courier.outbox(),"h","A").get(0).id);
     assertFalse(after.clips.held(a));assertFalse(after.clips.held(b));
     Outbox box=new Outbox(new File(dir.getRoot(),"dispatch.json"));box.load();
-    Outbox.Message picked=HeldFixtures.add(box,"h","A","never send",now());
-    box.clearAll(HeldFixtures.machine("h"),"h","A",now()+8000,now());assertFalse(box.claim(picked.id,HeldFixtures.live("h","A"),picked.text,now(),false));
+    Outbox.Message picked=Messages.add(box,"h","A","never send",now());
+    box.clearAll(Machines.of("h"),"h","A",now()+8000,now());assertFalse(box.claim(picked.id,Targets.live("h","A"),picked.text,now(),false));
   }
 
   @Test public void anInterruptedOrdinaryQueuedMessageIsAdoptedAndUndone(){
     World w=new World();String id=w.clips.record();w.drafts.edit("draft");
-    Outbox.Message m=HeldFixtures.add(w.courier,"h","A","queued "+DictationToken.of(id));
+    Outbox.Message m=Messages.add(w.courier,"h","A","queued "+DictationToken.of(id));
     ClearUndo c=new ClearUndo(w);c.tap(OWNER,true,now());w.crashAfter="messages";
     try{c.tap(OWNER,false,now());fail("crash expected");}catch(Crash expected){}
     World after=w.restart();ClearUndo resumed=after.attach();assertTrue(resumed.undo(OWNER, now()));
-    assertEquals("draft",after.drafts.text());assertEquals(m.id,HeldFixtures.shown(after.courier.outbox(),"h","A").get(0).id);
+    assertEquals("draft",after.drafts.text());assertEquals(m.id,Messages.shown(after.courier.outbox(),"h","A").get(0).id);
     assertFalse(after.clips.held(id));
   }
 

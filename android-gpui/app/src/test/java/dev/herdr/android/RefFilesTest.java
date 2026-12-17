@@ -20,8 +20,8 @@ import org.junit.rules.TemporaryFolder;
 public final class RefFilesTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
-    private static final MachineKey B = MachineKey.of("core-b", "SHA256:host-b");
+    private static final MachineKey A = Machines.of("a");
+    private static final MachineKey B = Machines.of("b");
     private static final long DAY = 24L * 60 * 60 * 1000;
     private long free = Long.MAX_VALUE;
 

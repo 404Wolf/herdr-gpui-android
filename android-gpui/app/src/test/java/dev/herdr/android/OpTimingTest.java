@@ -3,6 +3,7 @@ package dev.herdr.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.FakeClock;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -15,12 +16,12 @@ import org.junit.Test;
 public final class OpTimingTest {
     @Test public void eachOpLogsItsNameAndTimeEvenWhenItFails() {
         List<String> log = new ArrayList<>();
-        long[] now = {1000};
-        String reply = OpTiming.timed("usage.look", () -> { now[0] += 120; return "{\"secret\":1}"; }, () -> now[0], log::add);
+        FakeClock clock = new FakeClock(1000);
+        String reply = OpTiming.timed("usage.look", () -> { clock.advance(120); return "{\"secret\":1}"; }, clock, log::add);
         assertEquals("{\"secret\":1}", reply);
         assertEquals("usage.look 120 ms", log.get(0));
         try {
-            OpTiming.timed("beads.stores", () -> { now[0] += 900; throw new IllegalStateException("switched"); }, () -> now[0], log::add);
+            OpTiming.timed("beads.stores", () -> { clock.advance(900); throw new IllegalStateException("switched"); }, clock, log::add);
         } catch (IllegalStateException expected) { }
         assertEquals("beads.stores 900 ms (slow: input waited)", log.get(1));
         for (String line : log) assertTrue(!line.contains("secret"));

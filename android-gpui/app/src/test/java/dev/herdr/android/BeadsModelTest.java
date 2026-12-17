@@ -6,8 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import dev.herdr.android.testing.Goldens;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -26,10 +25,7 @@ import org.junit.Test;
  */
 public final class BeadsModelTest {
     private static JSONObject fixture() throws Exception {
-        try (InputStream in = BeadsModelTest.class.getClassLoader().getResourceAsStream("beads-cases.json")) {
-            assertNotNull("beads-cases.json is on the test classpath", in);
-            return new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-        }
+        return Goldens.load("beads-cases.json");
     }
 
     /** A string, or null for JSON null or a missing key (android.jar's optString would say "null"). */

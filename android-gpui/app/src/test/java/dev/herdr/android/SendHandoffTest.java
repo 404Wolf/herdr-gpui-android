@@ -46,7 +46,7 @@ public final class SendHandoffTest {
             }
 
             @Override public boolean holdMessage(SendHandoff.Record r) {
-                boolean held = courier.add(r.id, HeldFixtures.target("h", "t1"), r.text, HeldFixtures.at(1)) != null;
+                boolean held = courier.add(r.id, Targets.pane("h", "t1"), r.text, Messages.at(1)) != null;
                 if (crashAfter == 2) throw new Crash();
                 return held;
             }

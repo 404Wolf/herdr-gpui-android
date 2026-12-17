@@ -1,30 +1,25 @@
 package dev.herdr.android.dictation;
 
+import static dev.herdr.android.dictation.FakeRecognizer.PHONE_WORDS;
+import static dev.herdr.android.dictation.FakeServer.DESKTOP_WORDS;
+import static dev.herdr.android.dictation.FakeServer.closedPort;
+import static dev.herdr.android.dictation.ServerMessages.*;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
@@ -33,12 +28,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import static dev.herdr.android.dictation.DictationFakes.*;
-import dev.herdr.android.dictation.DictationFakes.Behaviour;
-import dev.herdr.android.dictation.DictationFakes.FakeRecognizer;
-import dev.herdr.android.dictation.DictationFakes.FakeServer;
-import dev.herdr.android.dictation.DictationFakes.ScriptedMic;
-import dev.herdr.android.dictation.DictationFakes.TestMain;
 
 /**
  * The engine against a fake desktop dictation server (the real protocol over a local socket,
@@ -628,14 +617,6 @@ public final class ServerDictationEngineTest {
 
     private static <T> T last(List<T> list) {
         return list.get(list.size() - 1);
-    }
-
-    private static URI closedPort() throws IOException {
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
-        return URI.create("ws://127.0.0.1:" + port + "/v1/dictate");
     }
 
     /** One session: start, talk for {@code talkMs}, stop. */

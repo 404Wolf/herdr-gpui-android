@@ -7,7 +7,7 @@ import static org.junit.Assert.assertTrue;
 import dev.herdr.android.dictation.DictationEngine;
 import dev.herdr.android.dictation.DictationException;
 import dev.herdr.android.dictation.PendingClip;
-import java.lang.reflect.Constructor;
+import dev.herdr.android.dictation.PendingClips;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -101,11 +101,8 @@ public final class DictationRoutingTest {
         }
     }
 
-    private static PendingClip clip(String target) throws Exception {
-        Constructor<PendingClip> c = PendingClip.class.getDeclaredConstructor(
-                String.class, String.class, long.class, long.class);
-        c.setAccessible(true);
-        return c.newInstance("clip-1", target, 1L, 2000L);
+    private static PendingClip clip(String target) {
+        return PendingClips.of("clip-1", target, 1L, 2000L);
     }
 
     @Test public void enterWaitsWhileASessionRecordsOrTranscribes() {

@@ -4,10 +4,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.dictation.Behaviour;
 import dev.herdr.android.dictation.DictationEngine;
-import dev.herdr.android.dictation.DictationFakes;
-import dev.herdr.android.dictation.DictationFakes.Behaviour;
-import dev.herdr.android.dictation.DictationFakes.FakeRecognizer;
+import dev.herdr.android.dictation.FakeRecognizer;
+import dev.herdr.android.dictation.FakeServer;
+import dev.herdr.android.dictation.Rig;
+import dev.herdr.android.dictation.ServerMessages;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -119,7 +121,7 @@ public final class ClearDuringDictationTest {
 
     /** Dictates "note:" + speech on pane A, taps ✕ in the state under test, waits, checks. */
     private void clearAndCheck(Behaviour desktop, FakeRecognizer phone, ClearWhen when) throws Exception {
-        try (DictationFakes.Rig rig = new DictationFakes.Rig(dir.newFolder(), desktop, phone)) {
+        try (Rig rig = new Rig(dir.newFolder(), desktop, phone)) {
             Composer c = new Composer(rig.engine);
             rig.onMain(() -> {
                 c.drafts.setHost("h");
@@ -149,8 +151,8 @@ public final class ClearDuringDictationTest {
             assertEquals(Collections.emptyList(), new ArrayList<>(c.sent));
             assertEquals("no recording waits for the desktop", 0, rig.waitingClips());
             for (String s : new ArrayList<>(c.shown)) {
-                assertFalse("never shown: " + s, s.contains(DictationFakes.DESKTOP_WORDS)
-                        || s.contains(DictationFakes.PHONE_WORDS));
+                assertFalse("never shown: " + s, s.contains(FakeServer.DESKTOP_WORDS)
+                        || s.contains(FakeRecognizer.PHONE_WORDS));
             }
             // Undo: the draft as it was, without the cancelled words.
             assertTrue(rig.onMain(() -> c.clearing.undo(c.drafts.owner(), 1)));
@@ -166,21 +168,21 @@ public final class ClearDuringDictationTest {
     }
 
     @Test public void clearWhileRecordingOnTheDesktop() throws Exception {
-        clearAndCheck(Behaviour.fast(DictationFakes.READY_GPU), null, ClearWhen.RECORDING);
+        clearAndCheck(Behaviour.fast(ServerMessages.READY_GPU), null, ClearWhen.RECORDING);
     }
 
     @Test public void clearWhileTheDesktopTranscribes() throws Exception {
-        clearAndCheck(Behaviour.fast(DictationFakes.READY_GPU).finalAfter(1500), null, ClearWhen.TRANSCRIBING);
+        clearAndCheck(Behaviour.fast(ServerMessages.READY_GPU).finalAfter(1500), null, ClearWhen.TRANSCRIBING);
     }
 
     @Test public void clearWhileThePhoneWouldFallBack() throws Exception {
-        clearAndCheck(Behaviour.fast(DictationFakes.READY_GPU).finalAfter(4000),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 300), ClearWhen.TRANSCRIBING);
+        clearAndCheck(Behaviour.fast(ServerMessages.READY_GPU).finalAfter(4000),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 300), ClearWhen.TRANSCRIBING);
     }
 
     @Test public void clearWhileThePhoneListensAfterBackendSlow() throws Exception {
-        clearAndCheck(Behaviour.fast(DictationFakes.READY_GPU).errorOnAudio(DictationFakes.ERROR_SLOW),
-                new FakeRecognizer(DictationFakes.PHONE_WORDS, 300), ClearWhen.RECORDING);
+        clearAndCheck(Behaviour.fast(ServerMessages.READY_GPU).errorOnAudio(ServerMessages.ERROR_SLOW),
+                new FakeRecognizer(FakeRecognizer.PHONE_WORDS, 300), ClearWhen.RECORDING);
     }
 
     @Test public void clearWhileRecordingForLater() throws Exception {

@@ -6,11 +6,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
-import java.nio.file.Files;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** What the exported share target and the camera's file provider may open. */
 public final class ShareUrisTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     private static final String OWN = "dev.wolf.herdrgpui";
 
     @Test public void contentSchemesAreAcceptedCaseInsensitively() {
@@ -37,7 +40,7 @@ public final class ShareUrisTest {
     }
 
     @Test public void captureFilesAreOnePlainNameInsideTheCaptureFolder() throws Exception {
-        File cache = Files.createTempDirectory("cache").toFile();
+        File cache = tmp.newFolder();
         File shot = CaptureFiles.create(cache, 7);
         assertEquals("herdr-camera-7.jpg", shot.getName());
         assertEquals(shot, CaptureFiles.resolve(cache, "herdr-camera-7.jpg"));

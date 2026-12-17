@@ -5,8 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.FakeClock;
 import java.io.File;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -15,10 +15,10 @@ import org.junit.rules.TemporaryFolder;
 public final class ClipStoreKeptTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private final AtomicLong now = new AtomicLong(1_000_000);
+    private final FakeClock clock = new FakeClock(1_000_000);
 
     private ClipStore store() {
-        return new ClipStore(new File(dir.getRoot(), "pending"), now::get);
+        return new ClipStore(new File(dir.getRoot(), "pending"), clock);
     }
 
     private static ClipStore.Recording recording(ClipStore store, int seconds) {
@@ -45,14 +45,14 @@ public final class ClipStoreKeptTest {
     @Test public void aKeptClipIsDeletedAt48HoursByTheNextSessionStartInARunningApp() {
         ClipStore store = store();
         PendingClip kept = recording(store, 1).keepTranscribedOnPhone();
-        now.addAndGet(ClipStore.KEEP_MS - 1);
-        store.record("host/pane", now.get()).discard();
+        clock.advance(ClipStore.KEEP_MS - 1);
+        store.record("host/pane", clock.now()).discard();
         assertEquals("not yet", 1, store.keptClips().size());
-        now.addAndGet(2);
+        clock.advance(2);
         // No restart: the same store, as in an app that stays running for days.
         assertEquals(1, store.keptClips().size());
         assertTrue(store.audio(kept.id).exists());
-        store.record("host/pane", now.get()).discard();
+        store.record("host/pane", clock.now()).discard();
         assertTrue(store.keptClips().isEmpty());
         assertFalse(store.audio(kept.id).exists());
         assertTrue("gone after a restart too", store().keptClips().isEmpty());
@@ -60,7 +60,7 @@ public final class ClipStoreKeptTest {
 
     @Test public void anExpiredKeptClipIsDeletedOnLoad() {
         PendingClip kept = recording(store(), 1).keepTranscribedOnPhone();
-        now.addAndGet(ClipStore.KEEP_MS + 1);
+        clock.advance(ClipStore.KEEP_MS + 1);
         ClipStore again = store();
         assertTrue(again.keptClips().isEmpty());
         assertFalse(again.audio(kept.id).exists());
@@ -75,7 +75,7 @@ public final class ClipStoreKeptTest {
             PendingDictations pending = new PendingDictations(store, (c, f) -> {
                 throw new java.io.IOException("not under test");
             }, worker, Runnable::run);
-            now.addAndGet(ClipStore.KEEP_MS + 1);
+            clock.advance(ClipStore.KEEP_MS + 1);
             assertTrue(store.audio(kept.id).exists());
             pending.pass();
             assertFalse(store.audio(kept.id).exists());

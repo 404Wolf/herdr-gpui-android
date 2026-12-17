@@ -77,15 +77,15 @@ public final class DictationTokenTest {
 
     @Test public void aHeldMessageWaitsForItsDictationAndHoldsItsPaneBack() {
         Outbox outbox = outbox();
-        Outbox.Message waiting = HeldFixtures.add(outbox, "h", "p", "please " + DictationToken.of(ID), 0);
-        HeldFixtures.add(outbox, "h", "p", "after it", 0);
-        HeldFixtures.add(outbox, "h", "q", "other pane", 0);
-        assertTrue(HeldFixtures.shown(outbox, "h", "p").get(0).awaitsDictation);
-        assertEquals("other pane", outbox.offer(HeldFixtures.live("h", "q")).text);
-        assertNull("p waits for its dictation", outbox.offer(HeldFixtures.live("h", "p")));
+        Outbox.Message waiting = Messages.add(outbox, "h", "p", "please " + DictationToken.of(ID), 0);
+        Messages.add(outbox, "h", "p", "after it", 0);
+        Messages.add(outbox, "h", "q", "other pane", 0);
+        assertTrue(Messages.shown(outbox, "h", "p").get(0).awaitsDictation);
+        assertEquals("other pane", outbox.offer(Targets.live("h", "q")).text);
+        assertNull("p waits for its dictation", outbox.offer(Targets.live("h", "p")));
         assertFalse(outbox.fillDictation(OTHER, "x"));
         assertTrue(outbox.fillDictation(ID, "run the tests"));
-        Outbox.Message next = outbox.offer(HeldFixtures.live("h", "p"));
+        Outbox.Message next = outbox.offer(Targets.live("h", "p"));
         assertEquals(waiting.id, next.id);
         assertEquals("please run the tests", next.text);
         assertFalse(next.awaitsDictation);
@@ -93,14 +93,14 @@ public final class DictationTokenTest {
 
     @Test public void aFilledMessageSurvivesARestartAndAnEmptyOneIsDropped() {
         Outbox outbox = outbox();
-        HeldFixtures.add(outbox, "h", "p", DictationToken.of(ID), 0);
-        HeldFixtures.add(outbox, "h", "p", "a " + DictationToken.of(OTHER), 0);
+        Messages.add(outbox, "h", "p", DictationToken.of(ID), 0);
+        Messages.add(outbox, "h", "p", "a " + DictationToken.of(OTHER), 0);
         assertTrue(outbox.fillDictation(ID, "  "));
         assertTrue(outbox.fillDictation(OTHER, "b"));
         assertTrue(outbox.save());
         Outbox again = new Outbox(new File(dir.getRoot(), Outbox.FILE_NAME));
         again.load();
         assertEquals(1, again.size());
-        assertEquals("a b", again.offer(HeldFixtures.live("h", "p")).text);
+        assertEquals("a b", again.offer(Targets.live("h", "p")).text);
     }
 }

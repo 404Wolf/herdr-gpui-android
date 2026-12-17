@@ -9,7 +9,7 @@ import org.junit.Test;
 
 /** PR-F: referenced files are read only when the live terminal cannot notice, and each rarely. */
 public final class RefPlannerTest {
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
+    private static final MachineKey A = Machines.of("a");
 
     private static RefPlanner.Now at(long ms) {
         return new RefPlanner.Now(ms, true, true, true, false, 0);

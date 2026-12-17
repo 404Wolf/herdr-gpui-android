@@ -25,8 +25,8 @@ import org.junit.rules.TemporaryFolder;
 public final class PinsTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
-    private static final MachineKey B = MachineKey.of("core-b", "SHA256:host-b");
+    private static final MachineKey A = Machines.of("a");
+    private static final MachineKey B = Machines.of("b");
     private static final String INC = "0123456789abcdef";
     private static final String INC2 = "fedcba9876543210";
 
@@ -139,12 +139,12 @@ public final class PinsTest {
 
     @Test public void verifyDemandsTheSameMachineAndTheSameTerminal() throws Exception {
         Pins.Key k = key(A, "t5", 7);
-        assertEquals(Pins.Verify.GO, Pins.verify(k, "core-a", "SHA256:host-a", list("t5", 7L, INC)));
-        assertEquals(Pins.Verify.WRONG_MACHINE, Pins.verify(k, "core-a", "SHA256:other", list("t5", 7L, INC)));
-        assertEquals(Pins.Verify.WRONG_MACHINE, Pins.verify(k, "core-b", "SHA256:host-a", list("t5", 7L, INC)));
-        assertEquals(Pins.Verify.ENDED, Pins.verify(k, "core-a", "SHA256:host-a", list("t6", 7L, INC)));
-        assertEquals(Pins.Verify.ENDED, Pins.verify(k, "core-a", "SHA256:host-a", list("t5", 8L, INC)));
-        assertEquals(Pins.Verify.NOT_LISTED_YET, Pins.verify(k, "core-a", "SHA256:host-a", null));
+        assertEquals(Pins.Verify.GO, Pins.verify(k, A.core, A.hostKey, list("t5", 7L, INC)));
+        assertEquals(Pins.Verify.WRONG_MACHINE, Pins.verify(k, A.core, "SHA256:other", list("t5", 7L, INC)));
+        assertEquals(Pins.Verify.WRONG_MACHINE, Pins.verify(k, B.core, A.hostKey, list("t5", 7L, INC)));
+        assertEquals(Pins.Verify.ENDED, Pins.verify(k, A.core, A.hostKey, list("t6", 7L, INC)));
+        assertEquals(Pins.Verify.ENDED, Pins.verify(k, A.core, A.hostKey, list("t5", 8L, INC)));
+        assertEquals(Pins.Verify.NOT_LISTED_YET, Pins.verify(k, A.core, A.hostKey, null));
     }
 
     // ---- states, from what is already known ----

@@ -1,5 +1,6 @@
 package dev.herdr.android;
 
+import static dev.herdr.android.Machines.MACRO;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -23,9 +24,6 @@ import org.junit.rules.TemporaryFolder;
 public final class ReconfirmBindingTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey MACRO = MachineKey.of("024fdee722d4c37364d1c785e88f40b8",
-            "SHA256:A0pfzyx/dGvoAHppqp0uwgQl7Ek3agUSrijJC7/n8zQ");
-
     private MachineBindings fresh() {
         MachineBindings bindings = new MachineBindings(new File(dir.getRoot(), MachineBindings.FILE_NAME));
         bindings.load();
@@ -45,7 +43,7 @@ public final class ReconfirmBindingTest {
     }
 
     private static Outbox.Target serverTarget(String session, String pane) {
-        return new Outbox.Target(MACRO, "server", "Server", session, pane, 7L, "deacon", "");
+        return Targets.on(MACRO).profile("server", "Server").session(session).pane(pane).created(7L).label("deacon").build();
     }
 
     @Test public void staleBindingUnderAnotherSession_isRefusedThenReconfirmable() {

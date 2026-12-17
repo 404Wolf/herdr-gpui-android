@@ -10,7 +10,7 @@ import org.junit.Test;
 /** §3.7: the one queue groups every held message by computer, then by pane (E4, E12). */
 public final class HeldWordsTest {
     private static Outbox.Message m(String id, String host, String pane) {
-        return new Outbox.Message(id, HeldFixtures.target(host, pane), id, HeldFixtures.at(1), Outbox.State.PENDING,
+        return new Outbox.Message(id, Targets.pane(host, pane), id, Messages.at(1), Outbox.State.PENDING,
                 null, false, 0, "");
     }
 

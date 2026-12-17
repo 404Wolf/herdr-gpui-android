@@ -6,15 +6,18 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** Home's cached last view: what is kept, what is refused, and that it reads back whole. */
 public final class HomeCacheTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     private static JSONObject poll() throws Exception {
         return new JSONObject()
                 .put("state", "ready")
@@ -59,7 +62,7 @@ public final class HomeCacheTest {
     }
 
     @Test public void writeReplacesTheFileWhole() throws Exception {
-        File dir = Files.createTempDirectory("home-cache").toFile();
+        File dir = tmp.newFolder();
         File file = new File(dir, HomeCache.FILE_NAME);
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
         entries.put("laptop", new HomeCache.Entry(poll(), "", false));

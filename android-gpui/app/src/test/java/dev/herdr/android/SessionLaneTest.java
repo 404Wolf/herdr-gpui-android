@@ -1,5 +1,6 @@
 package dev.herdr.android;
 
+import static dev.herdr.android.Machines.MACRO;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -18,9 +19,6 @@ import org.junit.rules.TemporaryFolder;
 public final class SessionLaneTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey MACRO = MachineKey.of("024fdee722d4c37364d1c785e88f40b8",
-            "SHA256:A0pfzyx/dGvoAHppqp0uwgQl7Ek3agUSrijJC7/n8zQ");
-
     private Outbox fresh() {
         Outbox outbox = new Outbox(new File(dir.getRoot(), "outbox.json"));
         outbox.load();
@@ -28,7 +26,7 @@ public final class SessionLaneTest {
     }
 
     private static Outbox.Target target(String profile, String name, String session) {
-        return new Outbox.Target(MACRO, profile, name, session, "t1b6", 7L, "deacon", "");
+        return Targets.on(MACRO).profile(profile, name).session(session).pane("t1b6").created(7L).label("deacon").build();
     }
 
     @Test public void anotherSessionsOlderMessageNeverHoldsThisSessionsLane() {

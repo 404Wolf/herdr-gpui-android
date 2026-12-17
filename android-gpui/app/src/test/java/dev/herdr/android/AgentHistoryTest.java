@@ -17,7 +17,7 @@ import org.junit.rules.TemporaryFolder;
 /** factory-9zz.12: a full-screen agent's transcript is its own session file, not its screen. */
 public final class AgentHistoryTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
+    private static final MachineKey A = Machines.of("a");
     private static final String INC = "0123456789abcdef";
     private static final String SESSION = "01a1f1fe-268f-7ce3-9547-c422c66af57b";
 

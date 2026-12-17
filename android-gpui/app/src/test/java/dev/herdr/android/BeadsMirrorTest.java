@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.FakeClock;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -17,10 +18,14 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.zip.GZIPOutputStream;
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** The whole-store beads mirror, the panel's reads through the engine, and its files (synthetic beads). */
 public final class BeadsMirrorTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     static final String EXPORT = "{\"id\":\"demo-1\",\"title\":\"Epic\",\"status\":\"open\",\"issue_type\":\"epic\"}\n"
             + "{\"id\":\"demo-1.1\",\"title\":\"Grey one\",\"status\":\"open\",\"description\":\"Do the thing\","
             + "\"dependencies\":[{\"issue_id\":\"demo-1.1\",\"depends_on_id\":\"demo-1\",\"type\":\"parent-child\"}],"
@@ -165,9 +170,9 @@ public final class BeadsMirrorTest {
     }
 
     @Test public void filesKeepEachKeyApartAndStayInTheBudget() throws Exception {
-        File dir = Files.createTempDirectory("sync").toFile();
-        long[] now = {OfflineBudget.GONE_MS * 2};
-        SyncFiles files = new SyncFiles(dir, 4096, 0, () -> now[0], () -> Long.MAX_VALUE);
+        File dir = tmp.newFolder();
+        FakeClock clock = new FakeClock(OfflineBudget.GONE_MS * 2);
+        SyncFiles files = new SyncFiles(dir, 4096, 0, clock, () -> Long.MAX_VALUE);
         SyncEngine.Key a = new SyncEngine.Key(SyncEngineTest.A, SyncEngine.Kind.DOC, "x");
         SyncEngine.Key b = new SyncEngine.Key(SyncEngineTest.B, SyncEngine.Kind.DOC, "x");
         files.save(a, new SyncEngine.Entry("A's doc", "1:2", 5, "server", SyncEngine.Entry.State.FRESH, null, 3));
@@ -185,13 +190,13 @@ public final class BeadsMirrorTest {
         StringBuilder big = new StringBuilder();
         while (big.length() < 3950) big.append("x");
         SyncEngine.Key c = new SyncEngine.Key(SyncEngineTest.A, SyncEngine.Kind.DOC, "big");
-        assertTrue(fa.setLastModified(now[0] - 20_000));
-        assertTrue(fb.setLastModified(now[0] - 10_000));
+        assertTrue(fa.setLastModified(clock.now() - 20_000));
+        assertTrue(fb.setLastModified(clock.now() - 10_000));
         files.save(c, new SyncEngine.Entry(big.toString(), "", 6, "server", SyncEngine.Entry.State.FRESH, null, 4));
         assertNotNull(files.load(c));
         assertNull("evicted for room", files.load(a));
         // Nothing is written under the free-space floor.
-        SyncFiles full = new SyncFiles(dir, 1 << 20, 100, () -> now[0], () -> 99);
+        SyncFiles full = new SyncFiles(dir, 1 << 20, 100, clock, () -> 99);
         SyncEngine.Key d = new SyncEngine.Key(SyncEngineTest.A, SyncEngine.Kind.DOC, "d");
         full.save(d, new SyncEngine.Entry("doc", "", 7, "", SyncEngine.Entry.State.FRESH, null, 5));
         assertNull(full.load(d));
@@ -204,7 +209,7 @@ public final class BeadsMirrorTest {
         MachineKey live = PanelSync.keyFor(null, true, "h1");
         assertTrue(PanelSync.isLiveOnly(live));
         assertFalse(PanelSync.isLiveOnly(SyncEngineTest.A));
-        File dir = Files.createTempDirectory("sync").toFile();
+        File dir = tmp.newFolder();
         SyncFiles files = new SyncFiles(dir, 1 << 20, 0, System::currentTimeMillis, () -> Long.MAX_VALUE);
         SyncEngine.Key key = new SyncEngine.Key(live, SyncEngine.Kind.DOC, "x");
         files.save(key, new SyncEngine.Entry("doc", "", 5, "", SyncEngine.Entry.State.FRESH, null, 1));

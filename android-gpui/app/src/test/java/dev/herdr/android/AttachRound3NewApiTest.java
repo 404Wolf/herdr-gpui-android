@@ -8,10 +8,14 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** Round 3 scenarios that need the new host-scoped draft, generation-bound share and per-URI grant APIs. */
 public final class AttachRound3NewApiTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     @Test public void aPathCommittedForOneHostsT1NeverLoadsOrSendsUnderAnotherHostsT1() {
         ComposerDrafts drafts = new ComposerDrafts();
         drafts.setHost("hostA", "revision-a", encoded -> true);
@@ -83,8 +87,8 @@ public final class AttachRound3NewApiTest {
     }
 
     @Test public void aConfirmationTakesOnlyTheFilesOfItsOwnShare() throws Exception {
-        File a = File.createTempFile("share", ".bin");
-        File b = File.createTempFile("share", ".bin");
+        File a = tmp.newFile("a.bin");
+        File b = tmp.newFile("b.bin");
         SharedImages.discard();
         SharedImages.offer(new ArrayList<>(Arrays.asList(a)), 0, 100);
         int older = SharedImages.generation();

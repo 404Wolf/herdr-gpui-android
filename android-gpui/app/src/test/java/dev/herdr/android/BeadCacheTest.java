@@ -6,16 +6,19 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
-import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** A bead's plan and comments, kept so it opens at once, and who works on it (synthetic). */
 public final class BeadCacheTest {
+    @Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
     private static final String READ = "\u001e[{\"id\":\"x-1\",\"title\":\"Fix\",\"status\":\"open\",\"comment_count\":1}]\n\u001d[]\n"
             + "\u001cabc fresh\n\u001fok\n\n\u0007\n\u001d[{\"author\":\"wolf\",\"text\":\"Ship it\"}]\n\u001fok\n";
 
@@ -34,7 +37,7 @@ public final class BeadCacheTest {
     }
 
     @Test public void keptReadsSurviveARestartAndStayBounded() throws Exception {
-        File dir = Files.createTempDirectory("beads").toFile();
+        File dir = tmp.newFolder();
         File file = new File(dir, BeadCache.FILE_NAME);
         BeadCache cache = new BeadCache(file);
         String key = BeadCache.key("host", "factory", "x-1");
@@ -99,7 +102,7 @@ public final class BeadCacheTest {
             listing.append("]\n\u001f0\n");
         }
         assertTrue("as big as server's listing", listing.length() > 170_000);
-        File dir = Files.createTempDirectory("beads").toFile();
+        File dir = tmp.newFolder();
         File file = new File(dir, BeadCache.FILE_NAME);
         String key = BeadCache.storesKey("host");
         new BeadCache(file).put(key, new BeadCache.Entry(listing.toString(), 5_000, ""), Runnable::run);

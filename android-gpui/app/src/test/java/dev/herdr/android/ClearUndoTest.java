@@ -73,12 +73,12 @@ public final class ClearUndoTest {
         }
 
         Outbox.Message add(String text) {
-            return HeldFixtures.add(courier, "h", "t1", text);
+            return Messages.add(courier, "h", "t1", text);
         }
 
         List<String> queue() {
             List<String> out = new ArrayList<>();
-            for (Outbox.Message m : HeldFixtures.shown(courier.outbox(), "h", "t1")) out.add(m.text);
+            for (Outbox.Message m : Messages.shown(courier.outbox(), "h", "t1")) out.add(m.text);
             return out;
         }
 
@@ -102,7 +102,7 @@ public final class ClearUndoTest {
         @Override public void restoreDraft(ComposerDrafts.Draft draft) { drafts.restoreDraft(draft); }
 
         @Override public List<String> clearable() {
-            return courier.outbox().clearable(HeldFixtures.machine("h"), "h", drafts.pane(), now());
+            return courier.outbox().clearable(Machines.of("h"), "h", drafts.pane(), now());
         }
 
         @Override public String messageText(String id) { return courier.outbox().text(id); }
@@ -157,7 +157,7 @@ public final class ClearUndoTest {
         @Override public boolean outboxLoaded() { return courier.outbox().loaded(); }
 
         @Override public List<Outbox.Cleared> clearedMessages(long now) {
-            return courier.outbox().clearedOn(HeldFixtures.machine("h"), "h", now);
+            return courier.outbox().clearedOn(Machines.of("h"), "h", now);
         }
 
         @Override public List<String> liveTexts() {
@@ -235,7 +235,7 @@ public final class ClearUndoTest {
         Outbox.Message s = w.add("going");
         w.add("one");
         w.add("unsure");
-        assertTrue(w.courier.outbox().claim(s.id, HeldFixtures.live("h", "t1"), s.text, now(), false));
+        assertTrue(w.courier.outbox().claim(s.id, Targets.live("h", "t1"), s.text, now(), false));
         ClearUndo clear = new ClearUndo(w);
         long t = now();
         clear.tap(T1, true, t);
@@ -314,10 +314,10 @@ public final class ClearUndoTest {
         clear.tap(T1, true, t);
         w.drafts.switchTo("t2");
         w.drafts.edit("on t2");
-        HeldFixtures.add(w.courier, "h", "t2", "x");
+        Messages.add(w.courier, "h", "t2", "x");
         clear.tap(T2, true, t + 100);
         assertEquals("a second tap elsewhere is not the queue's", ClearUndo.Level.DRAFT, clear.level());
-        assertEquals(1, HeldFixtures.shown(w.courier.outbox(), "h", "t2").size());
+        assertEquals(1, Messages.shown(w.courier.outbox(), "h", "t2").size());
         assertTrue(clear.undo(T2, t + 200));
         assertEquals("on t2", w.drafts.text());
     }
@@ -384,7 +384,7 @@ public final class ClearUndoTest {
         r.w.drafts.setHost("h");
         assertTrue("the owning pane keeps the undo across restart", r.c.open(T1, now()));
         assertTrue("nothing cleared is shown", r.w.queue().isEmpty());
-        assertNull("or sent", r.w.courier.outbox().offer(HeldFixtures.live("h", "t1")));
+        assertNull("or sent", r.w.courier.outbox().offer(Targets.live("h", "t1")));
         assertTrue(r.c.undo(T1, now()));
         assertEquals("my draft", r.w.drafts.text());
         assertEquals(Arrays.asList("first", "second"), r.w.queue());
@@ -419,11 +419,11 @@ public final class ClearUndoTest {
     @Test public void aMessageTheSenderPickedBeforeTheClearIsNotSentAfterIt() {
         World w = new World();
         Outbox.Message m = w.add("must not send");
-        Outbox.Message picked = w.courier.outbox().offer(HeldFixtures.live("h", "t1"));
+        Outbox.Message picked = w.courier.outbox().offer(Targets.live("h", "t1"));
         assertEquals(m.id, picked.id);
         new ClearUndo(w).tap(T1, false, now());
-        assertNull(w.courier.outbox().offer(HeldFixtures.live("h", "t1")));
-        assertFalse("the sender's pick is refused at dispatch", w.courier.outbox().claim(picked.id, HeldFixtures.live("h", "t1"), picked.text, now(), false));
+        assertNull(w.courier.outbox().offer(Targets.live("h", "t1")));
+        assertFalse("the sender's pick is refused at dispatch", w.courier.outbox().claim(picked.id, Targets.live("h", "t1"), picked.text, now(), false));
     }
 
     // ---- killed in the middle (finding 3) ----
@@ -443,7 +443,7 @@ public final class ClearUndoTest {
         }
         Restarted r = w.restart();
         assertTrue("the cleared message is not shown", r.w.queue().isEmpty());
-        assertNull("or sent", r.w.courier.outbox().offer(HeldFixtures.live("h", "t1")));
+        assertNull("or sent", r.w.courier.outbox().offer(Targets.live("h", "t1")));
         assertTrue("its recording stays held", r.w.clips.held.contains("q1"));
         assertTrue("the undo is on offer", r.c.open(now()));
         assertTrue(r.c.undo(T1, now()));

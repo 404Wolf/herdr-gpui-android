@@ -4,7 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.PendingClip;
-import java.lang.reflect.Constructor;
+import dev.herdr.android.dictation.PendingClips;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -18,11 +18,8 @@ import org.junit.Test;
 public final class DictationRowsTest {
     private static final int WIDE = 100;
 
-    private static PendingClip clip(String id) throws Exception {
-        Constructor<PendingClip> c = PendingClip.class.getDeclaredConstructor(
-                String.class, String.class, long.class, long.class);
-        c.setAccessible(true);
-        return c.newInstance(id, "t1", 1L, 12_000L);
+    private static PendingClip clip(String id) {
+        return PendingClips.of(id, "t1", 1L, 12_000L);
     }
 
     private static Outbox.Message msg(String id, String text) {

@@ -4,8 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import dev.herdr.android.testing.Goldens;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -22,10 +21,7 @@ import org.junit.Test;
  */
 public final class ProjectModelTest {
     private static JSONObject fixture() throws Exception {
-        try (InputStream in = ProjectModelTest.class.getClassLoader().getResourceAsStream("project-model-cases.json")) {
-            assertNotNull("project-model-cases.json is on the test classpath", in);
-            return new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-        }
+        return Goldens.load("project-model-cases.json");
     }
 
     private static String window(ProjectModel.Window w) throws Exception {

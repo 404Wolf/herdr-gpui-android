@@ -5,7 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.herdr.android.dictation.PendingClip;
-import java.lang.reflect.Constructor;
+import dev.herdr.android.dictation.PendingClips;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -16,7 +16,7 @@ public final class QueueViewTest {
     private static final int WIDE = 100, COVER = 52;
 
     private static Outbox.Message msg(String id, String pane, String text, Outbox.State state, boolean unused) {
-        return new Outbox.Message(id, HeldFixtures.target("h", pane), text, HeldFixtures.at(1), state,
+        return new Outbox.Message(id, Targets.pane("h", pane), text, Messages.at(1), state,
                 state == Outbox.State.NEEDS_YOU ? Outbox.Reason.UNSURE : null, false, 0, "");
     }
 
@@ -24,11 +24,8 @@ public final class QueueViewTest {
         return new Outbox.Message(id, "h", pane, text, Outbox.State.NEEDS_YOU, Outbox.Reason.GONE);
     }
 
-    private static PendingClip clip(String id) throws Exception {
-        Constructor<PendingClip> c = PendingClip.class.getDeclaredConstructor(
-                String.class, String.class, long.class, long.class);
-        c.setAccessible(true);
-        return c.newInstance(id, "t1", 1L, 12_000L);
+    private static PendingClip clip(String id) {
+        return PendingClips.of(id, "t1", 1L, 12_000L);
     }
 
     private static String states(List<QueueView.Row> rows) {

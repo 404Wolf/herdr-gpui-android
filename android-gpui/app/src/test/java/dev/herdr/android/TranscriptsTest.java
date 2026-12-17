@@ -27,8 +27,8 @@ import org.junit.rules.TemporaryFolder;
 public final class TranscriptsTest {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = MachineKey.of("core-a", "SHA256:host-a");
-    private static final MachineKey B = MachineKey.of("core-b", "SHA256:host-b");
+    private static final MachineKey A = Machines.of("a");
+    private static final MachineKey B = Machines.of("b");
     private static final String INC = "0123456789abcdef";
     private static final String INC2 = "fedcba9876543210";
 
@@ -193,7 +193,7 @@ public final class TranscriptsTest {
         Transcripts store = store();
         TranscriptKey key = TranscriptKey.of(A, "t5", 7L, INC);
         // A stage-2 file: one header line with no "screen", then the text.
-        String header = "{\"v\":1,\"core\":\"core-a\",\"hostkey\":\"SHA256:host-a\",\"address\":\"t5\","
+        String header = "{\"v\":1,\"core\":\"core-a\",\"hostkey\":\"SHA256:key-a\",\"address\":\"t5\","
                 + "\"created_ms\":7,\"incarnation\":\"" + INC + "\",\"as_of_ms\":1000,\"truncated\":false}";
         File legacy = store.file(key);
         assertTrue(legacy.getParentFile().isDirectory() || legacy.getParentFile().mkdirs());

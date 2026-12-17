@@ -19,15 +19,15 @@ import org.junit.rules.TemporaryFolder;
 public final class Review52Test {
     @Rule public final TemporaryFolder dir = new TemporaryFolder();
 
-    private static final MachineKey A = HeldFixtures.machine("A");
-    private static final MachineKey B = HeldFixtures.machine("B");
+    private static final MachineKey A = Machines.of("A");
+    private static final MachineKey B = Machines.of("B");
 
     private File file() {
         return new File(dir.getRoot(), Outbox.FILE_NAME);
     }
 
     private static Outbox.Target target(MachineKey machine, String profile, String session, String pane) {
-        return new Outbox.Target(machine, profile, "computer " + profile, session, pane, 7L, "", "");
+        return Targets.on(machine).profile(profile, "computer " + profile).session(session).pane(pane).created(7L).build();
     }
 
     // ---- 1: the first Send must never overwrite a queue the startup load has not read yet ----
@@ -35,14 +35,14 @@ public final class Review52Test {
     @Test public void p2_1_aSendBeforeTheStartupLoadKeepsTheQueueAlreadyOnDisk() {
         Outbox before = new Outbox(file());
         before.load();
-        assertNotNull(before.add("old", target(A, "p", "s", "t1"), "held earlier", HeldFixtures.at(1)));
+        assertNotNull(before.add("old", target(A, "p", "s", "t1"), "held earlier", Messages.at(1)));
         assertTrue(before.save());
         // The courier's loader has not run yet: its executor holds it.
         List<Runnable> later = new ArrayList<>();
         OutboxCourier courier = new OutboxCourier(file(), later::add, (h, a, t) -> {
             throw new AssertionError("nothing is typed");
         });
-        assertNotNull(courier.add("new", target(A, "p", "s", "t1"), "typed now", HeldFixtures.at(2)));
+        assertNotNull(courier.add("new", target(A, "p", "s", "t1"), "typed now", Messages.at(2)));
         for (Runnable r : later) r.run();
         Outbox after = new Outbox(file());
         after.load();
@@ -58,8 +58,8 @@ public final class Review52Test {
     @Test public void p2_2_clearOnARepointedProfileLeavesThePreviousMachinesRows() {
         Outbox outbox = new Outbox(file());
         outbox.load();
-        Outbox.Message onA = outbox.add("a", target(A, "p", "s", "t1"), "for A", HeldFixtures.at(1));
-        Outbox.Message onB = outbox.add("b", target(B, "p", "s", "t1"), "for B", HeldFixtures.at(2));
+        Outbox.Message onA = outbox.add("a", target(A, "p", "s", "t1"), "for A", Messages.at(1));
+        Outbox.Message onB = outbox.add("b", target(B, "p", "s", "t1"), "for B", Messages.at(2));
         // The profile now reaches B: its pane shows B's row only, and Clear takes only that.
         assertEquals(Collections.singletonList(onB.id), outbox.clearable(B, "p", "t1", 3));
         assertEquals(Collections.singletonList(onB.id), outbox.clearAll(B, "p", "t1", 100, 3));
@@ -82,7 +82,7 @@ public final class Review52Test {
             @Override public boolean commitDraft(SendHandoff.Record r) { return true; }
 
             @Override public boolean holdMessage(SendHandoff.Record r) {
-                return outbox.add(r.id, target(A, "h", "s", "t1"), r.text, HeldFixtures.at(1)) != null && outbox.save();
+                return outbox.add(r.id, target(A, "h", "s", "t1"), r.text, Messages.at(1)) != null && outbox.save();
             }
 
             @Override public boolean clearDraft(SendHandoff.Record r) { return false; }
@@ -131,7 +131,7 @@ public final class Review52Test {
         outbox.load();
         assertTrue(bindings.bind("orig", "r", "offA", "original", A, outbox.all()).bound());
         Outbox.Message row = outbox.add("m", target(A, "orig", "offA", "t1"), "held for the original",
-                HeldFixtures.at(1));
+                Messages.at(1));
         // 64 other revisions later the original binding has aged out of the store...
         for (int i = 0; i < MachineBindings.MAX_BINDINGS + 1; i++) {
             bindings.bind("other" + i, "r", "s" + i, "other " + i, MachineKey.of("core" + i, "key" + i), outbox.all());
@@ -150,7 +150,7 @@ public final class Review52Test {
         MachineBindings bindings = new MachineBindings(new File(dir.getRoot(), MachineBindings.FILE_NAME));
         bindings.load();
         List<Outbox.Message> held = Collections.singletonList(new Outbox.Message("m", target(A, "orig", "offA", "t1"),
-                "x", HeldFixtures.at(1), Outbox.State.PENDING, null, false, 0, ""));
+                "x", Messages.at(1), Outbox.State.PENDING, null, false, 0, ""));
         MachineBindings.Binding copy = bindings.bind("copy", "r", "offCopy", "copied", A, held);
         assertFalse(copy.bound());
         assertEquals("computer orig", copy.refusedBy);
