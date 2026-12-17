@@ -93,7 +93,7 @@ final class FilePager extends FrameLayout {
             FileDocument doc = document;
             String child = doc == null ? null : doc.child(row);
             if (child == null || openTerminal == null || openThrough == null) return;
-            trail.push(new Step(openTerminal, openThrough, doc, list.getFirstVisiblePosition()));
+            trail.enter(new Step(openTerminal, openThrough, doc, list.getFirstVisiblePosition()));
             read(openTerminal, child, 0, openThrough);
         });
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -156,9 +156,8 @@ final class FilePager extends FrameLayout {
         }
     }
 
-    /** Folders walked into from the one first opened; bounded so a deep walk cannot grow it without end. */
-    private final java.util.ArrayDeque<Step> trail = new java.util.ArrayDeque<>();
-    private static final int TRAIL_MAX = 32;
+    /** Folders walked into from the one first opened. */
+    private final FileTrail<Step> trail = new FileTrail<>();
     /** The terminal and reader of what is open, for a folder's entries. */
     private String openTerminal;
     private BiFunction<String, String, String> openThrough;
@@ -169,7 +168,7 @@ final class FilePager extends FrameLayout {
      */
     boolean back() {
         if (!shown) return false;
-        Step step = trail.poll();
+        Step step = trail.back();
         if (step == null) return hide();
         ++request;
         openTerminal = step.terminal;
@@ -180,7 +179,6 @@ final class FilePager extends FrameLayout {
     }
 
     private void read(String terminal, String path, int line, BiFunction<String, String, String> through) {
-        while (trail.size() > TRAIL_MAX) trail.removeLast();
         openTerminal = terminal;
         openThrough = through;
         final int ticket = ++request;

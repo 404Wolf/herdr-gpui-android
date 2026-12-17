@@ -107,6 +107,14 @@ public final class RefFilesTest {
         assertFalse(wide.getBoolean("last"));
     }
 
+    @Test public void aFolderListingIsReadLiveAndNeverKept() throws JSONException {
+        RefFiles store = store();
+        String listing = new JSONObject().put("queued", true).put("path", "/w/docs").put("folder", true)
+                .put("entries", new org.json.JSONArray()).toString();
+        assertFalse(store.save(A, "t5", "/w/docs", listing, 1_000));
+        assertNull(store.open(A, "t5", "/w/docs", 2_000));
+    }
+
     @Test public void anOlderReadNeverReplacesANewerCopy() throws JSONException {
         RefFiles store = store();
         assertTrue(store.save(A, "t5", "/a.md", read("/a.md", "new", 1, true), 2_000));

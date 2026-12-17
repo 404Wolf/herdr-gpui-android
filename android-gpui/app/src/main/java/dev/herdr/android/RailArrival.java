@@ -1,5 +1,7 @@
 package dev.herdr.android;
 
+import java.util.function.Function;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -43,6 +45,38 @@ final class RailArrival {
     String refusal(String machine) {
         String who = name.isEmpty() ? "That terminal" : name;
         return who + " isn't on " + (machine == null || machine.isEmpty() ? "that computer" : machine) + " any more";
+    }
+
+    /**
+     * The one rail tap waiting for its machine's first own list. Any thread: the lock covers only
+     * publishing a tap and taking it, so the poll never waits on a tap's cache read, and a tap
+     * published between the poll's look and its clear can no longer be cleared unseen.
+     */
+    static final class Waiting {
+        private RailArrival arriving;
+
+        /**
+         * A tap on terminal {@code paneId} of machine {@code hostId}: the id to switch with now.
+         * A live (mirrored) row, or a tap that names no terminal, switches with it directly. A
+         * cached row (read from {@code cachedPanes}, named by {@code cachedName}) switches with
+         * null and waits, replacing any earlier tap that was waiting.
+         */
+        String tap(String hostId, String paneId, boolean mirrored, Supplier<JSONArray> cachedPanes,
+                Function<JSONArray, String> cachedName) {
+            if (mirrored || paneId == null || paneId.isEmpty()) return paneId;
+            JSONArray panes = cachedPanes.get();
+            RailArrival next = new RailArrival(hostId, paneId, createdOf(panes, paneId), cachedName.apply(panes));
+            synchronized (this) { arriving = next; }
+            return null;
+        }
+
+        /** {@code hostId}'s first own list is here: the tap that waited for it, once; else null. */
+        synchronized RailArrival arrived(String hostId) {
+            if (arriving == null || hostId == null || !hostId.equals(arriving.hostId)) return null;
+            RailArrival arrival = arriving;
+            arriving = null;
+            return arrival;
+        }
     }
 
     private static JSONObject pane(JSONArray panes, String paneId) {

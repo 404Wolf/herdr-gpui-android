@@ -3,10 +3,10 @@
 Each test is a script that `scripts/emu-test.sh` runs against a disposable API 34 emulator inside a
 Slurm `android` job (see `android-gpui/scripts/README.md` for the runner and `smoke.sh`).
 
-## pr48.sh: keyboard hide, stop-and-send, cancel, offline
+## keyboard-dictation.sh: keyboard hide, stop-and-send, cancel, offline
 
 ```sh
-lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/pr48.sh
+lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/keyboard-dictation.sh
 ```
 
 Everything runs inside the job. The `android-emu` shell supplies a scratch `herdr-core` (`hc`, built
@@ -51,7 +51,7 @@ Results are in `<dir>/emu-out/run.*/`:
 
 `ui.py` is stdlib-only: it finds nodes in a `uiautomator dump`, reads the renderer's column count
 from logcat and measures how much of a screenshot band is one flat colour (a blank region). Its
-parsers can be tried on any saved `ui.xml` or PNG without an emulator. The selectors in `pr48.sh`
+parsers can be tried on any saved `ui.xml` or PNG without an emulator. The selectors in `keyboard-dictation.sh`
 are the app's content descriptions; change them there when a control's words change.
 
 ### What this harness does not prove
@@ -77,13 +77,13 @@ are the app's content descriptions; change them there when a control's words cha
 - **Cleanup.** Early setup failures can leave the scratch directory behind; Slurm's cgroup teardown
   is what stops surviving processes.
 
-## offline-s2.sh: offline transcripts (stage 2 of the offline design)
+## offline-transcripts.sh: offline transcripts (stage 2 of the offline design)
 
 ```sh
-lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/offline-s2.sh
+lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/offline-transcripts.sh
 ```
 
-Same fixtures as `pr48.sh` (scratch core and sshd in the job, a provisioned host at `10.0.2.2`, the
+Same fixtures as `keyboard-dictation.sh` (scratch core and sshd in the job, a provisioned host at `10.0.2.2`, the
 device key authorized through the UI), with a core built with `guarded-send.patch` so it offers
 `read-bounded` and `incarnation` (checked first: `core-features`). Agent A prints 300 numbered lines.
 
@@ -105,7 +105,7 @@ core down (Home then has no agents to open).
 lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/offline-scroll.sh
 ```
 
-The same scratch host as `offline-s2.sh`, with a full-screen fake agent (`agent-f`: the alternate
+The same scratch host as `offline-transcripts.sh`, with a full-screen fake agent (`agent-f`: the alternate
 screen with mouse reporting, as Claude Code and Codex draw) and a main-screen shell (`shell-a`, 200
 lines). Airplane mode is the emulator's own (`cmd connectivity airplane-mode`). The checks:
 

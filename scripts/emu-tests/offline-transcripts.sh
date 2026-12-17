@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stage 2 of the phone offline design (offline transcripts) on the job's emulator.
-#   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/offline-s2.sh
+# Offline transcripts (stage 2 of the phone offline design) on the job's emulator.
+#   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/offline-transcripts.sh
 # Needs the android-emu shell's scratch herdr-core to offer read-bounded and incarnation (the
 # guarded-send patch); the setup checks that first. A scratch core and sshd run in the job, the app
 # connects at 10.0.2.2, reads agent A's transcript while live, then the host is cut and the
@@ -104,7 +104,7 @@ mkdir -p "$work/home" "$work/run" "$work/ssh"
 cat > "$work/env.sh" << ENV
 export HOME=$work/home XDG_RUNTIME_DIR=$work/run XDG_CONFIG_HOME=$work/home/.config
 export XDG_STATE_HOME=$work/home/.local/state XDG_DATA_HOME=$work/home/.local/share
-export XDG_CACHE_HOME=$work/home/.cache HC_SESSION=offs2 TMPDIR=$work/run SHELL=$(command -v sh) TERM=xterm-256color
+export XDG_CACHE_HOME=$work/home/.cache HC_SESSION=offtr TMPDIR=$work/run SHELL=$(command -v sh) TERM=xterm-256color
 export PATH='$PATH'
 unset HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_NAME HC_SOCKET
 ENV
@@ -173,7 +173,7 @@ pkg=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$EMU_APK" | sed -n 
 [[ -n "$pkg" ]] || { record setup FAIL "no package name"; exit 1; }
 fp=$(ssh-keygen -lf "$work/ssh/host.pub" | awk '{print $2}')
 cat > "$work/hosts.json" << JSON
-{"format": "remote-for-herdr-hosts", "version": 1, "hosts": [{"transport": "tcp", "host": "10.0.2.2", "port": $SSH_PORT, "endpoint_id": "", "endpoint_ticket": "", "relay_url": "", "username": "$(id -un)", "session": "offs2", "expected_fingerprint": "$fp", "name": "offs2host", "shortcuts": "", "quickCommands": []}]}
+{"format": "remote-for-herdr-hosts", "version": 1, "hosts": [{"transport": "tcp", "host": "10.0.2.2", "port": $SSH_PORT, "endpoint_id": "", "endpoint_ticket": "", "relay_url": "", "username": "$(id -un)", "session": "offtr", "expected_fingerprint": "$fp", "name": "offtrhost", "shortcuts": "", "quickCommands": []}]}
 JSON
 cat > "$work/settings.json" << JSON
 {"format":"remote-for-herdr-settings","version":1,"capturable":true}
@@ -271,8 +271,8 @@ record device-key PASS "authorized"
 
 # ---- connect and open agent A ----
 open_agent() { # name
-    tap_ui "Computer offs2host" 40 || return 1
-    tap_ui 'offs2host.* agents?' 15 || true   # the machine entry connects it
+    tap_ui "Computer offtrhost" 40 || return 1
+    tap_ui 'offtrhost.* agents?' 15 || true   # the machine entry connects it
     quiet 6
     # "Other agents" is folded at first.
     find_ui "$1" > /dev/null 2>&1 || tap_ui 'Other agents' 15 || true

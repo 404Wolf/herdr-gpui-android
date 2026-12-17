@@ -1,5 +1,8 @@
 package dev.herdr.android;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 /**
  * How often the rail's mirrors of other machines read their lists (factory
  * audit, PR 8, the Java side). With a machine connected and more than one
@@ -26,5 +29,54 @@ final class HostSampling {
     /** The wait before a mirror's next read. */
     static long every(boolean shown) {
         return shown ? SHOWN_MS : HIDDEN_MS;
+    }
+
+    /**
+     * When a mirror reads next: {@code shown}'s interval from {@code now}, half a second early so
+     * the sampler's own tick never makes it skip a turn.
+     */
+    static long nextPoll(long now, boolean shown) {
+        return now + every(shown) - 500;
+    }
+
+    /** A mirror's poll reply, read. */
+    static final class Reply {
+        enum Kind {
+            /** Nothing changed since the revision asked about: the machine answered. */
+            UNCHANGED,
+            /** The machine's session closed. */
+            CLOSED,
+            /** A new list of the machine's terminals. */
+            LISTED,
+            /** No terminals listed: the mirror keeps what it had. */
+            EMPTY
+        }
+
+        final Kind kind;
+        /** LISTED: the machine's lists and their revision. */
+        final JSONArray panes, workspaces, tabs;
+        final long revision;
+
+        private Reply(Kind kind, JSONArray panes, JSONArray workspaces, JSONArray tabs, long revision) {
+            this.kind = kind;
+            this.panes = panes;
+            this.workspaces = workspaces;
+            this.tabs = tabs;
+            this.revision = revision;
+        }
+
+        static Reply read(JSONObject state) {
+            if (state.optBoolean("unchanged", false)) return new Reply(Kind.UNCHANGED, null, null, null, 0);
+            if ("closed".equals(state.optString("state"))) return new Reply(Kind.CLOSED, null, null, null, 0);
+            JSONArray panes = state.optJSONArray("panes");
+            if (panes == null || panes.length() == 0) return new Reply(Kind.EMPTY, null, null, null, 0);
+            return new Reply(Kind.LISTED, panes, state.optJSONArray("workspaces"), state.optJSONArray("tabs"),
+                    state.optLong("token", state.optLong("revision", 0)));
+        }
+
+        /** Only a machine the rail shows rebuilds it; a hidden one's new list waits for its picker. */
+        boolean rebuildsRail(boolean shown) {
+            return kind == Kind.LISTED && shown;
+        }
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# PR #48 (hide keyboard, stop-and-send, cancel, offline black region) on the job's emulator.
-#   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/pr48.sh
+# Keyboard hide, dictation stop-and-send and cancel, and the offline black region, on the job's emulator.
+#   lease-run --kind android --outputs <dir> -- scripts/emu-test.sh scripts/emu-tests/keyboard-dictation.sh
 # Runs entirely inside the job: a scratch herdr-core and sshd from the android-emu shell, the app
 # connecting to them at 10.0.2.2, a fake dictation server. Screenshots and summary.tsv (name,
 # PASS|FAIL|SKIP, detail) go to $EMU_OUT; the exit status is 1 if any check FAILed.
@@ -153,7 +153,7 @@ mkdir -p "$work/home" "$work/run" "$work/ssh"
 cat > "$work/env.sh" << ENV
 export HOME=$work/home XDG_RUNTIME_DIR=$work/run XDG_CONFIG_HOME=$work/home/.config
 export XDG_STATE_HOME=$work/home/.local/state XDG_DATA_HOME=$work/home/.local/share
-export XDG_CACHE_HOME=$work/home/.cache HC_SESSION=pr48 TMPDIR=$work/run SHELL=$(command -v sh) TERM=xterm-256color
+export XDG_CACHE_HOME=$work/home/.cache HC_SESSION=kbdict TMPDIR=$work/run SHELL=$(command -v sh) TERM=xterm-256color
 export PATH='$PATH'
 unset HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_NAME HC_SOCKET
 ENV
@@ -245,7 +245,7 @@ pkg=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$EMU_APK" | sed -n 
 [[ -n "$pkg" ]] || { record setup FAIL "no package name"; exit 1; }
 fp=$(ssh-keygen -lf "$work/ssh/host.pub" | awk '{print $2}')
 cat > "$work/hosts.json" << JSON
-{"format": "remote-for-herdr-hosts", "version": 1, "hosts": [{"transport": "tcp", "host": "10.0.2.2", "port": $SSH_PORT, "endpoint_id": "", "endpoint_ticket": "", "relay_url": "", "username": "$(id -un)", "session": "pr48", "expected_fingerprint": "$fp", "name": "pr48host", "shortcuts": "", "quickCommands": []}]}
+{"format": "remote-for-herdr-hosts", "version": 1, "hosts": [{"transport": "tcp", "host": "10.0.2.2", "port": $SSH_PORT, "endpoint_id": "", "endpoint_ticket": "", "relay_url": "", "username": "$(id -un)", "session": "kbdict", "expected_fingerprint": "$fp", "name": "kbhost", "shortcuts": "", "quickCommands": []}]}
 JSON
 cat > "$work/settings.json" << JSON
 {"format":"remote-for-herdr-settings","version":1,"capturable":true,"dictationUrl":"ws://127.0.0.1:$DICT_PORT/v1/dictate"}
@@ -345,8 +345,8 @@ record device-key PASS "authorized"
 # ---- connect and open agent A, then switch to B (this saves A's grid) ----
 launch
 open_agent() { # name
-    tap_ui "Computer pr48host" 40 || return 1
-    tap_ui 'pr48host.* agents?' 15 || true   # the machine entry connects it
+    tap_ui "Computer kbhost" 40 || return 1
+    tap_ui 'kbhost.* agents?' 15 || true   # the machine entry connects it
     quiet 6
     # "Other agents" is folded at first.
     find_ui "$1" > /dev/null 2>&1 || tap_ui 'Other agents' 15 || true
