@@ -23,11 +23,6 @@ final class MoreMenu {
     /** The connected machine's aswap accounts (UsageView). */
     static final int USAGE = 7;
 
-    /** Every order, top to bottom as the menu shows them. */
-    static int[] all() {
-        return new int[] {PANES, HOSTS, VIEW, SESSION, CLOSE, GESTURES, ATTACH, USAGE};
-    }
-
     /** One entry of the menu: where it sits, its words and its icon (0: none). Its id is its ordinal plus one. */
     enum Item {
         VIEW(MoreMenu.VIEW, "View options", R.drawable.ic_bar_view),

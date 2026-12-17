@@ -95,6 +95,8 @@ public final class AgentNamesTest {
         assertEquals("needs you", AgentNames.stateWords("idle", "question"));
         assertEquals("working", AgentNames.stateWords("working", ""));
         assertEquals("state unknown", AgentNames.stateWords("", ""));
+        assertEquals("state unknown", AgentNames.stateWords("unknown", ""));
+        assertEquals("state unknown", AgentNames.stateWords(null, ""));
     }
 
     @Test public void membersCarryTheirNameTaskAndHelperFromTheView() throws Exception {
@@ -119,6 +121,14 @@ public final class AgentNamesTest {
         assertEquals("✳ Claude Code", AgentNames.crumbTitle("✳ Claude Code", members, "t20"));
         assertEquals("vim", AgentNames.crumbTitle("vim", members, "t21"));
         assertEquals("vim", AgentNames.crumbTitle("vim", java.util.Collections.<FleetTree.Member>emptyList(), "t19"));
+        // Two agents of one name: the crumb tells them apart as their rows do, by folder; the one
+        // on screen found wherever it is in the list.
+        FleetTree.Member a = agent("t1", "worker", "", "", ""), b = agent("t2", "worker", "", "", "");
+        a.cwd = "/w/factory-phone-rail";
+        b.cwd = "/w/factory-phone-usage";
+        AgentNames.disambiguate(Arrays.asList(a, b));
+        assertEquals("worker · factory-phone-usage", AgentNames.crumbTitle("✳ Claude Code", Arrays.asList(bare, a, b), "t2"));
+        assertEquals("worker · factory-phone-rail", AgentNames.crumbTitle("✳ Claude Code", Arrays.asList(bare, b, a), "t1"));
     }
 
     @Test public void aRowsMarkIsOnlyTheFoldedNeedAndItsStateIsSaidInWords() {
@@ -150,6 +160,9 @@ public final class AgentNamesTest {
         String crumb = SourceText.body(SourceText.of("GpuiTerminalActivity"), "updateCrumb");
         assertTrue(crumb.contains("        title = AgentNames.crumbTitle(title, rail.railMembers, current.paneId);\n"
                 + "        String named = "));
+        // The crumb draws that title (no id in its place).
+        assertTrue(crumb.contains("        if (!title.isEmpty()) parts.add(RailTree.withoutSpace(title, spaceLabel));\n"));
+        assertEquals("host, repo, space and title, nothing else", 4, crumb.split("parts\\.add\\(", -1).length - 1);
         String row = SourceText.body(SourceText.of("RailController"), "updateRailPaneRow");
         assertTrue(row.contains("String state = AgentNames.rowMark(bubbled);\n"
                 + "        if (!state.contentEquals(holder.state.getText())) holder.state.setText(state);"));
