@@ -20,11 +20,14 @@ public final class PaneKindTest {
         assertEquals("a wrapper's name", PaneKind.AGENT, PaneKind.of(row("antigravity", "aswap")));
     }
 
-    @Test public void onlyAShellRunningWithoutALabelIsAShell() throws Exception {
+    @Test public void aShellIsProvenByItsProgramOrAShellLabel() throws Exception {
         assertEquals(PaneKind.SHELL, PaneKind.of(row("", "zsh")));
         assertEquals("a login shell", PaneKind.SHELL, PaneKind.of(row("", "-bash")));
         assertEquals(PaneKind.SHELL, PaneKind.of(row("", "/run/current-system/sw/bin/fish")));
         assertEquals("a shell's name as the label", PaneKind.SHELL, PaneKind.of(row("zsh", "zsh")));
+        assertEquals("a shell label on a core that does not report the program", PaneKind.SHELL,
+                PaneKind.of(row("shell", null)));
+        assertEquals(PaneKind.SHELL, PaneKind.of(row("Bash", "")));
     }
 
     @Test public void aMissingLabelAloneProvesNothing() throws Exception {

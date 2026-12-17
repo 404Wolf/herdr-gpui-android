@@ -8,14 +8,15 @@ import java.util.Set;
 import org.json.JSONObject;
 
 /**
- * What runs in the pane on screen, as far as its row in the core's pane list proves it. Only a
- * row with no agent label whose foreground program is a shell proves a shell: a missing label
- * alone does not, since an agent's label is cleared and set again around its sessions.
+ * What runs in the pane on screen, as far as its row in the core's pane list proves it. A shell
+ * needs positive evidence: a label naming a shell, or no agent label with a shell as the
+ * foreground program. A missing label alone proves nothing, since an agent's label is cleared
+ * and set again around its sessions.
  */
 public enum PaneKind {
     /** The row carries an agent label ({@code agent.kind}: claude, codex, ...). */
     AGENT,
-    /** No agent label, and the foreground program is a shell; or a raw SSH shell. */
+    /** A label naming a shell, or no agent label and a shell as the foreground program; or a raw SSH shell. */
     SHELL,
     /**
      * No agent label, and the foreground program is something else or is not reported (an
@@ -31,8 +32,10 @@ public enum PaneKind {
     /** The pane's row as the core's list gives it ({@code kind}, {@code program}); null: no row. */
     public static PaneKind of(JSONObject row) {
         if (row == null) return UNKNOWN;
-        if (isAgentLabel(row.optString("kind", "").toLowerCase(Locale.ROOT))) return AGENT;
-        return SHELLS.contains(programName(row.optString("program", ""))) ? SHELL : UNLABELLED;
+        String label = row.optString("kind", "").toLowerCase(Locale.ROOT);
+        if (isAgentLabel(label)) return AGENT;
+        return SHELLS.contains(label) || SHELLS.contains(programName(row.optString("program", "")))
+                ? SHELL : UNLABELLED;
     }
 
     /** Whether an {@code agent.kind} label (lowercase) names an agent: set, and not a shell's name. */

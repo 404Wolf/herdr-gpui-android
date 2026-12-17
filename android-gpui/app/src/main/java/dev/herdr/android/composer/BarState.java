@@ -9,65 +9,77 @@ package dev.herdr.android.composer;
  * often briefly unproven: the list is missing on a reconnect or an offline stand-in, the pane
  * picked runs ahead of the core's attach, and an agent's label is cleared and set again around
  * its sessions. So typing in the composer always keeps the quick buttons, an unproven kind
- * keeps the last proven one for the same pane, and only a shell proven on the pane the core
- * attached, from this connection's own list, ends typing.
+ * keeps the last proven one for the same pane, and only proof on the pane the core attached,
+ * from this connection's own list, ends typing: of a shell on the pane typing began on, or of
+ * anything but an agent on another pane (typing does not follow a switch to one that is not
+ * known to be an agent).
  */
 public final class BarState {
     /**
-     * What the activity saw of the pane on screen: its kind, the core's boot id (empty until
-     * this connection's first ready poll), and whether it is proof: the core attached this very
-     * pane, and the row is from this connection's own list (not one inherited or cached).
+     * What the activity saw of the pane input goes to: its kind, the core's id (empty until this
+     * connection's first ready poll), and whether it is proof: the core attached this very pane,
+     * and the row is from this connection's own list (not one inherited or cached).
+     *
+     * <p>The core id is the hello's persistent {@code core.id}, which the wire calls boot_id: a
+     * different one is another core, but it stays the same across a daemon restart, so it says
+     * nothing of how fresh a list is.
      */
     public static final class Seen {
         final PaneKind kind;
-        final String boot;
+        final String core;
         final boolean confirmed;
 
-        public Seen(PaneKind kind, String boot, boolean confirmed) {
+        public Seen(PaneKind kind, String core, boolean confirmed) {
             this.kind = kind;
-            this.boot = boot == null ? "" : boot;
+            this.core = core == null ? "" : core;
             this.confirmed = confirmed;
         }
     }
 
     private String host = "";
     private String revision = "";
-    /** The core's boot the proven kind belongs to; empty: not known yet. */
-    private String boot = "";
+    /** The core the proven kind belongs to ({@link Seen#core}); empty: not known yet. */
+    private String core = "";
     private String pane = "";
     private PaneKind kind = PaneKind.UNKNOWN;
     /** The last kind proven for this pane (AGENT or SHELL), else UNKNOWN. */
     private PaneKind proven = PaneKind.UNKNOWN;
     private boolean typing;
+    /** Typing began on this pane, or went on past proof of it: not a pane switched to while typing. */
+    private boolean typedHere;
     private boolean keysToggled;
     private boolean covered;
 
     /**
-     * The pane on screen, or what it runs, changed. A pane id means the same pane only on the
-     * same host profile and connection revision, and the same core boot once both are known.
-     * True when typing ended here because the pane is proven a shell: the caller puts the
-     * keyboard away.
+     * The pane input goes to, or what it runs, changed. A pane id means the same pane only on
+     * the same host profile and connection revision, and the same core once both are known.
+     * True when typing ended here: the caller puts the keyboard away.
      */
     public boolean pane(String hostId, String connectionRevision, String paneId, Seen seen) {
         String onHost = hostId == null ? "" : hostId;
         String at = connectionRevision == null ? "" : connectionRevision;
         String id = paneId == null ? "" : paneId;
-        boolean otherCore = !seen.boot.isEmpty() && !boot.isEmpty() && !seen.boot.equals(boot);
+        boolean otherCore = !seen.core.isEmpty() && !core.isEmpty() && !seen.core.equals(core);
         if (!onHost.equals(host) || !at.equals(revision) || !id.equals(pane) || otherCore) {
             host = onHost;
             revision = at;
             pane = id;
-            boot = "";
+            core = "";
             proven = PaneKind.UNKNOWN;
+            typedHere = false;
             keysToggled = false;
         }
-        if (!seen.boot.isEmpty()) boot = seen.boot;
+        if (!seen.core.isEmpty()) core = seen.core;
         // An unproven row still shows an agent's composer (offline, its drafts go to the
         // outbox), but never proves a shell.
         kind = seen.confirmed || seen.kind != PaneKind.SHELL ? seen.kind : PaneKind.UNLABELLED;
-        if (!seen.confirmed || (seen.kind != PaneKind.AGENT && seen.kind != PaneKind.SHELL)) return false;
-        proven = seen.kind;
-        return seen.kind == PaneKind.SHELL && stopTyping();
+        if (!seen.confirmed) return false;
+        if (seen.kind == PaneKind.AGENT || seen.kind == PaneKind.SHELL) proven = seen.kind;
+        // Switched to while typing, and attached: unless it is an agent, the draft is not for it.
+        boolean ends = seen.kind == PaneKind.SHELL || (!typedHere && seen.kind != PaneKind.AGENT);
+        if (ends) return stopTyping();
+        typedHere = typing;
+        return false;
     }
 
     /** Typing into the draft may start (or goes on): false where the composer is not offered. */
@@ -75,6 +87,7 @@ public final class BarState {
         if (typing) return true;
         if (cluster() != BarLayout.Cluster.QUICK) return false;
         typing = true;
+        typedHere = true;
         keysToggled = false;
         return true;
     }

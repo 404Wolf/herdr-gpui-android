@@ -7,6 +7,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.util.HashMap;
+import java.util.Map;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -16,7 +18,8 @@ import org.junit.Test;
  * A true return from {@link BarState#pane} is the composer's cue to put the keyboard away.
  */
 public final class BarStateScenarioTest {
-    private static final String BOOT = "boot-a";
+    /** The core's id (the wire's boot_id). */
+    private static final String BOOT = "core-a";
     private final BarState bar = new BarState();
 
     private static JSONObject row(String label, String program) throws Exception {
@@ -35,6 +38,46 @@ public final class BarStateScenarioTest {
 
     private BarLayout.Cluster cluster() {
         return bar.layout(false).cluster;
+    }
+
+    /**
+     * A ready connection to host h as the activity polls it: the pane shown (a pick moves it at
+     * once), the {@link PanePick} reconciling it with the core's replies, and the core's own
+     * list. {@link #look} is the composer's refresh: input goes where the pick says, and the
+     * sighting is proof only of the pane the core attached.
+     */
+    private final class Link {
+        final PanePick pick = new PanePick();
+        final Map<String, JSONObject> rows = new HashMap<>();
+        String shown;
+        long now = 1_000;
+
+        Link(String attached) {
+            shown = attached;
+            full(attached);
+        }
+
+        void pickPane(String pane) {
+            shown = pane;
+            pick.ask(pane, now);
+        }
+
+        /** A full reply: the core's focused, attached pane. */
+        void full(String corePane) {
+            shown = pick.polled(shown, corePane, true, now);
+        }
+
+        /** A reply that says nothing moved: read in full only when a pick is due. */
+        void compact(String corePane) {
+            if (pick.due(corePane, now)) full(corePane);
+        }
+
+        /** The composer's refresh; true: the keyboard is put away. */
+        boolean look() {
+            PanePick.Target target = pick.target(shown);
+            return bar.pane("h", "r1", target.pane,
+                    new BarState.Seen(PaneKind.of(rows.get(target.pane)), BOOT, target.attached));
+        }
     }
 
     @Test public void anAgentsLabelLostAndBackWhileTypingKeepsTypingThenAProvenShellEndsIt() throws Exception {
@@ -81,18 +124,66 @@ public final class BarStateScenarioTest {
         assertFalse("no draft where no composer shows", bar.startTyping());
     }
 
-    @Test public void aQueuedPickOfAShellIsNoProofUntilTheCoreAttachesIt() throws Exception {
-        confirmed("t1", row("claude", "claude"));
-        bar.startTyping();
-        assertFalse("picked, not attached: the keyboard stays", unproven("t2", row("", "zsh"), BOOT));
+    @Test public void aRefusedPickLapsesOnQuietRepliesAndInputStaysOnTheAttachedAgent() throws Exception {
+        Link link = new Link("t1");
+        link.rows.put("t1", row("claude", "claude"));
+        link.rows.put("t2", row("", "zsh"));
+        link.look();
+        assertTrue(bar.startTyping());
+        link.pickPane("t2");
+        assertFalse("picked, not attached: the keyboard stays", link.look());
+        assertEquals("input stays on the pane still drawn", "t1", link.pick.target(link.shown).pane);
         assertTrue(bar.typing());
         assertEquals(QUICK, cluster());
-        // The attach is refused: the core stays on the agent.
-        assertFalse(confirmed("t1", row("claude", "claude")));
+        // The core refuses: it stays on t1 and its replies say nothing moved.
+        link.now += 1_000;
+        link.compact("t1");
+        assertEquals("the pick waits", "t2", link.shown);
+        link.now += PanePick.WAIT_MS;
+        link.compact("t1");
+        assertEquals("the wait is over: the core's pane is shown again", "t1", link.shown);
+        assertFalse(link.look());
         assertTrue(bar.typing());
         // Picked again, and this time the core attaches it.
-        unproven("t2", row("", "zsh"), BOOT);
-        assertTrue("the keyboard is put away", confirmed("t2", row("", "zsh")));
+        link.pickPane("t2");
+        link.look();
+        link.now += 200;
+        link.full("t2");
+        assertTrue("the keyboard is put away", link.look());
+        assertEquals(SHELL_KEYS, cluster());
+    }
+
+    @Test public void aConfirmedSwitchWhileTypingKeepsTheDraftOnlyForAnAgent() throws Exception {
+        Link link = new Link("t1");
+        link.rows.put("t1", row("claude", null));
+        link.rows.put("t2", row("codex", null));
+        link.rows.put("t3", row("", null));
+        link.look();
+        assertTrue(bar.startTyping());
+        // An older core reports no programs: the same pane losing its label keeps the draft.
+        link.rows.put("t1", row("", null));
+        assertFalse(link.look());
+        assertTrue(bar.typing());
+        link.rows.put("t1", row("claude", null));
+        link.pickPane("t2");
+        link.full("t2");
+        assertFalse("another agent: typing goes on", link.look());
+        assertTrue(bar.typing());
+        link.rows.put("t2", row("", null));
+        assertFalse("and survives its label going", link.look());
+        // A switch to a pane nothing says is an agent ends it.
+        link.pickPane("t3");
+        assertFalse(link.look());
+        link.full("t3");
+        assertTrue("the keyboard is put away", link.look());
+        assertFalse(bar.typing());
+        assertEquals("a pane never seen as an agent keeps the keys it always had", SHELL_KEYS, cluster());
+    }
+
+    @Test public void aShellLabelProvesAShellOnACoreThatDoesNotReportPrograms() throws Exception {
+        confirmed("t1", row("claude", null));
+        bar.startTyping();
+        assertTrue("the keyboard is put away", confirmed("t1", row("shell", null)));
         assertEquals(SHELL_KEYS, cluster());
     }
 
@@ -122,8 +213,8 @@ public final class BarStateScenarioTest {
         assertEquals("reconnecting, the core not known yet", QUICK, cluster());
         unproven("t1", null, BOOT);
         assertEquals("the same core", QUICK, cluster());
-        unproven("t1", null, "boot-b");
-        assertEquals("the core restarted: its t1 is another terminal", NONE, cluster());
+        unproven("t1", null, "core-b");
+        assertEquals("another core: its t1 is another terminal", NONE, cluster());
     }
 
     @Test public void aRawShellConnectionHasTheShellsKeys() {
