@@ -41,9 +41,17 @@ public final class CoverPageTest {
         assertFalse("mostly vertical: the page scrolls", WorkPanelLayout.coverPageClaims(40, 30, slop, () -> false));
         assertTrue("just past 1.5 times the vertical", WorkPanelLayout.coverPageClaims(46, 30, slop, () -> false));
         assertFalse("a selection handle's drag", WorkPanelLayout.coverPageClaims(40, 0, slop, () -> true));
-        assertFalse("the selection is asked last", WorkPanelLayout.coverPageClaims(5, 0, slop, () -> {
-            throw new AssertionError("not asked within the slop");
-        }));
+        // Exactly at a bound is not past it.
+        assertFalse("exactly the slop", WorkPanelLayout.coverPageClaims(16, 0, slop, () -> false));
+        assertFalse("exactly 1.5 times the vertical", WorkPanelLayout.coverPageClaims(45, 30, slop, () -> false));
+        assertFalse("mostly upward: the page scrolls", WorkPanelLayout.coverPageClaims(40, -30, slop, () -> false));
+        // The selection is asked last: never for a drag the geometry already refuses.
+        java.util.function.BooleanSupplier never = () -> {
+            throw new AssertionError("the selection was asked before the geometry refused");
+        };
+        assertFalse("within the slop", WorkPanelLayout.coverPageClaims(5, 0, slop, never));
+        assertFalse("past the slop, mostly vertical", WorkPanelLayout.coverPageClaims(40, 30, slop, never));
+        assertFalse("past the slop, mostly upward", WorkPanelLayout.coverPageClaims(40, -30, slop, never));
     }
 
     // Source-text pin: docs/source-pins.md, "panel". Wiring, needs a device test.
@@ -57,7 +65,12 @@ public final class CoverPageTest {
         String panel = SourceText.of("WorkPanel");
         // The page's own dismiss: cover only, rightward past the slop, never over a selection.
         assertTrue(panel.contains("if (!onCover || !shown) return false;"));
-        assertTrue(panel.contains("WorkPanelLayout.coverPageClaims(dx, dy, slop, () -> SelectableText.anySelected(body))"));
+        // A claim starts the page's own drag; anything else leaves the touch to what it scrolls.
+        assertTrue(panel.contains("if (WorkPanelLayout.coverPageClaims(dx, dy, slop, () -> SelectableText.anySelected(body))) {\n"
+                + "                        dragging = true;\n"
+                + "                        return true;\n"
+                + "                    }\n"
+                + "                    return false;"));
         assertTrue(panel.contains("getScaledTouchSlop()"));
         assertTrue(panel.contains("host.coverSettled(WorkPanelLayout.coverOpens(visible, speed.getXVelocity() / density()));"));
         // Folding keeps the tab's scroll.
