@@ -16,6 +16,12 @@ import java.util.function.LongPredicate;
  * session to stop, and its thread (runtime, transport, resolver) ends later; the lifetime ends
  * when {@code exited} says that thread has ended. Handing the session over ({@link #take}) ends
  * it too: the session is the terminal's.
+ *
+ * <p>Degraded mode: {@code exited} gives up after a bound (30 s in the app), and the slot is then
+ * freed with that session's native work still running, logged as such ("still running … its
+ * dial slot is freed"). The cap on sessions at once holds only while native work ends within
+ * that bound; workers wedged past it are not counted, so repeated hangs can exceed it. This is
+ * chosen over blocking every dial behind a worker that may never end.
  */
 final class LinkAttempt {
     final long startedAt;
@@ -107,7 +113,7 @@ final class LinkAttempt {
         Runnable closeIt = () -> {
             try {
                 close.accept(handle);
-                // Bounded by the caller: past its wait the slot is freed all the same.
+                // Bounded by the caller: past its wait the slot is freed all the same (degraded mode).
                 exited.test(handle);
             } finally {
                 release();

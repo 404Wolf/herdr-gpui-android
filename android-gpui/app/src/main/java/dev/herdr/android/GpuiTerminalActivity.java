@@ -1183,11 +1183,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** The most a dial's slot waits for a closed session's native work to end. */
     private static final long NATIVE_EXIT_MS = 30_000;
 
-    /** Waits for session {@code handle}'s native work to end; false (logged) when it is still running. */
+    /**
+     * Waits for session {@code handle}'s native work to end; false (logged) when it is still
+     * running after {@link #NATIVE_EXIT_MS}. That is LinkAttempt's degraded mode: the slot is freed
+     * anyway, so the cap on sessions at once no longer covers that wedged worker.
+     */
     private static boolean awaitNativeExit(long handle) {
         if (RemoteNative.awaitExit(handle, NATIVE_EXIT_MS)) return true;
         android.util.Log.w("herdr-link", "session " + handle + " still running "
-                + NATIVE_EXIT_MS + " ms after its close; its dial slot is freed");
+                + NATIVE_EXIT_MS + " ms after its close; its dial slot is freed (degraded: the dial cap"
+                + " no longer counts it)");
         return false;
     }
 
