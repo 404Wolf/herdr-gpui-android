@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -51,5 +53,23 @@ public final class ShareUrisTest {
         assertFalse(shot.exists());
         shot.getParentFile().delete();
         cache.delete();
+    }
+
+    @Test public void eachUriIsAuthorizedOnItsOwnBeforeItIsOpened() {
+        List<String[]> uris = Arrays.asList(
+                new String[] {"content", "media"}, new String[] {"content", "other"},
+                new String[] {"file", ""}, new String[] {"content", "10@dev.wolf.herdrgpui.capture"});
+        // Only "media" holds the sender's grant; "other" is a content URI the sender was not granted.
+        List<Integer> ok = ShareUris.filter(uris, "dev.wolf.herdrgpui", i -> i == 0);
+        assertEquals(Arrays.asList(0), ok);
+        assertFalse(ShareUris.filter(uris, "dev.wolf.herdrgpui", i -> false).contains(0));
+    }
+
+    @Test public void senderReadableShareDoesNotNeedASeparateGrantForAPublicProvider() {
+        assertEquals("sender authorization must work without an intent-wide grant flag",
+                Arrays.asList(0), ShareUris.filter(Arrays.asList(
+                        new String[] {"content", "public.images"}, new String[] {"content", "herdr.only"},
+                        new String[] {"file", ""}, new String[] {"content", "10@dev.wolf.herdrgpui.capture"}),
+                        "dev.wolf.herdrgpui", i -> i != 1));
     }
 }

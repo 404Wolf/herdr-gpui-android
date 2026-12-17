@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -278,5 +279,130 @@ public final class ComposerDraftsTest {
         drafts.rollback(snap);
         assertEquals("before " + DictationToken.of("c1"), drafts.text());
         assertEquals("", drafts.switchTo("b"));
+    }
+
+    // ---- Drafts are kept per host: an attachment lands in its own host's draft ----
+
+    @Test public void aPathCommittedForOneHostsT1NeverLoadsOrSendsUnderAnotherHostsT1() {
+        ComposerDrafts drafts = new ComposerDrafts();
+        drafts.setHost("hostA", "revision-a", encoded -> true);
+        drafts.switchTo("t1");
+        drafts.appendAttachment("hostA", "revision-a", "t1", java.util.Collections.singletonList("/a/files/t1/herdr-paste-1.png"));
+        drafts.setHost("hostB");
+        drafts.switchTo("t1");
+        assertEquals("B's t1 has its own, empty draft", "", drafts.text());
+        assertEquals(null, drafts.outgoing());
+        drafts.edit("hello from B");
+        drafts.setHost("hostA", "revision-a", encoded -> true);
+        drafts.switchTo("t1");
+        assertEquals("/a/files/t1/herdr-paste-1.png ", drafts.text());
+    }
+
+    @Test public void anAttachmentForAHostNotOnScreenGoesToThatHostsDraft() {
+        ComposerDrafts drafts = new ComposerDrafts();
+        drafts.setHost("hostB");
+        drafts.switchTo("t1");
+        drafts.appendAttachment("hostA", "revision-a", "t1", java.util.Collections.singletonList("/a/herdr-paste-1.png"));
+        assertEquals("", drafts.text());
+        drafts.setHost("hostA", "revision-a", encoded -> true);
+        drafts.switchTo("t1");
+        assertEquals("/a/herdr-paste-1.png ", drafts.text());
+    }
+
+    @Test public void hostScopedDraftsSurviveProcessDeathAndStayApart() {
+        ComposerDrafts first = new ComposerDrafts();
+        first.setHost("hostA", "revision-a", encoded -> true);
+        first.switchTo("t1");
+        first.appendAttachment("hostA", "revision-a", "t1", java.util.Collections.singletonList("/a/herdr-paste-1.png"));
+        first.setHost("hostB");
+        first.switchTo("t1");
+        first.edit("b text");
+        String saved = first.encode();
+        ComposerDrafts second = new ComposerDrafts();
+        second.restore(saved);
+        second.setHost("hostB");
+        second.switchTo("t1");
+        assertEquals("b text", second.text());
+        second.setHost("hostA", "revision-a", encoded -> true);
+        second.switchTo("t1");
+        assertEquals("/a/herdr-paste-1.png ", second.text());
+    }
+
+    @Test public void draftsSavedBeforeThisChangeMigrateToTheHostOnScreenFirst() {
+        // The old store had one draft per pane id and no host.
+        ComposerDrafts drafts = new ComposerDrafts();
+        drafts.restore("{\"t1\":\"old draft\",\"t2\":\"other\"}");
+        java.util.concurrent.atomic.AtomicReference<String> saved = new java.util.concurrent.atomic.AtomicReference<>();
+        drafts.setHost("hostA", "revision-a", encoded -> {
+            saved.set(encoded);
+            return true;
+        });
+        drafts.switchTo("t1");
+        assertEquals("old draft", drafts.text());
+        drafts.setHost("hostB");
+        drafts.switchTo("t1");
+        assertEquals("", drafts.text());
+        // Restart from what migration wrote, without a subsequent edit or save.
+        ComposerDrafts next = new ComposerDrafts();
+        next.restore(saved.get());
+        next.setHost("hostB");
+        next.switchTo("t1");
+        assertEquals("", next.text());
+        next.setHost("hostA", "revision-a", encoded -> true);
+        next.switchTo("t2");
+        assertEquals("other", next.text());
+    }
+
+    @Test public void aRepointedProfileKeepsPlainDraftsAndHidesSavedAttachmentDrafts() throws Exception {
+        SavedRemoteHost original = SavedRemoteHost.create("Host", "tcp", "first.test", 22,
+                "", "", "", "user", "default");
+        SavedRemoteHost other = SavedRemoteHost.create("Host", "tcp", "second.test", 22,
+                "", "", "", "user", "default");
+        List<SavedRemoteHost> saved = new ArrayList<>();
+        saved.add(original);
+        SavedRemoteHost edited = RemoteHostStore.replaceProfile(saved, original, other);
+        assertEquals(original.id, edited.id);
+        assertFalse(original.connectionRevision.equals(edited.connectionRevision));
+
+        ComposerDrafts drafts = new ComposerDrafts();
+        select(drafts, original, "t1");
+        drafts.appendAttachment(original.id, original.connectionRevision, "t1",
+                java.util.Collections.singletonList("/host-a photos/herdr-paste-1.png"));
+        select(drafts, original, "t2");
+        drafts.edit("plain text");
+
+        ComposerDrafts restored = new ComposerDrafts();
+        restored.restore(drafts.encode());
+        assertEquals("'/host-a photos/herdr-paste-1.png' ", select(restored, original, "t1"));
+        assertEquals("plain text", select(restored, edited, "t2"));
+        assertEquals("the old profile's saved attachment must not appear on the new computer",
+                "", select(restored, edited, "t1"));
+        assertEquals("a late completion must not put the old path back", null,
+                restored.appendAttachment(original.id, original.connectionRevision, "t1", java.util.Collections.singletonList("/old.png")));
+    }
+
+    private static String select(ComposerDrafts drafts, SavedRemoteHost host, String pane) {
+        drafts.setHost(host.id, host.connectionRevision, encoded -> true);
+        return drafts.switchTo(pane);
+    }
+
+    private static final String RAW_PATH = "/state & photos/herdr-core/default/files/t1/herdr-paste-123-2.png";
+
+    private static final String PATH = "'" + RAW_PATH + "'";
+
+    @Test public void replacingTheLastAttachmentReleasesTheDraftRevision() {
+        ComposerDrafts drafts = new ComposerDrafts();
+        drafts.setHost("host", "original", encoded -> true);
+        drafts.switchTo("t1");
+        drafts.appendAttachment("host", "original", "t1", java.util.Collections.singletonList(RAW_PATH));
+        drafts.edit("look at " + PATH);
+        assertEquals("original", drafts.draftRevision());
+
+        drafts.edit("a new prompt");
+        assertNull(drafts.draftRevision());
+        ComposerDrafts restored = new ComposerDrafts();
+        restored.restore(drafts.encode());
+        restored.setHost("host", "repointed", encoded -> true);
+        assertEquals("a new prompt", restored.switchTo("t1"));
     }
 }
