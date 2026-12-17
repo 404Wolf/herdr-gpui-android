@@ -754,9 +754,27 @@ final class RailController {
     void openPin(Pins.Pin pin) {
         Connection now;
         synchronized (a.stateLock) { now = a.connection; }
-        PinsRail.Opening opening = PinsRail.opening(pin, now == null ? null : now.machine,
-                now != null && !now.isClosed(), a.currentHostId, a.switchingHost,
-                () -> Pins.verify(pin.key, now.remoteBoot, now.fingerprint, now.panes));
+        PinsRail.Opening opening = PinsRail.opening(pin, new PinsRail.Screen() {
+            @Override public MachineKey machine() {
+                return now == null ? null : now.machine;
+            }
+
+            @Override public boolean switching() {
+                return a.switchingHost;
+            }
+
+            @Override public String profile() {
+                return a.currentHostId;
+            }
+
+            @Override public boolean open() {
+                return now != null && !now.isClosed();
+            }
+
+            @Override public Pins.Verify verify(Pins.Key key) {
+                return Pins.verify(key, now.remoteBoot, now.fingerprint, now.panes);
+            }
+        });
         switch (opening.way) {
             case HERE:
                 a.focusRemotePane(now, pin.key.address);
