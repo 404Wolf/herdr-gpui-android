@@ -67,11 +67,16 @@ fn write_frame(socket: &mut impl Write, channel: u32, kind: u8, bytes: &[u8]) ->
 /// never proof that the core is alive. While a frame is being written,
 /// though, the session cannot read, and no ping can go inside the frame, so
 /// its silence is no verdict then: the time spent in writes does not count
-/// as quiet (`Heard::deaf`). A write is judged on its own progress instead:
-/// one that takes no byte for [`WRITE_STALL`] fails with `TimedOut`, and
-/// each byte taken restarts that wait (taking bytes only suspends the
-/// verdict, it proves nothing). The socket's own write timeout is a short
-/// [`WRITE_SLICE`], so a stall is seen within a slice of its true length.
+/// as quiet (`Heard::deaf`). A write is judged on progress instead: its own,
+/// and the path's as the transport sees it below the local bridge
+/// (`Heard::path_beats`: bytes TCP's kernel takes as the path acknowledges
+/// earlier ones, bytes read, QUIC datagrams). One that sees neither for
+/// [`WRITE_STALL`] fails with `TimedOut`, and either restarts that wait
+/// (progress only suspends the verdict, it proves nothing). Once it has seen
+/// none for [`PROBE_AFTER`], the path is asked for evidence
+/// (`Heard::probe_path`: an SSH keepalive), which an idle but live path then
+/// answers. The socket's own write timeout is a short [`WRITE_SLICE`], so a
+/// stall is seen within a slice of its true length.
 ///
 /// A failed write may have left part of a frame on the stream: the link is
 /// then torn, refuses every later write, and the session ends without its
@@ -100,7 +105,9 @@ impl<S: Write> Write for Link<'_, S> {
             return Ok(0);
         }
         let _deaf = self.heard.deaf();
-        let waiting = Instant::now();
+        let mut waiting = Instant::now();
+        let mut beats = self.heard.path_beats();
+        let mut probed = false;
         let written = loop {
             match self.stream.write(bytes) {
                 Err(error)
@@ -109,8 +116,18 @@ impl<S: Write> Write for Link<'_, S> {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
                     ) =>
                 {
+                    let now = self.heard.path_beats();
+                    if now != beats {
+                        beats = now;
+                        waiting = Instant::now();
+                        probed = false;
+                    }
                     if waiting.elapsed() >= WRITE_STALL {
                         break Err(io::ErrorKind::TimedOut.into());
+                    }
+                    if !probed && waiting.elapsed() >= PROBE_AFTER {
+                        self.heard.probe_path();
+                        probed = true;
                     }
                 }
                 Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
@@ -124,18 +141,23 @@ impl<S: Write> Write for Link<'_, S> {
         self.stream.flush()
     }
 }
-/// How long a write may take no byte before the path counts as dead. A write
-/// that keeps moving, however slowly, is never cut by it.
+/// How long a write may see no progress, its own or the path's, before the
+/// path counts as dead: the 4 s a silent link takes to be dropped (2 s in
+/// doubt, 2 s more: LinkMachine). A write that keeps moving, however slowly,
+/// is never cut by it. The bytes the local bridge takes come in bursts as its
+/// buffers drain, but the path's own progress does not pause on a working
+/// path: on a slow uplink TCP's kernel takes bytes as they are acknowledged.
 ///
-/// 12 s, not the 4 s a silent link takes to be dropped (2 s in doubt, 2 s
-/// more: LinkMachine): the bytes this socket's peer (the local bridge) takes
-/// come in bursts as its own and TCP's buffers drain, so on a slow uplink a
-/// working upload can see several seconds with no local progress. Until the
-/// transport reports its own progress (R2: `TCP_USER_TIMEOUT`, a probe beside
-/// an upload), not cutting a working upload is preferred over finding a path
-/// dead mid-upload sooner. Silence when no write is in progress is still
-/// judged on reads after 2 s. R2 brings this back down.
-const WRITE_STALL: Duration = Duration::from_secs(12);
+/// A path that dies under a write is found this long after its last
+/// evidence. That may be the probe's own request, which TCP's kernel takes,
+/// so at most [`PROBE_AFTER`] more; a dead TCP path then holds data no one
+/// acknowledges, which the kernel ends itself at `TCP_USER_TIMEOUT` (8 s) if
+/// nothing has before.
+const WRITE_STALL: Duration = Duration::from_secs(4);
+/// How long a write may see no progress before the path is asked for
+/// evidence (`Heard::probe_path`): an idle path stalled only on SSH's window
+/// (the core reading slowly) shows none until asked.
+const PROBE_AFTER: Duration = Duration::from_secs(1);
 /// The socket's write timeout: how often a blocked write looks at the clock.
 const WRITE_SLICE: Duration = Duration::from_millis(250);
 /// Answers an action or a file put. A transport failure during it (a write
@@ -4651,6 +4673,32 @@ mod connection_tests {
         })
     }
 
+    /// The phone's network changed: every session hears of it (an Iroh one
+    /// tells its endpoint), and a change while the last is still being told
+    /// is kept for it.
+    #[test]
+    fn a_network_change_reaches_every_session() {
+        let ids = [9_000_201, 9_000_202];
+        let owners = ids.map(|id| {
+            let (commands, _) = mpsc::sync_channel(1);
+            let owner = operation_owner(commands);
+            crate::remote::register_for_test(id, owner.clone());
+            owner
+        });
+        crate::remote::network_changed();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        for owner in &owners {
+            let heard = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(1), owner.heard.moved()).await });
+            assert!(heard.is_ok(), "a session missed the change");
+            let again =
+                runtime.block_on(async { tokio::time::timeout(Duration::from_millis(100), owner.heard.moved()).await });
+            assert!(again.is_err(), "one change was told twice");
+        }
+        for id in ids {
+            crate::remote::close(id);
+        }
+    }
+
     /// A herdr-core for tests: answers the hello with `features`, then every
     /// request with `answer` (method, params, its nth call), logging each to
     /// `log`, until the phone closes or 5 s pass without a request.
@@ -4962,7 +5010,18 @@ mod connection_tests {
         path: Paced<F>,
         len: usize,
     ) -> (Link<'static, Paced<F>>, u64, Result<()>) {
+        write_watched_over(path, len, None)
+    }
+    /// As [`write_watched`], with `pulse` as what the transport sees of the path.
+    fn write_watched_over<F: FnMut(Duration) -> usize>(
+        path: Paced<F>,
+        len: usize,
+        pulse: Option<herdr_remote_transport::Pulse>,
+    ) -> (Link<'static, Paced<F>>, u64, Result<()>) {
         let heard: &'static crate::remote::Heard = Box::leak(Box::default());
+        if let Some(pulse) = pulse {
+            heard.watch_path(pulse);
+        }
         heard.mark();
         let mut link = Link::new(path, heard);
         let writing = std::sync::atomic::AtomicBool::new(true);
@@ -5034,6 +5093,102 @@ mod connection_tests {
         let calls = link.stream.calls;
         assert!(write_frame(&mut link, 2, DATA, b"more").is_err());
         assert_eq!(link.stream.calls, calls, "a torn link wrote again");
+    }
+
+    /// A path the local bridge takes nothing of for twice [`WRITE_STALL`],
+    /// while the transport sees it move (an upload on a slow uplink, its
+    /// buffers draining): the write waits it out and goes.
+    #[test]
+    fn a_write_waits_while_the_path_moves_below_the_bridge() {
+        let blocked = WRITE_STALL * 2;
+        let path = paced(move |at: Duration| if at < blocked { 0 } else { usize::MAX });
+        let pulse = herdr_remote_transport::Pulse::default();
+        let moving = std::sync::atomic::AtomicBool::new(true);
+        let began = Instant::now();
+        let (link, loudest, written) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while moving.load(Ordering::SeqCst) {
+                    pulse.saw(1_400);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            });
+            let done = write_watched_over(path, 64 * 1024, Some(pulse.clone()));
+            moving.store(false, Ordering::SeqCst);
+            done
+        });
+        assert!(written.is_ok(), "{written:?}");
+        assert!(began.elapsed() >= blocked, "{:?}", began.elapsed());
+        assert!(!link.torn);
+        assert!(loudest < 2_000, "a write in progress counted as silence: {loudest} ms");
+    }
+
+    /// Answers each probe of `pulse` with evidence (`answer`) or not, until
+    /// `done`; when each probe came, from `began`.
+    fn answer_probes(
+        pulse: &herdr_remote_transport::Pulse,
+        answer: bool,
+        began: Instant,
+        done: &std::sync::atomic::AtomicBool,
+    ) -> Vec<Duration> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let mut probes = Vec::new();
+        while !done.load(Ordering::SeqCst) {
+            let asked = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_millis(50), pulse.probed()).await.is_ok()
+            });
+            if asked {
+                probes.push(began.elapsed());
+                if answer {
+                    pulse.saw(60);
+                }
+            }
+        }
+        probes
+    }
+
+    /// An idle path the local bridge takes nothing of (SSH's window shut while
+    /// the core reads slowly) shows no progress until asked. After
+    /// [`PROBE_AFTER`] the path is asked, and a live one's answer keeps the
+    /// write going past [`WRITE_STALL`].
+    #[test]
+    fn a_stalled_write_asks_the_path_and_its_answer_keeps_it_going() {
+        let blocked = WRITE_STALL + Duration::from_secs(1);
+        let path = paced(move |at: Duration| if at < blocked { 0 } else { usize::MAX });
+        let pulse = herdr_remote_transport::Pulse::default();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let began = Instant::now();
+        let (probes, (link, _, written)) = std::thread::scope(|scope| {
+            let answering = scope.spawn(|| answer_probes(&pulse, true, began, &done));
+            let wrote = write_watched_over(path, 1024, Some(pulse.clone()));
+            done.store(true, Ordering::SeqCst);
+            (answering.join().unwrap(), wrote)
+        });
+        assert!(written.is_ok(), "{written:?}");
+        assert!(!link.torn);
+        let first = probes.first().copied().expect("the path was never asked");
+        assert!(first >= PROBE_AFTER, "asked before the write had waited: {first:?}");
+        assert!(first < PROBE_AFTER + Duration::from_millis(400), "asked late: {first:?}");
+    }
+
+    /// A path that answers no probe and moves nothing fails the write at
+    /// [`WRITE_STALL`], asked once on the way.
+    #[test]
+    fn a_stalled_write_on_a_path_that_answers_nothing_fails_at_the_stall() {
+        let path = paced(|_| 0);
+        let pulse = herdr_remote_transport::Pulse::default();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let began = Instant::now();
+        let (probes, (link, _, written)) = std::thread::scope(|scope| {
+            let answering = scope.spawn(|| answer_probes(&pulse, false, began, &done));
+            let wrote = write_watched_over(path, 1024, Some(pulse.clone()));
+            done.store(true, Ordering::SeqCst);
+            (answering.join().unwrap(), wrote)
+        });
+        let took = began.elapsed();
+        assert!(matches!(&written, Err(Error::Io(error)) if error.kind() == io::ErrorKind::TimedOut), "{written:?}");
+        assert!(took >= WRITE_STALL && took < WRITE_STALL + Duration::from_millis(500), "{took:?}");
+        assert!(link.torn);
+        assert_eq!(probes.len(), 1, "{probes:?}");
     }
 
     /// As [`operation_against_with`], on a session the test holds (to look at it meanwhile).

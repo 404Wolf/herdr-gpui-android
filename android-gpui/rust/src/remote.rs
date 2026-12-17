@@ -492,6 +492,11 @@ pub(crate) struct Heard {
     probe_answered: AtomicU64,
     /// A terminal polled this session as the one it shows (an adopted one, not a candidate).
     shown: AtomicBool,
+    /// What the transport sees of the path under the session, once its bridge
+    /// is up: a write the local socket takes nothing of goes on while it moves.
+    path: OnceLock<herdr_remote_transport::Pulse>,
+    /// The phone's network changed: an Iroh session's endpoint is told.
+    moved: tokio::sync::Notify,
 }
 impl Default for Heard {
     fn default() -> Self {
@@ -504,10 +509,37 @@ impl Default for Heard {
             probe_asked: AtomicU64::new(0),
             probe_answered: AtomicU64::new(0),
             shown: AtomicBool::new(false),
+            path: OnceLock::new(),
+            moved: tokio::sync::Notify::new(),
         }
     }
 }
 impl Heard {
+    /// The session's bridge is up, and `pulse` is what its transport sees of the path.
+    pub(crate) fn watch_path(&self, pulse: herdr_remote_transport::Pulse) {
+        // Once per session: a later bridge would be another session's.
+        let _ = self.path.set(pulse);
+    }
+    /// Evidence so far that the path moves bytes (`Pulse::beats`), 0 before
+    /// the bridge is up: two readings that differ mean it moved some.
+    pub(crate) fn path_beats(&self) -> u64 {
+        self.path.get().map_or(0, herdr_remote_transport::Pulse::beats)
+    }
+    /// Asks the path for evidence now (`Pulse::probe`).
+    pub(crate) fn probe_path(&self) {
+        if let Some(pulse) = self.path.get() {
+            pulse.probe();
+        }
+    }
+    /// The phone's network changed. One change while the last is still being
+    /// told is kept, not lost.
+    fn network_moved(&self) {
+        self.moved.notify_one();
+    }
+    /// Waits for the next network change (one before this call counts).
+    pub(crate) async fn moved(&self) {
+        self.moved.notified().await;
+    }
     /// The phone asks for proof number `probe` (numbers only grow).
     pub(crate) fn ask_probe(&self, probe: u64) {
         self.probe_asked.fetch_max(probe, Ordering::Relaxed);
@@ -1661,9 +1693,31 @@ fn run(
     ))?;
     let bridge = runtime.block_on(ssh.into_bridge("herdr-core connect"))?;
     let (socket, guard) = bridge.into_parts();
+    owner.heard.watch_path(guard.pulse());
+    // Over Iroh, every network change the phone hears of moves the endpoint to the new path.
+    let watch = guard.network().map(|network| {
+        let watched = owner.clone();
+        runtime.spawn(async move {
+            loop {
+                watched.heard.moved().await;
+                network.changed().await;
+            }
+        })
+    });
     let result = crate::core_session::run(owner, socket, cols, rows, active, commands);
+    if let Some(watch) = watch {
+        watch.abort();
+    }
     runtime.block_on(guard.shutdown());
     result
+}
+
+/// The phone's network changed: every Iroh session moves to the new path.
+/// Android tells only Java of network changes, so Iroh cannot see them itself.
+pub fn network_changed() {
+    for owner in lock(sessions()).values() {
+        owner.heard.network_moved();
+    }
 }
 
 /// The phone wants proof number `probe` that session `id`'s link is alive: a

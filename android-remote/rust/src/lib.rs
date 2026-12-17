@@ -15,7 +15,10 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -26,6 +29,25 @@ use zeroize::Zeroizing;
 pub type Result<T> = std::result::Result<T, Error>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// When each TCP dial of one connection starts. A SYN lost while a tunnel or
+/// a new network converges is retransmitted only after a second; a fresh dial
+/// meanwhile gets through sooner. The first to connect wins.
+const TCP_DIAL_STAGGER: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(400),
+    Duration::from_millis(1200),
+];
+/// The kernel aborts a TCP connection whose sent data stays unacknowledged
+/// this long, so a path that died under a write (or under a [`Pulse`] probe)
+/// ends without waiting for SSH's keepalives (every 10 s, three missed).
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
+/// The most data the kernel holds unsent for a TCP connection. Without a bound
+/// it takes whole buffers at once and then nothing for seconds; with one, it
+/// takes bytes about as fast as the path acknowledges them, so bytes it takes
+/// are evidence the path is moving ([`Pulse`]).
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const TCP_UNSENT_MAX: u32 = 16 * 1024;
 // rustonbsd/iroh-ssh 0.2.12 forwards one bidirectional stream directly to SSH.
 // There is no application header or capability exchange before the SSH banner.
 const IROH_SSH_ALPN: &[u8] = b"/iroh/ssh";
@@ -173,18 +195,32 @@ impl client::Handler for HostKeyHandler {
 }
 
 /// Cancels the underlying socket even when russh owns a background task.
-struct ConnectionGuard(CancellationToken, Option<tokio::task::JoinHandle<()>>);
+struct ConnectionGuard {
+    token: CancellationToken,
+    iroh_close: Option<tokio::task::JoinHandle<()>>,
+    /// Over Iroh, the endpoint, to be told of the phone's network changes.
+    endpoint: Option<Endpoint>,
+    pulse: Pulse,
+}
 impl ConnectionGuard {
+    fn new(token: CancellationToken) -> Self {
+        Self {
+            token,
+            iroh_close: None,
+            endpoint: None,
+            pulse: Pulse::default(),
+        }
+    }
     async fn shutdown(&mut self) {
-        self.0.cancel();
-        if let Some(task) = self.1.take() {
+        self.token.cancel();
+        if let Some(task) = self.iroh_close.take() {
             let _ = task.await;
         }
     }
 }
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        self.0.cancel();
+        self.token.cancel();
         // Detach the Iroh close task so QUIC can drain close packets. Joining or
         // aborting it here would block the UI or strand the remote SSH socket.
     }
@@ -223,6 +259,58 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CancelStream<S> {
         if self.cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Ok(()));
         }
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// Sets up a dialed TCP stream: no Nagle delay, and on Linux and Android a
+/// dead path aborted ([`TCP_USER_TIMEOUT`]) and unsent data bounded
+/// ([`TCP_UNSENT_MAX`]).
+fn tune(stream: &tokio::net::TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        let socket = socket2::SockRef::from(stream);
+        socket.set_tcp_user_timeout(Some(TCP_USER_TIMEOUT))?;
+        socket.set_tcp_notsent_lowat(TCP_UNSENT_MAX)?;
+    }
+    Ok(())
+}
+
+/// A TCP stream that records every byte it reads, and every byte the kernel
+/// takes to send, as evidence in its [`Pulse`].
+struct Counted<S> {
+    stream: S,
+    pulse: Pulse,
+}
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, buf);
+        self.pulse.saw(buf.filled().len() - before);
+        read
+    }
+}
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.stream).poll_write(cx, bytes);
+        if let Poll::Ready(Ok(taken)) = written {
+            self.pulse.saw(taken);
+        }
+        written
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -323,20 +411,30 @@ async fn handshake(
     observed: Arc<Mutex<Option<String>>>,
 ) -> Result<(client::Handle<HostKeyHandler>, ConnectionGuard)> {
     let owned = token.child_token();
-    let mut guard = ConnectionGuard(owned.clone(), None);
+    let mut guard = ConnectionGuard::new(owned.clone());
     let result = bounded(token, CONNECT_TIMEOUT, async {
         let handle = match target.await? {
             DialTarget::Tcp { host, port } => {
-                let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
-                stream.set_nodelay(true)?;
+                let stream = race(&TCP_DIAL_STAGGER, || {
+                    let host = host.clone();
+                    async move { tokio::net::TcpStream::connect((host.as_str(), port)).await }
+                })
+                .await?;
+                tune(&stream)?;
+                let stream = Counted {
+                    stream,
+                    pulse: guard.pulse.clone(),
+                };
                 ssh_handshake(stream, owned, expected, observed).await?
             }
             DialTarget::Iroh { endpoint, address } => {
                 // Fully complete the QUIC handshake; never use replayable 0-RTT.
                 let connection = endpoint.connect(address, IROH_SSH_ALPN).await?;
+                guard.pulse = Pulse::quic(connection.clone());
+                guard.endpoint = Some(endpoint.clone());
                 let lifetime = owned.clone();
                 let closing = connection.clone();
-                guard.1 = Some(tokio::spawn(async move {
+                guard.iroh_close = Some(tokio::spawn(async move {
                     // Own both handles through the whole session/bridge lifetime.
                     lifetime.cancelled().await;
                     closing.close(0u32.into(), b"SSH session closed");
@@ -452,7 +550,7 @@ async fn connect_with_target(
             return Err(error);
         }
     };
-    let authentication = bounded(&guard.0, CONNECT_TIMEOUT, async {
+    let authentication = bounded(&guard.token, CONNECT_TIMEOUT, async {
         let attempted = match &credentials.0 {
             CredentialKind::Password(_) => MethodKind::Password,
             CredentialKind::PrivateKey { .. } => MethodKind::PublicKey,
@@ -518,7 +616,7 @@ impl Session {
     }
 
     pub async fn exec_bounded(&mut self, command: &str, limits: ExecLimits) -> Result<ExecOutput> {
-        let result = bounded(&self.guard.0, limits.timeout, async {
+        let result = bounded(&self.guard.token, limits.timeout, async {
             let mut channel = self.handle.channel_open_session().await?;
             channel.exec(true, command.as_bytes()).await?;
             channel.eof().await?;
@@ -548,14 +646,14 @@ impl Session {
         .await;
         // Failed operations must not leave a remote command running behind the UI.
         if result.is_err() {
-            self.guard.0.cancel();
+            self.guard.token.cancel();
         }
         result
     }
 
     #[cfg(unix)]
     pub async fn into_bridge(mut self, command: &str) -> Result<Bridge> {
-        let prepared = bounded(&self.guard.0, CHANNEL_TIMEOUT, async {
+        let prepared = bounded(&self.guard.token, CHANNEL_TIMEOUT, async {
             let mut channel = self.handle.channel_open_session().await?;
             channel.exec(true, command.as_bytes()).await?;
             expect_success(&mut channel).await?;
@@ -572,17 +670,31 @@ impl Session {
                 return Err(error);
             }
         };
-        let token = self.guard.0.clone();
+        let token = self.guard.token.clone();
         let cancel = token.clone();
-        let iroh_close = self.guard.1.take();
+        let iroh_close = self.guard.iroh_close.take();
+        let endpoint = self.guard.endpoint.clone();
+        let pulse = self.guard.pulse.clone();
+        let probes = pulse.clone();
         let task = tokio::spawn(async move {
             // Session and its socket guard remain owned until the pump finishes.
-            let _session = self;
+            let session = self;
             let mut stream = channel.into_stream();
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {},
-                _ = tokio::io::copy_bidirectional(&mut pump_socket, &mut stream) => {},
+            let pumping = tokio::io::copy_bidirectional(&mut pump_socket, &mut stream);
+            tokio::pin!(pumping);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = &mut pumping => break,
+                    () = probes.probed() => {
+                        // Its reply is evidence the path is alive. On a dead TCP path the
+                        // request is data left unacknowledged, which TCP_USER_TIMEOUT ends.
+                        if session.handle.send_keepalive(true).await.is_err() {
+                            break;
+                        }
+                    }
+                }
             }
         });
         Ok(Bridge {
@@ -591,6 +703,8 @@ impl Session {
                 token,
                 task,
                 iroh_close,
+                endpoint,
+                pulse,
             },
         })
     }
@@ -600,7 +714,7 @@ impl Session {
     /// them both ways; [`ShellSize`] changes the PTY's window size.
     #[cfg(unix)]
     pub async fn into_shell(mut self, term: &str, columns: u32, rows: u32) -> Result<Shell> {
-        let prepared = bounded(&self.guard.0, CHANNEL_TIMEOUT, async {
+        let prepared = bounded(&self.guard.token, CHANNEL_TIMEOUT, async {
             let mut channel = self.handle.channel_open_session().await?;
             channel
                 .request_pty(true, term, columns, rows, 0, 0, &[])
@@ -624,9 +738,11 @@ impl Session {
         let (size, mut resized) = tokio::sync::watch::channel((columns, rows));
         let exit = ShellExit::default();
         let ended = exit.clone();
-        let token = self.guard.0.clone();
+        let token = self.guard.token.clone();
         let cancel = token.clone();
-        let iroh_close = self.guard.1.take();
+        let iroh_close = self.guard.iroh_close.take();
+        let endpoint = self.guard.endpoint.clone();
+        let pulse = self.guard.pulse.clone();
         let task = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             // Session and its socket guard remain owned until the pump finishes.
@@ -688,6 +804,8 @@ impl Session {
                 token,
                 task,
                 iroh_close,
+                endpoint,
+                pulse,
             },
         })
     }
@@ -768,9 +886,22 @@ pub struct BridgeGuard {
     token: CancellationToken,
     task: tokio::task::JoinHandle<()>,
     iroh_close: Option<tokio::task::JoinHandle<()>>,
+    endpoint: Option<Endpoint>,
+    pulse: Pulse,
 }
 #[cfg(unix)]
 impl BridgeGuard {
+    /// What the transport sees of its path, below SSH: see [`Pulse`].
+    pub fn pulse(&self) -> Pulse {
+        self.pulse.clone()
+    }
+
+    /// Over Iroh, what tells its endpoint the phone's network changed; None
+    /// over TCP, where a new path takes a new connection.
+    pub fn network(&self) -> Option<NetworkChange> {
+        self.endpoint.clone().map(NetworkChange)
+    }
+
     /// Stop the byte pump and finish bounded QUIC shutdown before its runtime ends.
     pub async fn shutdown(mut self) {
         self.token.cancel();
@@ -786,6 +917,107 @@ impl Drop for BridgeGuard {
     fn drop(&mut self) {
         self.token.cancel();
         self.task.abort();
+    }
+}
+
+/// What a connection's transport sees of its path, below SSH and below the
+/// bridge's local socket: evidence that the path is moving bytes, and a way to
+/// ask it for more. A writer whose local socket takes nothing for a while
+/// learns from it whether the path is dead or only slow.
+///
+/// Over TCP the evidence is every byte read and every byte the kernel takes to
+/// send, which it takes about as fast as the path acknowledges them
+/// ([`TCP_UNSENT_MAX`]). Over Iroh it is every datagram the QUIC connection
+/// receives, acknowledgements included.
+#[derive(Clone, Default)]
+pub struct Pulse(Arc<PulseState>);
+#[derive(Default)]
+struct PulseState {
+    seen: AtomicU64,
+    quic: Option<iroh::endpoint::Connection>,
+    asked: tokio::sync::Notify,
+}
+impl Pulse {
+    fn quic(connection: iroh::endpoint::Connection) -> Self {
+        Self(Arc::new(PulseState {
+            quic: Some(connection),
+            ..PulseState::default()
+        }))
+    }
+    /// A count that grows with every piece of evidence: the path moved bytes
+    /// between two readings that differ.
+    pub fn beats(&self) -> u64 {
+        let seen = self.0.seen.load(Ordering::Relaxed);
+        let received = self
+            .0
+            .quic
+            .as_ref()
+            .map_or(0, |connection| connection.stats().udp_rx.datagrams);
+        seen.wrapping_add(received)
+    }
+    /// The path carried `bytes`.
+    pub fn saw(&self, bytes: usize) {
+        if bytes > 0 {
+            self.0.seen.fetch_add(bytes as u64, Ordering::Relaxed);
+        }
+    }
+    /// Asks the path for evidence now: a bridge sends an SSH keepalive that
+    /// wants a reply. Requests made before one is sent collapse into it.
+    pub fn probe(&self) {
+        self.0.asked.notify_one();
+    }
+    /// Waits for the next [`Pulse::probe`] (one made before this call counts).
+    pub async fn probed(&self) {
+        self.0.asked.notified().await;
+    }
+}
+
+/// Tells an Iroh endpoint the phone's network changed. Android gives native
+/// code no network events (netwatch's monitor does nothing there), so without
+/// this Iroh never moves to a new path by itself.
+pub struct NetworkChange(Endpoint);
+impl NetworkChange {
+    pub async fn changed(&self) {
+        self.0.network_change().await;
+    }
+}
+
+/// Starts `connect` at each of `delays` (from now) and returns the first to
+/// succeed, dropping the rest. An attempt that fails while none is running
+/// starts the next one at once; when all have failed, the last error.
+async fn race<T, F, Fut>(delays: &[Duration], mut connect: F) -> io::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = io::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let start = tokio::time::Instant::now();
+    let mut running = tokio::task::JoinSet::new();
+    let mut last = None;
+    let mut next = 0;
+    loop {
+        if running.is_empty() {
+            if next == delays.len() {
+                return Err(last.unwrap_or_else(|| io::ErrorKind::InvalidInput.into()));
+            }
+            running.spawn(connect());
+            next += 1;
+            continue;
+        }
+        let due = delays.get(next).map(|delay| start + *delay);
+        tokio::select! {
+            biased;
+            joined = running.join_next() => match joined {
+                Some(Ok(Ok(value))) => return Ok(value),
+                Some(Ok(Err(error))) => last = Some(error),
+                Some(Err(join)) => last = Some(io::Error::other(join)),
+                None => {}
+            },
+            () = tokio::time::sleep_until(due.unwrap_or(start)), if due.is_some() => {
+                running.spawn(connect());
+                next += 1;
+            }
+        }
     }
 }
 
