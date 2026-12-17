@@ -152,7 +152,7 @@ public final class AttachWiringTest {
     @Test public void onlyAnAgentPaneIsAnAttachTargetAndOnlyTheSameHostGetsTheDraft() throws Exception {
         String activity = source("GpuiTerminalActivity");
         assertTrue(section(activity, "private AttachTarget attachTarget()", "private AttachTarget liveTarget")
-                .contains("ComposerBar.isAgent(agentKind(c))"));
+                .contains("PaneKind.of(PinsRail.paneOf(c.panes, c.paneId)) != PaneKind.AGENT"));
         String done = section(activity, "private void attached(AttachTarget target", "private int askedShare");
         // Drafts are host-qualified: the path goes to the draft of the host that received the image.
         assertTrue(done.contains("composer.appendAttachment(target.host, target.revision, target.pane"));

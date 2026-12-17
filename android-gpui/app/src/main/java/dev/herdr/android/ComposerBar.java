@@ -294,6 +294,8 @@ final class ComposerBar {
 
     /** The pane's program kind: "claude", "codex", another agent's, or "" for a shell. */
     private String kind = "";
+    /** Whose prompt the pane draws, from the native view (PaneProvider): "claude", "codex", "gemini" or "other". */
+    private String prompt = "other";
     /**
      * Which input shows ({@link BarLayout}): the pane's kind, whether the keyboard was asked
      * for (it types into {@link #field}) and the keys' strip.
@@ -734,9 +736,11 @@ final class ComposerBar {
     /**
      * The pane on screen changed, or what it runs did. {@code paneKind} is the
      * program's kind ("claude", "codex", another agent's), or "" for a shell;
-     * {@code seen} is what the pane list proves it runs ({@link BarState#pane}).
+     * {@code seen} is what the pane list proves it runs ({@link BarState#pane}); {@code panePrompt}
+     * whose prompt it draws, for the ghost text (PaneProvider).
      */
-    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen) {
+    void setPane(String hostId, String revision, String paneId, String paneKind, BarState.Seen seen,
+            String panePrompt) {
         String previous = drafts.pane();
         String previousOwner = drafts.owner();
         String onHost = hostId == null ? "" : hostId;
@@ -776,8 +780,10 @@ final class ComposerBar {
         // A pane proven a shell takes no draft: the keyboard goes too, not only focus.
         if (state.pane(onHost, revision, paneId, seen)) putKeyboardAway();
         String next = paneKind == null ? "" : paneKind;
-        if (next.equals(kind) && !switched && state.layout(false).equals(before)) return;
+        String nextPrompt = panePrompt == null ? "other" : panePrompt;
+        if (next.equals(kind) && nextPrompt.equals(prompt) && !switched && state.layout(false).equals(before)) return;
         kind = next;
+        prompt = nextPrompt;
         apply();
     }
 
@@ -1597,7 +1603,7 @@ final class ComposerBar {
             // The controls are app buttons now (ActionBar, Wolf 11-22): the prompt keeps only the
             // draft and the queue's rows, never the old words.
             controls(loose);
-            json = GhostText.json(GhostText.kind(kind), draft, marks, drafts.cuts(), clipLengths, parkedIds(),
+            json = GhostText.json(prompt, draft, marks, drafts.cuts(), clipLengths, parkedIds(),
                     shownRows, queueOpen, selectedRow, cols, Collections.emptyList(), GhostText.Colors.of(chrome));
             QueueView.Row selected = queueOpen && selectedRow != null ? row(selectedRow) : null;
             // Its actions on the row itself: selecting one never changes the controls' line.
@@ -1889,9 +1895,9 @@ final class ComposerBar {
         if (outgoing == null) {
             // Nothing typed, messages held for this pane (Wolf 11-22): this tap types them now,
             // oldest first, each once; the harness then takes them in its own way (Codex steers
-            // its running turn; Claude Code queues them and its send-now key, Enter on an empty
-            // prompt, sends them at once). Nothing held: Enter as before, which is that same
-            // send-now key for Claude's own queue and does nothing on an empty Codex prompt.
+            // its running turn; Claude Code and Antigravity queue them and their send-now key
+            // sends them at once). Nothing held: the key that submits to the pane's program
+            // (Antigravity's Ctrl+Enter, else Enter).
             if (composing && host.flushHeld()) return;
             host.enterKey();
             return;

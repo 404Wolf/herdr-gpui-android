@@ -676,6 +676,12 @@ pub enum Command {
     Compose {
         text: String,
     },
+    /// The composer's Enter button: the key that submits what the prompt
+    /// holds to the program on screen (Antigravity's Ctrl+Enter, else
+    /// Enter), chosen where it is written (`provider.rs`). A raw Enter is
+    /// `Keys` with "enter". A struct with no fields, so that an unknown field
+    /// is refused (serde lets a tagged unit variant ignore them).
+    Enter {},
 }
 
 impl Command {
@@ -3025,7 +3031,11 @@ mod tests {
             parse_command(r#"{"type":"close"}"#),
             Err(Error::InvalidCommand)
         ));
+        // The composer's Enter button: no fields of its own.
+        assert_eq!(parse_command(r#"{"type":"enter"}"#).unwrap(), Command::Enter {});
         for bad in [
+            r#"{"type":"enter","keys":["enter"]}"#,
+            r#"{"type":"enter","text":"x"}"#,
             r#"{"type":"text","text":"x","submit":true}"#,
             r#"{"type":"keys","keys":["ctrl+c"],"text":"x"}"#,
             r#"{"type":"keys","keys":["C-c"]}"#,

@@ -1136,6 +1136,9 @@ public final class HomeActivity extends Activity {
         }
         if (flowed.asking) {
             deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.asking(), chrome.onSurfaceVariant, null));
+        } else if (flowed.askTyped) {
+            deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.maybeUnsubmitted(), chrome.warning,
+                    () -> openUnresolvedPrompt(machine, deacon)));
         } else if (!flowed.askError.isEmpty()) {
             deaconCard.addView(actionLine("   ", null, "+", DeaconFlow.couldNotAsk(flowed.askError),
                     chrome.danger, ready ? () -> newProject(machine, deacon) : null));
@@ -1710,7 +1713,12 @@ public final class HomeActivity extends Activity {
      */
     private void newProject(Machine machine, Agent deacon) {
         long handle = machine.handle;
-        if (deaconFlow.of(machine.host.id).asking) return;
+        DeaconFlow.Ask next = deaconFlow.next(machine.host.id);
+        if (next == DeaconFlow.Ask.WAIT) return;
+        if (next == DeaconFlow.Ask.OPEN_PROMPT) {
+            openUnresolvedPrompt(machine, deacon);
+            return;
+        }
         beginNavigation();
         if (handle <= 0 || !"ready".equals(machine.state)) {
             deaconFlow.asked(machine.host.id, machine.host.name + " is offline");
@@ -1719,6 +1727,17 @@ public final class HomeActivity extends Activity {
             return;
         }
         sendToDeacon(machine, deacon, FleetTree.newProjectPrompt(machine.host.name));
+    }
+
+    /**
+     * The Deacon, on the prompt a message may wait in unsubmitted: the person's own Enter there
+     * submits it. The warning ends: it is in their hands.
+     */
+    private void openUnresolvedPrompt(Machine machine, Agent deacon) {
+        deaconFlow.opened(machine.host.id);
+        machine.ui++;
+        render(true);
+        openAgent(deacon);
     }
 
     /** A project with no manager: ask that machine's Deacon to set one up. */
@@ -1739,7 +1758,13 @@ public final class HomeActivity extends Activity {
     }
 
     private void sendToDeacon(Machine machine, Agent deacon, String text) {
-        if (deaconFlow.of(machine.host.id).asking) return; // one send per tap
+        DeaconFlow.Ask next = deaconFlow.next(machine.host.id);
+        if (next == DeaconFlow.Ask.WAIT) return; // one send per tap
+        if (next == DeaconFlow.Ask.OPEN_PROMPT) {
+            // The last message may wait unsubmitted there: never a second copy.
+            openUnresolvedPrompt(machine, deacon);
+            return;
+        }
         long intent = beginNavigation();
         long handle = machine.handle;
         String action;
@@ -1753,19 +1778,27 @@ public final class HomeActivity extends Activity {
         render(true);
         worker.execute(() -> {
             String failure = null;
+            DeaconFlow.Sent sent = DeaconFlow.Sent.FAILED;
             try {
                 JSONObject result = new JSONObject(RemoteNative.sessionAction(handle, action));
-                if (!result.optBoolean("queued", false)) failure = result.optString("error", "it did not answer");
+                sent = DeaconFlow.Sent.of(result);
+                if (sent == DeaconFlow.Sent.FAILED) failure = result.optString("error", "it did not answer");
             } catch (Exception | LinkageError error) {
+                sent = DeaconFlow.Sent.of(error);
                 failure = ErrorWords.of(error, machine.host.name);
             }
             final String reason = failure;
+            final DeaconFlow.Sent outcome = sent;
             main.post(() -> {
                 if (destroyed) return;
-                deaconFlow.asked(machine.host.id, reason);
+                // Typed but not submitted: the Deacon opens on it, and nothing offers to send it again.
+                if (outcome == DeaconFlow.Sent.TYPED) deaconFlow.typed(machine.host.id);
+                else deaconFlow.asked(machine.host.id, reason);
                 machine.ui++;
                 render(true);
-                if (reason == null) completeNavigation(machine, handle, intent, () -> openAgent(deacon, intent));
+                if (outcome != DeaconFlow.Sent.FAILED) {
+                    completeNavigation(machine, handle, intent, () -> openAgent(deacon, intent));
+                }
             });
         });
     }

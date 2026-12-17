@@ -530,6 +530,10 @@ impl Session {
             } else {
                 b"\x1b\r".to_vec()
             })
+        } else if let Some(code) = kitty_alt(key, mode) {
+            // Alt+letter or digit is ESC and the key in legacy mode, which
+            // the kitty protocol's disambiguation replaces with CSI u.
+            Some(format!("\x1b[{code};3u").into_bytes())
         } else {
             key_bytes(key, mode.contains(Mode::APP_CURSOR))
         };
@@ -617,6 +621,23 @@ impl Session {
 
 fn escape_bytes(kitty: bool) -> Vec<u8> {
     if kitty { b"\x1b[27u".to_vec() } else { b"\x1b".to_vec() }
+}
+
+/// Alt and one ASCII letter or digit, no other modifier, while the program
+/// asked the kitty keyboard protocol to disambiguate escape codes or to
+/// report all keys as escape codes (the flags that replace ESC-prefixed
+/// Alt keys; the others only add fields): the key's code point (a letter's
+/// lowercase one, as the protocol reports keys).
+fn kitty_alt(key: &KeyPress, mode: Mode) -> Option<u32> {
+    let escaped = Mode::DISAMBIGUATE_ESC_CODES | Mode::REPORT_ALL_KEYS_AS_ESC;
+    if !key.alt || key.control || key.shift || !mode.intersects(escaped) {
+        return None;
+    }
+    let [byte] = key.key.as_bytes() else {
+        return None;
+    };
+    byte.is_ascii_alphanumeric()
+        .then(|| u32::from(byte.to_ascii_lowercase()))
 }
 
 /// The screen's rows as text, `offset` rows back in history: trailing blanks

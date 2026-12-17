@@ -40,6 +40,7 @@ import dev.gpui.mobile.GpuiInputActivity;
 import dev.herdr.android.composer.BarState;
 import dev.herdr.android.composer.PanePick;
 import dev.herdr.android.composer.PaneKind;
+import dev.herdr.android.composer.PaneProvider;
 import dev.herdr.android.core.ClientException;
 import dev.herdr.android.core.CompanionClient;
 import dev.herdr.android.core.KeyChord;
@@ -2673,8 +2674,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
     void switchHost(SavedRemoteHost host, String pane, boolean picked) {
         if (host == null) return;
-        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), !host.expectedFingerprint.isEmpty(),
-                () -> monitor != null && monitor.offline());
+        HostPick.Now now = HostPick.now(switchingHost, host.id.equals(currentHostId), !host.expectedFingerprint.isEmpty());
         if (now == HostPick.Now.WAIT) {
             // Not dropped (factory audit, PR 6): the latest pick runs once this switch settles.
             hostPicks.keep(new HostPick(host.id, pane, picked, null));
@@ -2687,7 +2687,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             note("Trust " + host.name + " from Remote hosts first");
             return;
         }
-        if (now == HostPick.Now.OFFLINE) {
+        if (monitor != null && monitor.offline()) {
             // No network at all: no attempt to wait on, show it from the cache.
             switchHostOffline(host, pane, picked);
             return;
@@ -2756,19 +2756,23 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 runOnUiThread(() -> {
                     switchingHost = false;
                     switchingTo = null;
-                    switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {
-                        case DROPPED:
-                            break;
-                        case REFUSED:
-                            // It answered and said no: not offline, so no cached view; stay here.
-                            note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
-                            break;
-                        case OFFLINE:
-                            // Unreachable: show it from the cache; the monitor keeps trying it.
-                            switchHostOffline(host, forcedPane, picked);
-                            break;
+                    // However it ends, the pick that waited on this switch runs next.
+                    try {
+                        switch (HostPick.failed(destroyed || !hostResumed, hostEpoch.stale(epoch), failure)) {
+                            case DROPPED:
+                                break;
+                            case REFUSED:
+                                // It answered and said no: not offline, so no cached view; stay here.
+                                note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
+                                break;
+                            case OFFLINE:
+                                // Unreachable: show it from the cache; the monitor keeps trying it.
+                                switchHostOffline(host, forcedPane, picked);
+                                break;
+                        }
+                    } finally {
+                        runWaitingPick();
                     }
-                    runWaitingPick();
                 });
             }
         });
@@ -3300,7 +3304,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 row = current == null || shellMode() ? null : PinsRail.paneOf(current.panes, paneId);
                 seen = barSeen(current, paneId, row);
             }
-            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen);
+            composer.setPane(onHost, revision, paneId, agentKindOf(row), seen, PaneProvider.of(row).prompt);
             // Agent and shell panes differ in whether the keyboard keeps its mic.
             refreshTerminalImeOptions();
             refreshQueued();
@@ -4294,7 +4298,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             @Override public void typed() { markUsed(); }
 
             @Override public void enterKey() {
-                queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}");
+                // The agent's submit key, chosen where it is written: Antigravity's Vim Insert
+                // mode takes Enter as a newline.
+                queueComposerInput("{\"type\":\"enter\"}");
             }
 
             @Override public boolean flushHeld() {
@@ -4492,7 +4498,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     || c.hostId == null || c.connectionRevision == null
                     || c.paneId == null || c.paneId.isEmpty()) return null;
             // An image's path belongs in an agent's composer; a plain shell's Enter bypasses the draft.
-            if (!ComposerBar.isAgent(agentKind(c))) return null;
+            if (PaneKind.of(PinsRail.paneOf(c.panes, c.paneId)) != PaneKind.AGENT) return null;
             return new AttachTarget(c.remoteHandle, c.paneId, c.hostId, c.connectionRevision);
         }
     }
@@ -5129,9 +5135,21 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         Here here = here();
         Outbox.Message m = outbox == null ? null : outbox.outbox().offer(here.lane());
         if (m == null || sent >= HeldFlush.MAX || !here.mayType(tap, covered())) {
-            if (sent > 0 && HeldFlush.sendNowKey(paneKind(here))) {
-                // The pane is still the one tapped: Claude's own send-now for what it queued.
-                if (here.mayType(tap, covered())) queueComposerInput("{\"type\":\"keys\",\"keys\":[\"enter\"]}");
+            PaneProvider provider = paneProvider(here);
+            // The pane is still the one tapped: its agent's own send-now for what it queued. The
+            // intent travels with it (this attach, this agent, working, until the deadline) and
+            // the native side checks it again right before it writes, else presses nothing.
+            if (HeldFlush.sendNowKey(provider, here.status, sent) != null && here.mayType(tap, covered())) {
+                long deadline = System.nanoTime() + HeldFlush.SEND_NOW_WITHIN_NS;
+                actionWorker.execute(() -> {
+                    long within = (deadline - System.nanoTime()) / 1_000_000;
+                    if (within <= 0) return; // late: the messages wait in the agent's own queue
+                    try {
+                        RemoteNative.press(tap.handle, tap.attach, provider.name.wire, within);
+                    } catch (IllegalArgumentException | IllegalStateException | LinkageError refused) {
+                        // Nothing was pressed: the messages wait in the agent's own queue.
+                    }
+                });
             }
             refreshOffer();
             return;
@@ -5150,15 +5168,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }));
     }
 
-    /** The harness of the pane on screen ("claude", "codex", ...), "" when not an agent's. */
-    private String paneKind(Here here) {
+    /** The agent in the pane on screen, as the native view detects it. */
+    private PaneProvider paneProvider(Here here) {
         Connection c = here.connection;
-        JSONArray panes = c == null ? null : c.panes;
-        for (int i = 0; panes != null && i < panes.length(); i++) {
-            JSONObject p = panes.optJSONObject(i);
-            if (p != null && here.pane.equals(p.optString("id"))) return p.optString("kind", "");
-        }
-        return "";
+        return PaneProvider.of(c == null ? null : c.panes, here.pane);
     }
 
     /** The one queue, every computer and pane. Main thread. */
@@ -5414,7 +5427,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         publishTranscriptProof(current, current.ready);
         boolean live = current.ready && pane.equals(current.paneId);
         String where = current.generation + "/" + pane + "/" + attach + "/" + live;
-        String status = live ? paneStatus(current) : null, kind = agentKind(current);
+        String status = live ? paneStatus(current) : null;
+        String kind = PaneProvider.of(current.panes, current.paneId).dialogKind();
         if (!(where + "/" + status + "/" + kind).equals(elicitationSignature)) {
             elicitationSignature = where + "/" + status + "/" + kind;
             main.post(() -> offerElicitation(current, where, pane, attach, status, kind));
@@ -6684,9 +6698,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     GpuiTerminalProtocol.requireAck(current.client.sendKeys(current.paneId,
                             Collections.singletonList("enter")));
                 } else {
+                    // The companion knows no provider: its Enter button is Enter.
                     String response = "text".equals(command.type)
                             ? current.client.sendText(current.paneId, command.text)
-                            : current.client.sendKeys(current.paneId, command.keys);
+                            : current.client.sendKeys(current.paneId, "enter".equals(command.type)
+                                    ? Collections.singletonList("enter") : command.keys);
                     GpuiTerminalProtocol.requireAck(response);
                 }
                 synchronized (stateLock) {
@@ -6719,36 +6735,29 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
     }
 
-    /** When Enter last went to this pane alone, for the double-Enter "send now". */
-    private long lastEnterAt;
-    private String lastEnterPane = "";
+    /** The double-Enter "send now" gesture (pump thread). */
+    private final dev.herdr.android.composer.EnterTwice enterTwice = new dev.herdr.android.composer.EnterTwice();
 
     /**
-     * Enter twice in quick succession, with nothing typed between, sends a
-     * message Claude Code has queued while it works right away: its Ctrl+Enter
-     * ("ctrl+enter to send now", checked on Claude Code 2.1.319). Codex needs
-     * nothing: its Enter already sends while it works. Shells are untouched.
-     * The window is the "double_enter_ms" display preference (0 turns it off).
+     * Enter twice in quick succession, with nothing typed between, sends a message the agent
+     * queued while it works right away: its send-now key from the view (Claude Code's Ctrl+Enter,
+     * Antigravity's Alt+M; see {@link PaneProvider#sendNowWhile}). Codex needs nothing: its Enter
+     * already sends while it works. Shells are untouched. The composer's Enter button
+     * ({@code "enter"}, the agent's submit key) and a raw Enter both count, on one attach. The
+     * window is the "double_enter_ms" display preference (0 turns it off).
      */
     private String doubleEnter(Connection current, GpuiTerminalProtocol.Command command, String raw) {
-        boolean enter = "keys".equals(command.type) && command.keys.size() == 1
-                && "enter".equals(command.keys.get(0));
-        long now = SystemClock.uptimeMillis();
+        boolean enter = "enter".equals(command.type) || ("keys".equals(command.type) && command.keys.size() == 1
+                && "enter".equals(command.keys.get(0)));
         if (!enter) {
-            lastEnterAt = 0;
+            enterTwice.other();
             return raw;
         }
         long window = getSharedPreferences("terminal-display", MODE_PRIVATE).getInt("double_enter_ms", 700);
-        boolean second = window > 0 && lastEnterAt > 0 && now - lastEnterAt <= window
-                && current.paneId.equals(lastEnterPane) && "claude".equals(agentKind(current))
-                && "working".equals(paneStatus(current));
-        lastEnterPane = current.paneId;
-        if (!second) {
-            lastEnterAt = now;
-            return raw;
-        }
-        lastEnterAt = 0;
-        return "{\"type\":\"keys\",\"keys\":[\"ctrl+enter\"]}";
+        PaneProvider provider = PaneProvider.of(current.panes, current.paneId);
+        String attach = current.hostId + "/" + current.generation + "/" + current.attach;
+        String sendNow = enterTwice.press(attach, SystemClock.uptimeMillis(), window, provider, paneStatus(current));
+        return sendNow == null ? raw : provider.sendNowCommand();
     }
 
     private static String paneStatus(Connection current) {
@@ -6760,19 +6769,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return "";
     }
 
-    /** "claude", "codex" or "gemini" for the pane on screen, from its agent.kind label. */
-    private static String agentKind(Connection current) {
-        return agentKindOf(PinsRail.paneOf(current.panes, current.paneId));
-    }
-
-    /** {@link #agentKind} of one pane row; "" for none. */
+    /**
+     * The agent in one pane row, for the composer: the provider the native view detects (an
+     * unlabelled Antigravity is one), else its {@code agent.kind} label, which keeps the composer
+     * for a harness the native side does not know ("aider"); "" for none.
+     */
     private static String agentKindOf(JSONObject pane) {
         if (pane == null) return "";
-        String kind = pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
-        if (kind.contains("claude")) return "claude";
-        if (kind.contains("codex")) return "codex";
-        if (kind.contains("gemini")) return "gemini";
-        return kind;
+        PaneProvider provider = PaneProvider.of(pane);
+        if (provider.isAgent()) return provider.name.wire;
+        return pane.optString("kind", "").toLowerCase(java.util.Locale.ROOT);
     }
 
     /**
