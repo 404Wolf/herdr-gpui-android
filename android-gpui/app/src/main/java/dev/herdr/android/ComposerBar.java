@@ -443,7 +443,12 @@ final class ComposerBar {
         raw.setPadding(dp(10), dp(12), dp(10), dp(12));
         raw.setContentDescription("Type straight into the program");
         raw.setTooltipText("Type straight into the program");
-        raw.setOnClickListener(v -> host.rawKeyboard());
+        // The program's own keyboard takes over from the draft's: typing ends first, so text and
+        // Enter go to one editor.
+        raw.setOnClickListener(v -> {
+            stopTyping();
+            host.rawKeyboard();
+        });
         keysOverlay.addView(raw, new FrameLayout.LayoutParams(dp(44), dp(48), Gravity.START));
         style(chrome);
     }

@@ -6864,6 +6864,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                             // the app raises is not Wolf's own (the question sheet may put it away).
                             main.post(() -> {
                                 if (!(current(current) && current.ready && !current.isClosed())) return;
+                                // A draft being typed keeps the keyboard: the program's own would take
+                                // its focus while Enter still sends the draft.
+                                if (composer != null && composer.typing()) return;
                                 keyboardRaisedByApp = true;
                                 nativeShowKeyboard(generation);
                             });
