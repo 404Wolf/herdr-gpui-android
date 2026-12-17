@@ -217,6 +217,49 @@ public final class OutboxTest {
         assertNull(outbox.message(m.id));
     }
 
+    /**
+     * Review of PR #135: a write in doubt is one record (where, exactly what, since when, why),
+     * kept on disk. No normal tap sends it again; only Send again or Discard moves it, or a
+     * late outcome for the same id, which settles it.
+     */
+    @Test public void aWriteInDoubtIsOneRecordThatOnlyTheUserOrItsLateOutcomeMoves() {
+        Outbox outbox = fresh();
+        Outbox.Live here = live(A, "p", "t1", 7L);
+        Outbox.Message m = hold(outbox, A, "p", "t1", "maybe typed");
+        assertTrue(outbox.claim(m.id, here, "wire: maybe typed", 2_000, true));
+        outbox.settle(m.id, Outbox.Outcome.UNSURE, 2_500, false);
+        assertTrue(outbox.save());
+        Outbox reread = fresh();
+        List<Outbox.Uncertain> doubts = reread.uncertain();
+        assertEquals(1, doubts.size());
+        Outbox.Uncertain doubt = doubts.get(0);
+        assertEquals(m.id, doubt.id);
+        assertEquals("t1", doubt.owner.address);
+        assertEquals("wire: maybe typed", doubt.text);
+        assertEquals(2_000, doubt.since);
+        assertEquals(Outbox.Reason.UNSURE, doubt.why);
+        assertFalse("a normal tap never sends it again", reread.claim(m.id, here, "again", 3_000, true));
+        assertFalse(reread.resolve(m.id, Outbox.Outcome.UNSURE, 3_000));
+        // Its late outcome: never written, so pending again, a tap away.
+        assertTrue(reread.resolve(m.id, Outbox.Outcome.UNWRITTEN, 3_000));
+        assertEquals(Outbox.State.PENDING, reread.message(m.id).state);
+        assertTrue(reread.uncertain().isEmpty());
+        // In doubt again, then written after all: typed at once, so it leaves.
+        assertTrue(reread.claim(m.id, here, "again", 4_000, true));
+        reread.settle(m.id, Outbox.Outcome.UNSURE, 4_000, false);
+        assertTrue(reread.resolve(m.id, Outbox.Outcome.WRITTEN, 5_000));
+        assertNull(reread.message(m.id));
+        assertFalse("settled once", reread.resolve(m.id, Outbox.Outcome.UNWRITTEN, 5_000));
+        // The user's own ways out: Send again, or Discard.
+        Outbox.Message kept = hold(reread, A, "p", "t1", "kept");
+        tap(reread, kept, here, Outbox.Outcome.UNSURE);
+        assertTrue(reread.resend(kept.id));
+        assertEquals(Outbox.State.PENDING, reread.message(kept.id).state);
+        tap(reread, kept, here, Outbox.Outcome.UNSURE);
+        assertEquals("kept", reread.take(kept.id));
+        assertTrue(reread.uncertain().isEmpty());
+    }
+
     // ---- E8: a removed terminal ----
 
     @Test public void e8_aRemovedTerminalsMessagesNeedTheUserAndADoubtfulOneKeepsItsDoubt() {

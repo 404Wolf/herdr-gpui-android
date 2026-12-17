@@ -199,6 +199,18 @@ final class OutboxCourier {
         return true;
     }
 
+    /**
+     * A late outcome for a write in doubt ({@link Outbox#resolve}), saved on the courier's
+     * thread. Never a send: an unwritten one is pending again, a tap away.
+     */
+    void resolve(String id, Outbox.Outcome late) {
+        thread.execute(() -> {
+            if (!outbox.resolve(id, late, System.currentTimeMillis())) return;
+            outbox.save();
+            changed();
+        });
+    }
+
     /** "Send again" on a message that needs the user or was sent: pending again, a tap away. */
     void resend(String id) {
         if (!outbox.resend(id)) return;
