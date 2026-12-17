@@ -164,6 +164,72 @@ final class PinsRail {
         return s.append(live).append(reconnecting).append(machine == null ? "" : machine.hashCode()).toString();
     }
 
+    /** What opening a pin does, from what is on screen when it is tapped. */
+    enum Way {
+        /** On the machine on screen and verified there: focus it. */
+        HERE,
+        /** On the machine on screen, but ended or not that terminal: say why ({@link #refusal}). */
+        REFUSED,
+        /** Another machine's while a switch is under way: kept, opened (and verified) once it settles. */
+        AFTER_SWITCH,
+        /** Its profile is on screen, but that machine hasn't said who it is: opened when it does. */
+        AFTER_HELLO,
+        /** Another machine's: switch to the profile bound to it, if there is one. */
+        ELSEWHERE
+    }
+
+    /** What opening a pin does, and for {@link Way#REFUSED} why. */
+    static final class Opening {
+        final Way way;
+        final Pins.Verify verdict;
+
+        Opening(Way way, Pins.Verify verdict) {
+            this.way = way;
+            this.verdict = verdict;
+        }
+    }
+
+    /**
+     * What is on screen when a pin is tapped, each asked only when {@link #opening} needs it and as
+     * it is then: the poll may bind the machine between two asks.
+     */
+    interface Screen {
+        /** The machine on screen: null with no connection, or one whose machine hasn't said who it is. */
+        MachineKey machine();
+
+        /** A switch to another saved host is under way. */
+        boolean switching();
+
+        /** The saved host on screen (null: none). */
+        String profile();
+
+        /** The connection on screen is open. */
+        boolean open();
+
+        /** {@code pin} as the list on screen finds it now. */
+        Pins.Verify verify(Pins.Key pin);
+    }
+
+    /**
+     * What opening {@code pin} does. On the machine on screen only the very terminal that was
+     * pinned opens: an ended pin without asking the list, else as the list finds it now, never a
+     * reused address. Else a switch under way keeps it; else, its own saved host on screen and
+     * open but its machine not yet said (asked again here), it waits for the hello. The screen is
+     * asked in the order the tap always did.
+     */
+    static Opening opening(Pins.Pin pin, Screen screen) {
+        MachineKey machine = screen.machine();
+        if (machine != null && pin.key.machine.equals(machine)) {
+            Pins.Verify verdict = pin.ended() ? Pins.Verify.ENDED : screen.verify(pin.key);
+            return new Opening(verdict == Pins.Verify.GO ? Way.HERE : Way.REFUSED, verdict);
+        }
+        if (screen.switching()) return new Opening(Way.AFTER_SWITCH, null);
+        if (screen.machine() == null && pin.profile.equals(screen.profile()) && screen.open()) {
+            return new Opening(Way.AFTER_HELLO, null);
+        }
+        return new Opening(Way.ELSEWHERE, null);
+    }
+
     /** Why a pin was not opened, for the note: its terminal ended, is not listed yet, or is another machine's. */
     static String refusal(Pins.Verify verdict, Pins.Pin pin) {
         String who = pin.label.isEmpty() ? "That pin" : pin.label;

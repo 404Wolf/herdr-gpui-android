@@ -52,6 +52,38 @@ final class RailDrag {
 
     static final int LINE_DP = 2, EDGE_DP = 48, MAX_SCROLL_DP = 18;
 
+    /**
+     * The finger over the rail during a drag, kept in the viewport's terms (px from its top; -1:
+     * not over the rail), so a hold at an edge keeps scrolling as the content moves under it and
+     * where it lands follows the content (audit t483).
+     */
+    static final class Finger {
+        private float viewY = -1;
+
+        /** The drag is at {@code contentY} in the rows, with the rail scrolled to {@code scrollY}. */
+        void at(float contentY, int scrollY) {
+            viewY = contentY - scrollY;
+        }
+
+        /** The drag left the rail, or ended. */
+        void gone() {
+            viewY = -1;
+        }
+
+        /** px to scroll this frame in a {@code height} px viewport (0 when not over the rail). */
+        float step(int height, int edgePx, int maxPx) {
+            return viewY < 0 ? 0 : scrollStep(viewY, height, edgePx, maxPx);
+        }
+
+        /**
+         * After a frame's scroll from {@code before} to {@code after}: where the finger is in the
+         * rows now, or -1 when nothing moved (the end of the list), so the scrolling stops.
+         */
+        float scrolled(int before, int after) {
+            return viewY < 0 || after == before ? -1 : viewY + after;
+        }
+    }
+
     private final ViewGroup rows;
     private final ScrollView scroll;
     private final GpuiChrome chrome;
@@ -62,12 +94,8 @@ final class RailDrag {
     private Drawable markedWas;
     private Runnable sheet;
     private float downX, downY;
-    /**
-     * The finger in the rail's viewport (px from its top; -1: not over the
-     * rail) and what it drags: kept in viewport terms, so a hold at an edge
-     * keeps scrolling as the content moves under it (audit t483).
-     */
-    private float viewY = -1;
+    /** Where the finger is over the rail, and what it drags. */
+    private final Finger finger = new Finger();
     private Ref dragging;
     private boolean scrolling;
 
@@ -161,13 +189,13 @@ final class RailDrag {
             case DragEvent.ACTION_DRAG_STARTED:
                 return true;
             case DragEvent.ACTION_DRAG_LOCATION:
-                viewY = e.getY() - scroll.getScrollY();
+                finger.at(e.getY(), scroll.getScrollY());
                 dragging = item;
                 show(item, e.getY());
                 autoScroll();
                 return true;
             case DragEvent.ACTION_DRAG_EXITED:
-                viewY = -1;
+                finger.gone();
                 unmark();
                 return true;
             case DragEvent.ACTION_DROP: {
@@ -180,7 +208,7 @@ final class RailDrag {
             }
             case DragEvent.ACTION_DRAG_ENDED:
                 // Dropped or not, the row is back where the list draws it; nothing was written unless dropped.
-                viewY = -1;
+                finger.gone();
                 dragging = null;
                 unmark();
                 if (dragged != null) dragged.setAlpha(1f);
@@ -255,22 +283,17 @@ final class RailDrag {
         scrolling = true;
         scroll.postOnAnimation(new Runnable() {
             @Override public void run() {
-                float step = step();
-                if (viewY < 0 || dragged == null || dragging == null || step == 0) { scrolling = false; return; }
+                float step = finger.step(scroll.getHeight(), dp(EDGE_DP), dp(MAX_SCROLL_DP));
+                if (dragged == null || dragging == null || step == 0) { scrolling = false; return; }
                 int before = scroll.getScrollY();
                 scroll.scrollBy(0, Math.round(step));
-                // At the end of the list nothing moves: stop rather than spin.
-                if (scroll.getScrollY() == before) { scrolling = false; return; }
                 // The finger hasn't moved, the rows have: where it lands is under it now.
-                show(dragging, viewY + scroll.getScrollY());
+                float y = finger.scrolled(before, scroll.getScrollY());
+                if (y < 0) { scrolling = false; return; }
+                show(dragging, y);
                 scroll.postOnAnimation(this);
             }
         });
-    }
-
-    /** px to scroll this frame: toward the edge the pointer is within {@link #EDGE_DP} of. */
-    private float step() {
-        return scrollStep(viewY, scroll.getHeight(), dp(EDGE_DP), dp(MAX_SCROLL_DP));
     }
 
     /** Pure: the scroll for a pointer {@code y} px into a {@code height} px viewport (negative: up). */

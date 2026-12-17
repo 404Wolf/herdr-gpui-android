@@ -147,6 +147,97 @@ public final class PinnedSectionTest {
         assertEquals(Pins.Verify.ENDED, Pins.verify(p.key, "core-desk", "SHA256:desk", panes));
     }
 
+    /** What is on screen at a pin's tap, and each thing the tap asked of it, in order. */
+    private static final class Screen implements PinsRail.Screen {
+        /** The machine's answers, one per ask; the last repeats. */
+        final java.util.LinkedList<MachineKey> machines = new java.util.LinkedList<>();
+        boolean switching, open = true;
+        String profile = "p-desktop";
+        /** The list's verdict; null: the list must not be asked. */
+        Pins.Verify verdict;
+        final List<String> asked = new java.util.ArrayList<>();
+
+        Screen(MachineKey... machines) {
+            this.machines.addAll(Arrays.asList(machines));
+        }
+
+        @Override public MachineKey machine() {
+            asked.add("machine");
+            return machines.size() > 1 ? machines.poll() : machines.peek();
+        }
+        @Override public boolean switching() { asked.add("switching"); return switching; }
+        @Override public String profile() { asked.add("profile"); return profile; }
+        @Override public boolean open() { asked.add("open"); return open; }
+        @Override public Pins.Verify verify(Pins.Key pin) {
+            asked.add("verify");
+            if (verdict == null) throw new AssertionError("the list was asked");
+            return verdict;
+        }
+
+        String open(Pins.Pin pin) {
+            PinsRail.Opening o = PinsRail.opening(pin, this);
+            return o.way + (o.verdict == null ? "" : " " + o.verdict);
+        }
+    }
+
+    private static Screen screen(MachineKey... machines) {
+        return new Screen(machines.length == 0 ? new MachineKey[] {null} : machines);
+    }
+
+    @Test public void aPinOpensOnlyAsTheVeryTerminalOnTheMachineOnScreenElseOnItsOwn() {
+        Pins.Pin listed = pin(DESK, "t3qx", "phone-rail", "desktop", Pins.Seen.LISTED, "", null, null);
+        // The machine on screen, as an equal key of its own: verified against the list once, and
+        // only then opened; switching or not, open or not, that machine decides.
+        Screen here = screen(MachineKey.of("core-desk", "SHA256:desk"));
+        here.verdict = Pins.Verify.GO;
+        assertEquals("HERE GO", here.open(listed));
+        assertEquals(Arrays.asList("machine", "verify"), here.asked);
+        Screen closed = screen(DESK);
+        closed.verdict = Pins.Verify.GO;
+        closed.switching = true;
+        closed.open = false;
+        assertEquals("HERE GO", closed.open(listed));
+        for (Pins.Verify v : new Pins.Verify[] {Pins.Verify.ENDED, Pins.Verify.NOT_LISTED_YET, Pins.Verify.WRONG_MACHINE}) {
+            Screen refused = screen(DESK);
+            refused.verdict = v;
+            assertEquals("REFUSED " + v, refused.open(listed));
+            assertEquals("the list asked once", Arrays.asList("machine", "verify"), refused.asked);
+        }
+        // An ended pin, gone or replaced, is refused without asking the list, the link open or closed.
+        for (Pins.Seen ended : new Pins.Seen[] {Pins.Seen.GONE, Pins.Seen.REPLACED}) {
+            for (boolean open : new boolean[] {true, false}) {
+                Screen s = screen(DESK);
+                s.open = open;
+                assertEquals(ended + " open " + open, "REFUSED ENDED",
+                        s.open(pin(DESK, "t3qx", "phone-rail", "desktop", ended, "", null, null)));
+            }
+        }
+        // Another machine's, during a switch: kept until it settles; nothing else asked.
+        Screen switching = screen(LAPTOP);
+        switching.switching = true;
+        assertEquals("AFTER_SWITCH", switching.open(listed));
+        assertEquals(Arrays.asList("machine", "switching"), switching.asked);
+        // Its own saved host on screen, open, its machine not said yet (asked again): when it says.
+        Screen hello = screen();
+        assertEquals("AFTER_HELLO", hello.open(listed));
+        assertEquals(Arrays.asList("machine", "switching", "machine", "profile", "open"), hello.asked);
+        // The machine said who it is between the two asks: no wait for a hello that has passed.
+        Screen passed = screen(null, DESK);
+        assertEquals("ELSEWHERE", passed.open(listed));
+        // Closed, another saved host (the link not asked), no connection, another machine: to its own.
+        Screen shut = screen();
+        shut.open = false;
+        assertEquals("ELSEWHERE", shut.open(listed));
+        Screen other = screen();
+        other.profile = "p-laptop";
+        assertEquals("ELSEWHERE", other.open(listed));
+        assertFalse(other.asked.contains("open"));
+        Screen none = screen();
+        none.profile = null;
+        assertEquals("ELSEWHERE", none.open(listed));
+        assertEquals("ELSEWHERE", screen(LAPTOP).open(listed));
+    }
+
     // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theActivityWiresTheButtonTheSectionTheObserveAndTheOpen() throws IOException {
         String rail = SourceText.terminal();
@@ -158,14 +249,52 @@ public final class PinnedSectionTest {
         // Observed only from the proven list of the connection on screen, where seenLists is kept.
         int seen = rail.indexOf("seenLists.put(current.hostId");
         assertTrue(seen > 0 && rail.indexOf("Pins.shared(this).observe(current.machine, current.panes)", seen) - seen < 300);
-        assertTrue(rail.contains("    void openPin(Pins.Pin pin)"));
         // Only a proven list (the poll's selected: ready, pane and boot known) updates pins.
         assertTrue(rail.contains("if (selected && current.ownList && rail.pinsRail != null && current.machine != null) {"));
         assertTrue(rail.contains("Pins.shared(this).relabel(current.machine, names);\n                            rail.checkPinArrival(current);"));
-        // Opening refuses an ended pin and a reused address: verified against the list now.
-        int open = rail.indexOf("    void openPin(Pins.Pin pin)");
-        String body = rail.substring(open, rail.indexOf("Pins.shared(a).opened(pin.key);", open));
-        assertTrue(body.indexOf("Pins.verify(pin.key, now.remoteBoot, now.fingerprint, now.panes)") < body.indexOf("focusRemotePane("));
-        assertTrue(body.contains("pin.ended() ? Pins.Verify.ENDED"));
+        // Opening asks PinsRail.opening (tested above) about what is on screen, each thing when it
+        // asks, and does what it says, through to the switch to another machine's saved host. A note
+        // with words of its own is compared without them.
+        String openPin = SourceText.body(rail, "openPin").replaceAll("a\\.note\\([^;]*\"[^;]*\\);", "a.note(WORDS);");
+        assertEquals("{\n        Connection now;\n"
+                + "        synchronized (a.stateLock) { now = a.connection; }\n"
+                + "        PinsRail.Opening opening = PinsRail.opening(pin, new PinsRail.Screen() {\n"
+                + "            @Override public MachineKey machine() {\n                return now == null ? null : now.machine;\n            }\n\n"
+                + "            @Override public boolean switching() {\n                return a.switchingHost;\n            }\n\n"
+                + "            @Override public String profile() {\n                return a.currentHostId;\n            }\n\n"
+                + "            @Override public boolean open() {\n                return now != null && !now.isClosed();\n            }\n\n"
+                + "            @Override public Pins.Verify verify(Pins.Key key) {\n"
+                + "                return Pins.verify(key, now.remoteBoot, now.fingerprint, now.panes);\n            }\n"
+                + "        });\n"
+                + "        switch (opening.way) {\n"
+                + "            case HERE:\n"
+                + "                a.focusRemotePane(now, pin.key.address);\n"
+                + "                Pins.shared(a).opened(pin.key);\n"
+                + "                return;\n"
+                + "            case REFUSED:\n"
+                + "                a.note(PinsRail.refusal(opening.verdict, pin));\n"
+                + "                return;\n"
+                + "            case AFTER_SWITCH:\n"
+                + "                a.hostPicks.keep(new HostPick(pin.profile, pin.key.address, true, pin));\n"
+                + "                a.note(HostPick.note(a.hostName(a.switchingTo), pin.machineName));\n"
+                + "                return;\n"
+                + "            case AFTER_HELLO:\n"
+                + "                pinAwaitingHello = pin;\n"
+                + "                a.note(WORDS);\n"
+                + "                return;\n"
+                + "            case ELSEWHERE:\n"
+                + "            default:\n"
+                + "                break;\n"
+                + "        }\n"
+                + "        SavedRemoteHost host = pinHost(pin);\n"
+                + "        if (host == null) {\n"
+                + "            a.note(WORDS);\n"
+                + "            return;\n"
+                + "        }\n"
+                + "        a.switchHost(host, pin.key.address);\n"
+                + "        pinArriving = a.switchingHost && host.id.equals(a.switchingTo) ? pin : null;\n"
+                + "    }", openPin);
+        // A pin's tap reaches it.
+        assertTrue(rail.contains("rail.pinsRail = new PinsRail(this, chrome, Pins.shared(this), rail::openPin,"));
     }
 }
