@@ -1742,9 +1742,10 @@ impl Connection<'_> {
         state.view["focused_pane"] = json!(terminal);
         state.view["state"] = json!("ready");
         state.view["status"] = json!("Connected to herdr-core");
-        // An attach that landed answers any earlier refusal.
+        // An attach that landed answers any earlier refusal, and any pick parked.
         if let Some(view) = state.view.as_object_mut() {
             view.remove("refused");
+            view.remove("parked_pane");
         }
         mark_focus(&mut state.view);
         bump(&mut state.view);
@@ -2778,6 +2779,12 @@ fn serve(
                 if connection.reattach.as_ref().is_some_and(|owed| *owed != terminal) {
                     connection.reattach = None;
                 }
+                // The view says so: a machine switch's hidden candidate lands
+                // here, and is shown (then attached) only once the phone adopts it.
+                let mut state = lock(&owner.state);
+                state.view["parked_pane"] = json!(terminal);
+                bump(&mut state.view);
+                drop(state);
                 connection.claim.parked = Some(terminal);
             }
         }
@@ -6844,6 +6851,53 @@ mod claim_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(core.close().iter().any(|seen| *seen == Seen::Frame(2, DETACH, Vec::new())));
+    }
+
+    /// A machine switch's candidate is hidden from the start, and its pick
+    /// can be queued just before the phone leaves the screen, with its close
+    /// still waiting to run. Until the phone adopts (shows) it, it claims
+    /// nothing: on a core that can attach hidden, the attach says hidden and
+    /// unfocused and nothing sizes, shows or focuses the pane; on one that
+    /// cannot, no attach goes out at all, and the view says the pick waits.
+    #[test]
+    fn a_hidden_switch_candidate_claims_no_pane_before_it_is_shown() {
+        for features in [json!(FOCUS_CORE), json!([])] {
+            let core = Mock::start(features.clone(), true, false, false);
+            core.quiet(Duration::from_millis(300));
+            // The switch's focus, queued just before the pause; the close is held.
+            *lock(&core.owner.focus) = Some(("t2".into(), Instant::now()));
+            if features == json!(FOCUS_CORE) {
+                let Seen::Attach(params) = core.next() else { panic!("a hidden attach") };
+                assert_eq!(params["terminal"], "t2");
+                assert_eq!(params["visible"], false);
+                assert_eq!(params["focused"], false);
+            } else {
+                reviewer_wait(|| lock(&core.owner.state).view["parked_pane"] == "t2");
+            }
+            // Nothing claims the pane while it is hidden: no attach (older core),
+            // no RESIZE, VISIBILITY or WINDOW_FOCUS.
+            core.quiet(Duration::from_millis(500));
+            core.close();
+        }
+    }
+
+    /// On screen, the same switch on a core that cannot attach hidden waits
+    /// for nothing: the adoption shows the candidate, and its parked pick
+    /// attaches (sized) at once.
+    #[test]
+    fn showing_a_hidden_candidate_on_an_older_core_attaches_its_pick_at_once() {
+        let core = Mock::start(json!([]), true, false, false);
+        *lock(&core.owner.focus) = Some(("t2".into(), Instant::now()));
+        reviewer_wait(|| lock(&core.owner.state).view["parked_pane"] == "t2");
+        let shown = Instant::now();
+        core.set_visible(true);
+        let Seen::Attach(params) = core.next() else { panic!("attach when shown") };
+        assert!(shown.elapsed() < Duration::from_secs(1), "{:?}", shown.elapsed());
+        assert_eq!(params["terminal"], "t2");
+        assert_eq!(core.next(), Seen::Frame(2, RESIZE, size(90, 40)));
+        reviewer_wait(|| lock(&core.owner.state).view["pane_id"] == "t2");
+        assert!(lock(&core.owner.state).view.get("parked_pane").is_none(), "the pick landed");
+        core.close();
     }
 
     // t21s's probes from the #27 review (gpui-pr27-artifacts), kept as regression tests.

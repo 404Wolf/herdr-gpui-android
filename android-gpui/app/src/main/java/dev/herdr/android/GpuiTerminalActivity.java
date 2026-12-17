@@ -2916,6 +2916,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (hostEpoch.stale(epoch)) throw new java.util.concurrent.CancellationException("left the screen");
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
+                // A candidate, hidden until adopted (before its first focus, which only this
+                // thread sends): its focus attaches hidden and unfocused, or (a core that cannot
+                // say hidden) parks, so a focus queued just before a pause claims no pane on the
+                // desktop. The adoption is what shows it.
+                RemoteNative.setVisible(handle, false);
                 fenced = hostEpoch.hold(epoch, handle);
                 if (!fenced) throw new java.util.concurrent.CancellationException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
@@ -2926,6 +2931,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     switch (hostEpoch.take(epoch, readyHandle)) {
                         case ADOPT:
                             if (picked && readyPane.equals(forcedPane)) rail.requestRailReveal(host.id, readyPane);
+                            // The claim authorizes showing it: sized, focused, and attached
+                            // now on a core that parked the pick while it was hidden.
+                            RemoteNative.setVisible(readyHandle, true);
                             adoptHost(host, readyHandle, readyPane);
                             return;
                         case CLOSE:

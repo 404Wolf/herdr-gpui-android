@@ -135,6 +135,10 @@ final class HostLanding {
                     throw new IllegalStateException("closed: " + state.optString("status"));
                 }
                 landed = pane.equals(state.optString("pane_id")) && "ready".equals(state.optString("state"));
+                // A switch's candidate is hidden until adopted; a core that cannot attach a hidden
+                // viewer keeps the pick parked until then (core_session's `parked_pane`). Nothing
+                // more can land before the adoption shows it, so it is not waited for.
+                if (!landed && !reconnect && pane.equals(state.optString("parked_pane"))) return pane;
                 // herdr-core refused it (audit A3): say why now, never wait out the 20 s.
                 String refused = refusedReason(state, pane);
                 if (refused != null) {

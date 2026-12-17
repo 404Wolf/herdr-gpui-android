@@ -72,6 +72,28 @@ public final class HostLandingTest {
         assertEquals("t3", s.remembered.get("server"));
     }
 
+    /**
+     * An on-screen switch to a core that cannot attach a hidden viewer: the hidden candidate parks
+     * its pick until it is adopted, so the landing returns that pick at once, never waiting out
+     * {@link HostLanding#FOCUS_MS} for an attach that only the adoption can bring.
+     */
+    @Test public void aSwitchWhosePickWaitsToBeShownReturnsItWithoutWaiting() throws Exception {
+        Script s = new Script();
+        s.views.add(view("connecting", ""));
+        s.views.add(view("ready", ""));
+        s.onFocus = pane -> {
+            try {
+                return view("ready", "").put("parked_pane", pane);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        };
+        long began = s.now;
+        assertEquals("t3", s.landing().await("server", "t3", false, 10_000));
+        assertEquals(List.of("t3"), s.focused);
+        assertTrue("waited " + (s.now - began) + " ms", s.now - began <= HostLanding.STEP_MS);
+    }
+
     @Test public void aSpareListsWithoutFocusingAnythingAndLandsOnlyWhenAskedOnThePaneRememberedThen()
             throws Exception {
         Script s = new Script();
