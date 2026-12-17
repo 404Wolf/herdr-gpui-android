@@ -16,10 +16,10 @@ public final class ConnectorSplitTest {
         assertTrue(switching.contains("connector.execute(() -> {"));
         assertFalse("a switch never waits on the pump's thread", switching.contains("worker.execute("));
         String reconnect = SourceText.section(gta, "publishCurrent(\"Reconnecting…\");", ".listed(DIAL_MS);");
-        assertTrue("a reconnect's attempts dial on their own threads", reconnect.contains("dialer.execute(() -> {"));
+        assertTrue("a reconnect's attempts dial on their own threads", reconnect.contains("dials.run(attempt, () -> {"));
         assertTrue(gta.contains("next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);"));
         assertTrue("all stop with the activity",
-                gta.contains("worker.shutdownNow();\n        connector.shutdownNow();\n        dialer.shutdownNow();"));
+                gta.contains("worker.shutdownNow();\n        connector.shutdownNow();\n        dials.shutdown();"));
     }
 
     // Source-text pin: docs/source-pins.md, "remote".

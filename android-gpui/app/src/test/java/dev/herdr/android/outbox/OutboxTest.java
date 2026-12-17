@@ -343,16 +343,37 @@ public final class OutboxTest {
         courier.observe(A, Collections.singletonMap("t1", 7L));
         assertEquals("held, never sent without a tap", 0, writes.get());
         List<Outbox.Outcome> outcomes = new ArrayList<>();
-        courier.send(m.id, live(B, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(B, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
         assertEquals("another machine's pane writes nothing", 0, writes.get());
         assertNull(outcomes.get(0));
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
         assertEquals(1, writes.get());
         assertTrue("sending was on disk before the write", seenOnDisk.get(0).contains("\"state\":\"sending\""));
         assertEquals(Outbox.Outcome.WRITTEN, outcomes.get(1));
         assertEquals(Outbox.State.SENT, courier.outbox().message(m.id).state);
         // A second tap on a sent message writes nothing.
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
+        assertEquals(1, writes.get());
+    }
+
+    @Test public void aLinkInDoubtWritesNothingAndTheMessageStaysHeld() {
+        AtomicInteger writes = new AtomicInteger();
+        OutboxCourier courier = new OutboxCourier(file(), Runnable::run, (handle, attach, text) -> {
+            writes.incrementAndGet();
+            return "{\"outcome\":\"written\"}";
+        });
+        Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
+        List<Outbox.Outcome> outcomes = new ArrayList<>();
+        // Tapped while the link races: nothing tried.
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> false, outcomes::add);
+        // Queued while live, and the link fell in doubt before its turn to write.
+        AtomicInteger asked = new AtomicInteger();
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> asked.incrementAndGet() == 1,
+                outcomes::add);
+        assertEquals(0, writes.get());
+        assertEquals(java.util.Arrays.asList(null, null), outcomes);
+        assertEquals("still held, for a tap once live", Outbox.State.PENDING, courier.outbox().message(m.id).state);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> true, outcomes::add);
         assertEquals(1, writes.get());
     }
 
@@ -368,7 +389,7 @@ public final class OutboxTest {
         courier.outbox().failSaves = false;
         Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
         courier.outbox().failSaves = true;
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", false, null);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", false, handle -> true, null);
         assertEquals("no write without a saved attempt", 0, writes.get());
         assertEquals(Outbox.State.PENDING, courier.outbox().message(m.id).state);
     }

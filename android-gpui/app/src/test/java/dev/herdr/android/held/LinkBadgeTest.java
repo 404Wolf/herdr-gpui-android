@@ -146,4 +146,19 @@ public final class LinkBadgeTest {
         // Spent but back up (no reconnect wanted): hidden as before.
         assertFalse(LinkBadge.look(false, false, true, null, false, null, 0).shown);
     }
+
+    @Test public void theLinksStatusSaysWhyAndForHowLongOnTap() {
+        LinkMachine.Status noNetwork = new LinkMachine.Status(LinkMachine.Phase.NO_NETWORK, true,
+                LinkMachine.Trigger.NO_NETWORK, 1_000);
+        LinkBadge.Look look = LinkBadge.look(noNetwork, 13_500, null, false, null, 0);
+        assertEquals("No network. Reconnecting for 12 s.", look.title);
+        assertTrue(look.description.startsWith("No network. Offline."));
+        LinkMachine.Status silent = new LinkMachine.Status(LinkMachine.Phase.DIALING, true,
+                LinkMachine.Trigger.SILENCE, 0);
+        assertEquals("The host stopped answering. Reconnecting for 3 s.",
+                LinkBadge.look(silent, 3_000, null, false, null, 0).title);
+        LinkMachine.Status blip = new LinkMachine.Status(LinkMachine.Phase.RACING, false,
+                LinkMachine.Trigger.NETWORK, 0);
+        assertFalse("a blip shows nothing", LinkBadge.look(blip, 300, null, false, null, 0).shown);
+    }
 }

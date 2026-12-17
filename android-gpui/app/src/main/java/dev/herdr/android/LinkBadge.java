@@ -88,6 +88,34 @@ final class LinkBadge {
         return look(down, noNetwork, false, problem, cached, when, waiting);
     }
 
+    /**
+     * The indicator for the link as LinkMachine has it, from one read of its status: down and
+     * no network come from the machine alone. On tap it says why (no network, the network
+     * changed, the host stopped answering, the session ended) and for how long it has been
+     * reconnecting. {@code nowMs} is on the machine's clock.
+     */
+    static Look look(LinkMachine.Status status, long nowMs, String problem, boolean cached, String when, int waiting) {
+        Look look = look(status.down(), status.offline(), problem, cached, when, waiting);
+        if (!status.down() || problem != null && !problem.isEmpty()) return look;
+        String why = why(status.trigger, status.offline());
+        String since = status.outageAt < 0 ? "" : " Reconnecting for " + Math.max(0, (nowMs - status.outageAt) / 1000) + " s.";
+        return new Look(look.shown, look.text, why + " " + look.description + since, look.tone, why + since,
+                look.primary, look.queuedOnly);
+    }
+
+    /** Why the link is down, as a sentence. */
+    static String why(LinkMachine.Trigger trigger, boolean noNetwork) {
+        if (noNetwork) return "No network.";
+        switch (trigger) {
+            case NETWORK: return "The network changed.";
+            case SILENCE: return "The host stopped answering.";
+            case LOST: return "The session ended.";
+            case FOREGROUND: return "Reconnecting after the app was away.";
+            case USER: return "Reconnecting, as asked.";
+            default: return "Reconnecting.";
+        }
+    }
+
     /** What the indicator says once a network's reconnect attempts are spent. */
     static final String STOPPED = "offline · tap to reconnect";
 
