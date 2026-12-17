@@ -253,6 +253,7 @@ pub fn inspect(raw: &str) -> Result<String> {
     let key = runtime.block_on(herdr_remote_transport::inspect_host_key(
         &config,
         CancellationToken::new(),
+        network_hints(),
     ))?;
     Ok(serde_json::to_string(&json!({"fingerprint": key}))?)
 }

@@ -33,6 +33,15 @@ impl IrohFixture {
     }
 
     async fn with_auth(auth: TestAuth) -> Self {
+        Self::build(auth, None).await
+    }
+
+    /// Takes no connection until `gate` opens: a client's QUIC handshake waits.
+    async fn gated(gate: tokio::sync::oneshot::Receiver<()>) -> Self {
+        Self::build(TestAuth::Normal, Some(gate)).await
+    }
+
+    async fn build(auth: TestAuth, gate: Option<tokio::sync::oneshot::Receiver<()>>) -> Self {
         let ssh = Fixture::with_options("127.0.0.1", auth).await;
         let Transport::Tcp { port, .. } = ssh.config.transport else {
             unreachable!()
@@ -47,6 +56,9 @@ impl IrohFixture {
         let connection_count = connections.clone();
         let stream_count = streams.clone();
         let task = tokio::spawn(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let mut sessions = tokio::task::JoinSet::new();
             while let Some(incoming) = accepting.accept().await {
                 let connections = connection_count.clone();
@@ -116,7 +128,7 @@ impl IrohFixture {
         token: CancellationToken,
         hints: &NetworkHints,
     ) -> Result<Session> {
-        connect_with_target(config, credentials, token, self.target(), hints.subscribe()).await
+        connect_with_target(config, credentials, token, self.target(), hints.following()).await
     }
 
     async fn session(&self) -> Session {
@@ -160,9 +172,13 @@ async fn iroh_raw_ssh_exec_uses_one_stream_with_exact_alpn() {
 #[tokio::test]
 async fn iroh_inspection_never_sends_credentials() {
     let fixture = IrohFixture::new().await;
-    let fingerprint = inspect_with_target(fixture.target(), CancellationToken::new())
-        .await
-        .unwrap();
+    let fingerprint = inspect_with_target(
+        fixture.target(),
+        CancellationToken::new(),
+        NetworkHints::default().following(),
+    )
+    .await
+    .unwrap();
     assert_eq!(Some(fingerprint), fixture.ssh.config.expected_fingerprint);
     assert_eq!(fixture.ssh.password_attempts.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.ssh.publickey_attempts.load(Ordering::SeqCst), 0);
@@ -211,47 +227,134 @@ async fn iroh_bridge_preserves_binary_bytes_and_closes_on_drop() {
     fixture.finish().await;
 }
 
-/// Network changes heard all through a dial and the session after it are
-/// told to the endpoint without holding either up.
+/// Each hint told to an endpoint, as the production telling does it, and
+/// reported on `told`.
+fn recording(
+    hints: &NetworkHints,
+    told: tokio::sync::mpsc::UnboundedSender<()>,
+) -> Following<impl FnMut(Endpoint) -> NetworkChange + Send + 'static> {
+    Following {
+        hints: hints.subscribe(),
+        tell: move |endpoint| {
+            let _ = told.send(());
+            network_change(endpoint)
+        },
+    }
+}
+
+/// Review of PR #145: an Iroh dial whose QUIC handshake is held (the host's
+/// side takes nothing yet) is told of a network change during it, for a
+/// session and for an inspection alike. Here the telling opens the host.
 #[tokio::test]
-async fn an_iroh_session_follows_network_hints_through_its_dial_and_after() {
-    let fixture = IrohFixture::new().await;
+async fn an_iroh_handshake_under_way_is_told_of_a_network_change() {
+    for inspecting in [false, true] {
+        let (open, gate) = tokio::sync::oneshot::channel();
+        let fixture = IrohFixture::gated(gate).await;
+        let hints = NetworkHints::default();
+        let mut open = Some(open);
+        let following = Following {
+            hints: hints.subscribe(),
+            tell: move |endpoint| {
+                if let Some(open) = open.take() {
+                    let _ = open.send(());
+                }
+                network_change(endpoint)
+            },
+        };
+        let address = fixture.address.clone();
+        let changing = hints.clone();
+        // The phone changes network once the dial is under way.
+        let target = async move {
+            let endpoint = local_endpoint().await;
+            changing.changed();
+            Ok(DialTarget::Iroh { endpoint, address })
+        };
+        let dial = async {
+            if inspecting {
+                inspect_with_target(target, CancellationToken::new(), following)
+                    .await
+                    .map(drop)
+            } else {
+                connect_with_target(
+                    &fixture.ssh.config,
+                    Credentials::password("public-test-password".into()),
+                    CancellationToken::new(),
+                    target,
+                    following,
+                )
+                .await
+                .map(drop)
+            }
+        };
+        tokio::time::timeout(CONNECT_TIMEOUT, dial)
+            .await
+            .expect("the dial was never told of the change")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
+            .await
+            .unwrap();
+        fixture.finish().await;
+    }
+}
+
+/// Review of PR #145: one change is told to every connection following the
+/// hints, each once, and a connection that ended is told nothing more.
+#[tokio::test]
+async fn every_iroh_connection_following_the_hints_is_told_each_change() {
+    let first = IrohFixture::new().await;
+    let second = IrohFixture::new().await;
     let hints = NetworkHints::default();
-    let stop = CancellationToken::new();
-    let sending = hints.clone();
-    let ending = stop.clone();
-    let sender = tokio::spawn(async move {
-        while !ending.is_cancelled() {
-            sending.changed();
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    });
-    let session = fixture
-        .connect_following(
-            &fixture.ssh.config,
-            Credentials::password("public-test-password".into()),
-            CancellationToken::new(),
-            &hints,
-        )
+    let credentials = || Credentials::password("public-test-password".into());
+    let (first_told, mut first_heard) = tokio::sync::mpsc::unbounded_channel();
+    let (second_told, mut second_heard) = tokio::sync::mpsc::unbounded_channel();
+    let one = connect_with_target(
+        &first.ssh.config,
+        credentials(),
+        CancellationToken::new(),
+        first.target(),
+        recording(&hints, first_told),
+    )
+    .await
+    .unwrap();
+    let two = connect_with_target(
+        &second.ssh.config,
+        credentials(),
+        CancellationToken::new(),
+        second.target(),
+        recording(&hints, second_told),
+    )
+    .await
+    .unwrap();
+    hints.changed();
+    for heard in [&mut first_heard, &mut second_heard] {
+        tokio::time::timeout(Duration::from_secs(2), heard.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    drop(one);
+    tokio::time::timeout(Duration::from_secs(2), first.ssh.disconnected.notified())
         .await
         .unwrap();
-    let (socket, guard) = session.into_bridge("echo").await.unwrap().into_parts();
-    socket.set_nonblocking(true).unwrap();
-    let mut socket = tokio::net::UnixStream::from_std(socket).unwrap();
-    socket.write_all(b"moved").await.unwrap();
-    let mut output = [0; 5];
-    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut output))
+    // Ended: its follower went with it (its channel closes); the other is told.
+    hints.changed();
+    tokio::time::timeout(Duration::from_secs(2), second_heard.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(&output, b"moved");
-    stop.cancel();
-    sender.await.unwrap();
-    drop(guard);
-    tokio::time::timeout(Duration::from_secs(2), fixture.ssh.disconnected.notified())
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), first_heard.recv())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(second_heard.try_recv().is_err(), "told twice of one change");
+    drop(two);
+    tokio::time::timeout(Duration::from_secs(2), second.ssh.disconnected.notified())
         .await
         .unwrap();
-    fixture.finish().await;
+    first.finish().await;
+    second.finish().await;
 }
 
 #[tokio::test]
@@ -358,7 +461,7 @@ async fn missing_pin_or_prior_cancellation_never_starts_iroh_discovery() {
             Credentials::password("unused".into()),
             CancellationToken::new(),
             target,
-            NetworkHints::default().subscribe(),
+            NetworkHints::default().following(),
         )
         .await,
         Err(Error::MissingFingerprint)
@@ -367,7 +470,7 @@ async fn missing_pin_or_prior_cancellation_never_starts_iroh_discovery() {
     token.cancel();
     let target = async { panic!("network future must never be polled") };
     assert!(matches!(
-        inspect_with_target(target, token).await,
+        inspect_with_target(target, token, NetworkHints::default().following()).await,
         Err(Error::Cancelled)
     ));
 }
@@ -388,6 +491,7 @@ async fn iroh_inspection_drains_before_its_dedicated_runtime_is_destroyed() {
                     })
                 },
                 CancellationToken::new(),
+                NetworkHints::default().following(),
             ))
             .unwrap()
     })
@@ -419,7 +523,7 @@ async fn iroh_bridge_shutdown_drains_before_its_dedicated_runtime_is_destroyed()
                         address,
                     })
                 },
-                NetworkHints::default().subscribe(),
+                NetworkHints::default().following(),
             )
             .await
             .unwrap();
@@ -453,7 +557,7 @@ async fn iroh_session_shutdown_drains_before_its_dedicated_runtime_is_destroyed(
                         address,
                     })
                 },
-                NetworkHints::default().subscribe(),
+                NetworkHints::default().following(),
             )
             .await
             .unwrap();
