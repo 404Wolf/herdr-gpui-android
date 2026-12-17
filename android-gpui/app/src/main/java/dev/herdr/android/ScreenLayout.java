@@ -2,7 +2,8 @@ package dev.herdr.android;
 
 /**
  * The terminal screen's layout as one decision: folded or not, where the work
- * panel goes, whether the rail can dock, and whether the keyboard is up.
+ * panel goes, and whether the keyboard is up (the rail beside the panel is
+ * {@link SplitScreen}'s).
  *
  * <p>Wolf's broken fold (12-06): these were decided apart, at different
  * times. The panel's page used 640 dp for "the cover" while Back, the toolbar
@@ -22,18 +23,15 @@ final class ScreenLayout {
     final boolean modeChanged;
     /** The on-screen keyboard is over this window: the cluster's first slot puts it away. */
     final boolean keyboardUp;
-    /** No room to dock the rail: the cover, or the unfolded split while the panel shows. */
-    final boolean railCompact;
     /** The panel's place, from the same mode. */
     final WorkPanelLayout panel;
 
     private ScreenLayout(boolean cover, boolean coverOpen, boolean modeChanged, boolean keyboardUp,
-            boolean railCompact, WorkPanelLayout panel) {
+            WorkPanelLayout panel) {
         this.cover = cover;
         this.coverOpen = coverOpen;
         this.modeChanged = modeChanged;
         this.keyboardUp = keyboardUp;
-        this.railCompact = railCompact;
         this.panel = panel;
     }
 
@@ -54,8 +52,6 @@ final class ScreenLayout {
         boolean changed = before != null && before.cover != cover;
         boolean open = cover && coverOpen && !changed && !shell;
         WorkPanelLayout.Choice c = choice == null ? WorkPanelLayout.Choice.DEFAULT : choice;
-        boolean railCompact = cover || WorkPanelLayout.splitsWithRail(widthDp, shell, c.hidden);
-        return new ScreenLayout(cover, open, changed, keyboardUp, railCompact,
-                WorkPanelLayout.of(widthDp, shell, open, c));
+        return new ScreenLayout(cover, open, changed, keyboardUp, WorkPanelLayout.of(widthDp, shell, open, c));
     }
 }

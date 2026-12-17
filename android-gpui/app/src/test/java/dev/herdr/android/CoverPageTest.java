@@ -35,7 +35,7 @@ public final class CoverPageTest {
         assertEquals(750f, WorkPanelLayout.coverOffset(0.25f, 1000), 1e-3f);
         assertEquals(0f, WorkPanelLayout.coverOffset(1.4f, 1000), 0f);
         // The unfolded split is untouched: still finger-tracking, no full-page snap.
-        assertEquals(0.3f, WorkPanelLayout.live(949, 0.3f).share, 1e-6f);
+        assertEquals(0.3f, WorkPanelLayout.live(949, 0.3f, 0).share, 1e-6f);
         assertFalse(WorkPanelLayout.of(949, false, false).overlay);
     }
 
@@ -43,7 +43,7 @@ public final class CoverPageTest {
         String divider = source("PanelDivider");
         // On the cover the strip is there while the page is away; the pull reports how much shows.
         assertTrue(divider.contains("layout.overlay && (!layout.shown || revealing)"));
-        assertTrue(divider.contains("liveShare(cover ? WorkPanelLayout.coverRevealed(xDp, windowDp)"));
+        assertTrue(divider.contains("float visible = WorkPanelLayout.coverRevealed(xDp, windowDp);"));
         assertTrue(divider.contains("WorkPanelLayout.coverOpens(WorkPanelLayout.coverRevealed(xDp, windowDp), vx)"));
         assertTrue(divider.contains("setSystemGestureExclusionRects"));
         String panel = source("WorkPanel");
@@ -56,7 +56,7 @@ public final class CoverPageTest {
         assertTrue(panel.contains("if (!on) scrollOf[tab.ordinal()] = scroll.getScrollY();"));
         String gta = source("GpuiTerminalActivity");
         // The viewer's dismiss owns the screen while it shows.
-        assertTrue(gta.contains("panelDivider.place(filePager == null || !filePager.showingFile(), layout, choice,"));
+        assertTrue(gta.contains("panelDivider.place(filePager == null || !filePager.showingFile(), layout,"));
         assertTrue(gta.contains("float offset = coverMoving ? WorkPanelLayout.coverOffset(coverLive, rootWidth) : 0;"));
         assertTrue(gta.contains("page.animate().translationX(open ? 0 : root().getWidth())"));
     }
