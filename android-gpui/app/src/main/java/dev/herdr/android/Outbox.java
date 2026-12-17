@@ -93,9 +93,12 @@ final class Outbox {
         }
     }
 
-    /** What one send did, as {@code RemoteNative.compose} reports it. */
+    /**
+     * What one send did, as the session thread's write reports it ({@code RemoteNative.compose}),
+     * never as a queue's admission.
+     */
     enum Outcome {
-        /** Every byte left for the attach on screen. */
+        /** Every byte left for the attach on screen, and herdr-core read them all. */
         WRITTEN,
         /** Nothing was written: the link or the attach was gone first. */
         UNWRITTEN,
@@ -733,6 +736,74 @@ final class Outbox {
                 break;
         }
         version++;
+    }
+
+    /**
+     * A write that may or may not have reached its pane: the one record of that doubt. It is the
+     * message itself, kept on disk as {@link State#NEEDS_YOU} for {@link Reason#UNSURE} with
+     * exactly what was written and when, until the user decides. No normal tap moves it (a
+     * {@link #claim} takes only a pending message); only an explicit "Send again"
+     * ({@link #resend}) or Discard ({@link #take}) does, or a late outcome for the same id
+     * ({@link #resolve}). Nothing sends it again by itself.
+     */
+    static final class Uncertain {
+        final String id;
+        /** Where it was going: the pane and machine it was typed for. */
+        final Target owner;
+        /** Exactly what may have been written. */
+        final String text;
+        /** When the write began (epoch ms); 0 when unknown. */
+        final long since;
+        final Reason why;
+
+        Uncertain(String id, Target owner, String text, long since, Reason why) {
+            this.id = id;
+            this.owner = owner;
+            this.text = text;
+            this.since = since;
+            this.why = why;
+        }
+    }
+
+    /** The writes in doubt, oldest first (see {@link Uncertain}). */
+    synchronized List<Uncertain> uncertain() {
+        List<Uncertain> doubts = new ArrayList<>();
+        for (Entry e : entries) {
+            if (!uncertain(e)) continue;
+            doubts.add(new Uncertain(e.id, e.target, e.attemptText != null ? e.attemptText : e.text,
+                    e.attemptAt, e.reason));
+        }
+        return doubts;
+    }
+
+    private static boolean uncertain(Entry entry) {
+        return entry.state == State.NEEDS_YOU && entry.reason == Reason.UNSURE && entry.clearedUntil == 0;
+    }
+
+    /**
+     * A late outcome for a write in doubt settles it: written, it is sent (a message typed at
+     * once from its live pane leaves, as a written one does); unwritten, it is pending again,
+     * a tap away, and was never sent. Unsure changes nothing. True when it changed.
+     */
+    synchronized boolean resolve(String id, Outcome late, long wallMs) {
+        Entry entry = find(id);
+        if (entry == null || !uncertain(entry) || late == Outcome.UNSURE) return false;
+        if (late == Outcome.WRITTEN && "now".equals(entry.attemptMode)) {
+            remove(entry);
+        } else if (late == Outcome.WRITTEN) {
+            entry.state = State.SENT;
+            entry.sentAt = wallMs;
+            entry.reason = null;
+            entry.known = "";
+        } else {
+            entry.state = State.PENDING;
+            // A migrated message stays unverified: its pane is affirmed at the tap.
+            entry.reason = entry.target.machine == null ? Reason.UNVERIFIED : null;
+            entry.tapRequired = true;
+            entry.known = "not sent: the pane was not live";
+        }
+        version++;
+        return true;
     }
 
     private static void needsYou(Entry entry, Reason reason) {

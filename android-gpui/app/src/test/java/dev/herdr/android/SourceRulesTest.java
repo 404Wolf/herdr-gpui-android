@@ -166,7 +166,7 @@ public final class SourceRulesTest {
      */
     private static final List<String> LINK_PATH = Arrays.asList(
             "fail", "showLinkProblem", "showShellEnd", "clearLinkProblem", "showLinkDown", "showLinkUp",
-            "autoReconnect", "updateLinkBadge", "toggleLinkActions", "useLinkAction", "renderLinkActions",
+            "linkStep", "perform", "dropLiveLink", "closeParkedLink", "updateLinkBadge", "toggleLinkActions", "useLinkAction", "renderLinkActions",
             "linkTouch", "linkRegions", "linkRowBottom", "postLinkCollapse", "linkAccessibilityFocused",
             "pumpShell");
 

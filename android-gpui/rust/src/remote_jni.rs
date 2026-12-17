@@ -569,6 +569,75 @@ pub extern "system" fn Java_dev_herdr_android_RemoteNative_close(
     remote::close(handle as u64);
 }
 
+/// Waits up to `wait_ms` for session `handle`'s native work to end: see
+/// [`remote::await_exit`]. Blocks: worker threads only.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_awaitExit(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    wait_ms: jlong,
+) -> jboolean {
+    let wait = std::time::Duration::from_millis(u64::try_from(wait_ms).unwrap_or(0));
+    u8::from(remote::await_exit(handle as u64, wait))
+}
+
+/// The phone shows (true) or parks (false) this session: see [`remote::set_visible`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_setVisible(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    visible: jboolean,
+) {
+    // A session already closed has nothing to show or hide.
+    let _ = remote::set_visible(handle as u64, visible != 0);
+}
+
+/// The phone's link machine opens or closes this session's input: see
+/// [`remote::set_input_allowed`]. Takes the session's state lock briefly.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_setInputAllowed(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    allowed: jboolean,
+) {
+    // A session already closed takes nothing anyway.
+    let _ = remote::set_input_allowed(handle as u64, allowed != 0);
+}
+
+/// Session `handle`'s input epoch while its gate is open, -1 while it is
+/// closed or the session is gone: see [`remote::input_epoch`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_inputEpoch(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jlong {
+    match remote::input_epoch(handle as u64) {
+        Ok(Some(epoch)) => jlong::try_from(epoch).unwrap_or(jlong::MAX),
+        Ok(None) | Err(_) => -1,
+    }
+}
+
+/// The phone wants proof number `probe` of this session's link: see [`remote::probe`].
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_herdr_android_RemoteNative_probe(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    probe: jlong,
+) {
+    // A session already closed has nothing to prove; its race is lost anyway.
+    let _ = remote::probe(handle as u64, probe.max(0) as u64);
+}
+
 /// Wolf used the phone (item 71): see [`remote::used`]. Cheap: an atomic store.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

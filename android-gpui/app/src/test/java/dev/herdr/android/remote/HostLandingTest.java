@@ -72,6 +72,125 @@ public final class HostLandingTest {
         assertEquals("t3", s.remembered.get("server"));
     }
 
+    /**
+     * A machine switch whose pane never attaches keeps its permissive wait (it returns the pane it
+     * asked for) but saves nothing: only a pane a poll reported attached is remembered.
+     */
+    @Test public void aMachineSwitchWhosePaneNeverAttachesSavesNothing() throws Exception {
+        Script s = new Script();
+        s.views.add(view("ready", ""));
+        s.onFocus = pane -> view("ready", "");
+        assertEquals("t3", s.landing().await("laptop", "t3", true, 10_000));
+        assertEquals(List.of("t3"), s.focused);
+        assertTrue("it waited out the landing", s.now >= HostLanding.FOCUS_MS);
+        assertEquals(null, s.remembered.get("laptop"));
+    }
+
+    /** A machine switch whose pane attaches remembers it. */
+    @Test public void aMachineSwitchRemembersThePaneThatAttached() throws Exception {
+        Script s = new Script();
+        s.views.add(view("ready", ""));
+        assertEquals("t3", s.landing().await("laptop", "t3", true, 10_000));
+        assertEquals("t3", s.remembered.get("laptop"));
+    }
+
+    @Test public void aSpareListsWithoutFocusingAnythingAndLandsOnlyWhenAskedOnThePaneRememberedThen()
+            throws Exception {
+        Script s = new Script();
+        s.views.add(view("connecting", ""));
+        s.views.add(view("ready", ""));
+        HostLanding landing = s.landing();
+        landing.listed(10_000);
+        assertTrue("a spare attaches nothing while it races", s.focused.isEmpty());
+        // A pane picked with no link while the spare raced is where it lands.
+        s.remembered.put("server", "t3");
+        assertEquals("t3", landing.land("server", false));
+        assertEquals(List.of("t3"), s.focused);
+    }
+
+    @Test public void aReconnectLandingRemembersNothingItselfAndOnlyReturnsAnAttachedPane() throws Exception {
+        Script s = new Script();
+        s.views.add(view("ready", ""));
+        s.remembered.put("server", "t3");
+        assertEquals("t3", s.landing().land("server", false));
+        s.remembered.clear();
+        s.views.add(view("ready", ""));
+        assertEquals("t2", s.landing().land("server", false));
+        assertTrue("nothing written from the candidate's thread", s.remembered.isEmpty());
+
+        Script never = new Script();
+        never.views.add(view("ready", ""));
+        never.onFocus = pane -> view("ready", "");
+        try {
+            never.landing().land("server", false);
+            fail("landed with nothing attached");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("never attached"));
+        }
+
+        Script closes = new Script();
+        closes.views.add(view("ready", ""));
+        closes.onFocus = pane -> view("closed", "");
+        try {
+            closes.landing().land("server", false);
+            fail("landed on a closed session");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().startsWith("closed"));
+        }
+    }
+
+    /**
+     * Review of PR #135: picks made while the spare attaches are followed, and it lands on the
+     * latest one; when they keep coming past {@link HostLanding#PICKS} attaches it fails, never
+     * returning a pane it did not attach.
+     */
+    @Test public void aReconnectLandsOnTheLatestPickOrFailsNeverOnAnUnattachedPane() throws Exception {
+        Script follows = new Script();
+        follows.views.add(view("ready", ""));
+        follows.remembered.put("server", "t1");
+        // The user picks t3 while t1 attaches.
+        follows.onFocus = pane -> {
+            if (pane.equals("t1")) follows.remembered.put("server", "t3");
+            return view("ready", pane);
+        };
+        assertEquals("t3", follows.landing().land("server", false));
+        assertEquals(List.of("t1", "t3"), follows.focused);
+
+        Script restless = new Script();
+        restless.views.add(view("ready", ""));
+        restless.remembered.put("server", "t1");
+        // Each attach sees a newer pick: t1 picks t2, t2 picks t3, t3 picks t1 ...
+        restless.onFocus = pane -> {
+            restless.remembered.put("server", pane.equals("t1") ? "t2" : pane.equals("t2") ? "t3" : "t1");
+            return view("ready", pane);
+        };
+        try {
+            String landed = restless.landing().land("server", false);
+            fail("returned " + landed + " with the pick still moving");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("pick kept changing"));
+        }
+        assertEquals(HostLanding.PICKS, restless.focused.size());
+
+        // A switch keeps its permissive answer, but only ever a pane it attached.
+        restless.focused.clear();
+        restless.remembered.put("server", "t1");
+        restless.views.add(view("ready", ""));
+        assertEquals("the last pane attached", "t3", restless.landing().await("server", "t1", false, 10_000));
+        assertEquals(List.of("t1", "t2", "t3"), restless.focused);
+    }
+
+    @Test public void aSpareThatNeverListsGivesUpInItsTime() throws Exception {
+        Script s = new Script();
+        s.views.add(new JSONObject().put("state", "connecting").put("panes", new JSONArray()));
+        try {
+            s.landing().listed(6_000);
+            fail("listed with no list");
+        } catch (IllegalStateException expected) {
+            assertTrue(s.now >= 6_000 && s.now < 6_000 + HostLanding.STEP_MS);
+        }
+    }
+
     @Test public void withoutAPickItTakesTheRememberedPaneThenOneThatIsWorking() throws Exception {
         Script s = new Script();
         s.views.add(view("ready", ""));

@@ -661,7 +661,7 @@ pub extern "system" fn Java_dev_herdr_android_GpuiTerminalActivity_nativeHold(
     _class: JClass<'_>,
     generation: jlong,
 ) {
-    model::mailbox().hold(generation);
+    crate::remote::hold_frame(generation);
 }
 
 #[allow(unsafe_code)]

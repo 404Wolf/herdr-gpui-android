@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -100,14 +101,17 @@ final class OutboxCourier {
      * of session {@code handle}, as {@code wireText}. The attempt is saved first; the outcome is
      * saved, then told to {@code done} (on the courier's thread). {@code immediate}: typed at
      * once from the composer in that live pane, so a written one leaves instead of staying as
-     * "sent · check it arrived". Null outcome: nothing was tried (it was not the lane's pending
-     * head, or the attempt could not be saved).
+     * "sent · check it arrived". {@code mayType}: the link's rule for the session
+     * (LinkMachine.inputAllowed), asked again just before the write, so a send queued before the
+     * link fell in doubt is held instead. Null outcome: nothing was tried (it was not the lane's
+     * pending head, the attempt could not be saved, or the link refused it).
      */
     void send(String id, Outbox.Live live, long handle, long attach, String wireText, boolean immediate,
-            Consumer<Outbox.Outcome> done) {
+            LongPredicate mayType, Consumer<Outbox.Outcome> done) {
         thread.execute(() -> {
             Outbox.Outcome outcome = null;
             try {
+                if (!mayType.test(handle)) return;
                 if (!outbox.claim(id, live, wireText, System.currentTimeMillis(), immediate)) return;
                 if (!outbox.save()) {
                     // Unrecorded, a write could be repeated after a crash: nothing is written.
@@ -115,6 +119,13 @@ final class OutboxCourier {
                     return;
                 }
                 changed();
+                if (!mayType.test(handle)) {
+                    // The link fell in doubt meanwhile: still held, never written.
+                    outbox.unclaim(id);
+                    outbox.save();
+                    changed();
+                    return;
+                }
                 outcome = type(handle, attach, wireText);
                 outbox.settle(id, outcome, System.currentTimeMillis(), !immediate);
                 outbox.save();
@@ -186,6 +197,18 @@ final class OutboxCourier {
             changed();
         });
         return true;
+    }
+
+    /**
+     * A late outcome for a write in doubt ({@link Outbox#resolve}), saved on the courier's
+     * thread. Never a send: an unwritten one is pending again, a tap away.
+     */
+    void resolve(String id, Outbox.Outcome late) {
+        thread.execute(() -> {
+            if (!outbox.resolve(id, late, System.currentTimeMillis())) return;
+            outbox.save();
+            changed();
+        });
     }
 
     /** "Send again" on a message that needs the user or was sent: pending again, a tap away. */

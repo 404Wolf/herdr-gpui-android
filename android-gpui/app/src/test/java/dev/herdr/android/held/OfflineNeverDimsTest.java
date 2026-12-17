@@ -46,7 +46,7 @@ public final class OfflineNeverDimsTest {
         // A shell never holds or replays input: only a Herdr pane is resumable.
         assertTrue(SourceText.body(terminal, "resumable").contains("!shellMode()"));
         String reconnect = SourceText.body(terminal, "reconnectCurrentHost");
-        String shellBranch = reconnect.substring(0, reconnect.indexOf("if (reconnectRunning) {"));
+        String shellBranch = reconnect.substring(0, reconnect.indexOf("if (machine == null || currentHostId == null) {"));
         assertTrue(shellBranch.contains("startShell();"));
         assertTrue(!shellBranch.contains("pendingInput") && !shellBranch.contains("holdUnsent"));
     }

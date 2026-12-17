@@ -120,6 +120,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         thread.setDaemon(true);
         return thread;
     });
+    /** A reconnect's attempts: at most {@link LinkMachine#MAX_RACERS} opening at once. */
+    private final LinkDials dials = new LinkDials(LinkMachine.MAX_RACERS);
+    /**
+     * Closes cancelled attempts' sessions and waits for their native work to end: never on the
+     * main thread (closing takes their locks). A thread each, so one slow exit holds up no other close.
+     */
+    private final java.util.concurrent.ExecutorService linkCloser = java.util.concurrent.Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task, "herdr-link-close");
+        thread.setDaemon(true);
+        return thread;
+    });
     private GpuiLaunch.Session launch;
     Connection connection;
     private String shortcutJson;
@@ -981,34 +992,21 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     }
 
     /**
-     * Another computer was picked: the attempt in flight (a reconnect or a
-     * switch) is for the old one. Its opening handle is closed so it fails
-     * fast, and whatever it returns later is ignored. Main thread.
+     * Another computer was picked: the attempts in flight are for the old one. They are
+     * cancelled (their handles closed, so they fail fast) and whatever they return later is
+     * ignored. Main thread.
      */
     private void pickedAnotherHost() {
         hostEpoch.change();
-        long opening = reconnectHandle;
-        reconnectHandle = 0;
-        if (opening > 0) RemoteNative.close(opening);
+        linkStep(LinkMachine.Event.hostChanged());
     }
 
-    /** The indicator's Reconnect: a new epoch of attempts, the first at once. Main thread. */
+    /** The indicator's Reconnect. Main thread. */
     private void reconnectByHand() {
-        if (monitor == null || shellMode()) {
-            reconnectCurrentHost();
-            return;
-        }
-        monitor.retry();
-        showLinkDown();
-    }
-
-    /** After a stale attempt ends: try the computer picked now, if one is wanted. Main thread. */
-    private void retryCurrentHost() {
-        if (destroyed || !hostResumed || monitor == null || !monitor.reconnecting()) return;
         reconnectCurrentHost();
     }
 
-    /** Reuses the saved host for this session; no credential is kept in memory. */
+    /** Reconnects to the saved host now, if nothing already is; no credential is kept in memory. */
     void reconnectCurrentHost() {
         if (shellMode()) {
             // A shell has no state to resume: reconnecting opens a fresh one.
@@ -1017,45 +1015,125 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             startShell();
             return;
         }
-        if (reconnectRunning) {
-            // A newer attempt replaces one still running: the network came back while it
-            // hung on the dead path (factory-9zz.1). Its handle closes, so it ends at once,
-            // and whatever it returns is ignored by its sequence number.
-            long hanging = reconnectHandle;
-            reconnectHandle = 0;
-            if (hanging > 0) RemoteNative.close(hanging);
-            android.util.Log.i("herdr-reconnect", "attempt " + reconnectSeq + " replaced");
+        if (machine == null || currentHostId == null) {
+            showLinkProblem("Open the host list to reconnect");
+            return;
         }
-        reconnectRunning = true;
-        final int seq = ++reconnectSeq;
-        final long startedAt = SystemClock.uptimeMillis();
-        final String id = currentHostId;
-        final int epoch = hostEpoch.now();
+        // The problem shown goes only once the link acts on the tap (LinkMachine decides).
+        if (!linkStep(LinkMachine.Event.userRetry()).isEmpty()) clearLinkProblem();
+    }
+
+    /**
+     * Applies one event to the link (LinkMachine) and performs what it decides, logged under
+     * herdr-link with the time since the outage began: what a device check reads. Main thread.
+     */
+    private List<LinkMachine.Effect> linkStep(LinkMachine.Event event) {
+        if (machine == null || destroyed) return Collections.emptyList();
+        // Elapsed real time: it counts deep sleep, so a parked session's minute is a real one.
+        long now = SystemClock.elapsedRealtime();
+        LinkMachine.Phase before = machine.phase();
+        long outageBefore = machine.outageAt();
+        LinkMachine.Trigger causeBefore = machine.trigger();
+        List<LinkMachine.Effect> effects = machine.step(event, now);
+        LinkMachine.Phase after = machine.phase();
+        long outage = machine.outageAt() >= 0 ? machine.outageAt() : outageBefore;
+        LinkMachine.Trigger cause = machine.outageAt() >= 0 ? machine.trigger() : causeBefore;
+        if (before != after || !effects.isEmpty()) {
+            android.util.Log.i("herdr-link", event + ": " + before + " -> " + after
+                    + (outage < 0 ? "" : " +" + (now - outage) + " ms " + cause) + " " + effects);
+        }
+        if (after == LinkMachine.Phase.LIVE && before != LinkMachine.Phase.LIVE && outage >= 0) {
+            // Each recovery, from its own trigger: a probe that came back, or a session adopted.
+            android.util.Log.i("herdr-link", "live trigger=" + cause + " +" + (now - outage) + " ms");
+        }
+        for (LinkMachine.Effect effect : effects) perform(effect);
+        if (networks != null) networks.listen(after != LinkMachine.Phase.OFF_SCREEN);
+        showLinkDown();
+        return effects;
+    }
+
+    /**
+     * The physical networks the phone has now, for LinkMachine's starting point. The callbacks
+     * are registered first, so a network lost after this read still reports its loss (Android
+     * posts their reports to the main thread, after the machine took this starting point).
+     * Main thread.
+     */
+    private java.util.Set<Long> networksNow() {
+        if (networks == null) return Collections.emptySet();
+        networks.listen(true);
+        return networks.physicalNow();
+    }
+
+    /**
+     * Whether input may go to {@code target} now: LinkMachine's one rule (the live session on
+     * screen, not parked or in doubt). Every path that types, sends or scrolls the remote pane
+     * asks it. A connection with no machine (a shell, the companion) always may. Any thread.
+     */
+    private boolean linkInputAllowed(Connection target) {
+        LinkMachine link = machine;
+        return target != null && (link == null || target.remoteHandle <= 0 || link.inputAllowed(target.remoteHandle));
+    }
+
+    /** {@link #linkInputAllowed} for a session handle (the Outbox's send). Any thread. */
+    private boolean handleTakesInput(long handle) {
+        LinkMachine link = machine;
+        return link == null || link.inputAllowed(handle);
+    }
+
+    private void perform(LinkMachine.Effect effect) {
+        switch (effect.kind) {
+            case DIAL: dialAttempt(effect.attempt); return;
+            case LAND: landAttempt(effect.attempt); return;
+            case CANCEL: {
+                LinkAttempt attempt = attempts.remove(effect.attempt);
+                if (attempt != null) dials.cancel(attempt);
+                return;
+            }
+            case DROP_LIVE: dropLiveLink(effect.handle); return;
+            case PARK: parkLink(effect.handle); return;
+            case UNPARK: unparkLink(effect.handle); return;
+            case CLOSE_PARKED: closeParkedLink(effect.handle); return;
+            case PROBE: RemoteNative.probe(effect.handle, effect.probe); return;
+            case OPEN_INPUT: RemoteNative.setInputAllowed(effect.handle, true); return;
+            case CLOSE_INPUT: RemoteNative.setInputAllowed(effect.handle, false); return;
+            case ARM: {
+                LinkMachine.Event fired = LinkMachine.Event.timer(effect.timer, effect.token);
+                Runnable run = () -> {
+                    linkTimers.remove(effect.timer);
+                    linkStep(fired);
+                };
+                Runnable old = linkTimers.put(effect.timer, run);
+                if (old != null) main.removeCallbacks(old);
+                main.postDelayed(run, effect.delayMs);
+                return;
+            }
+            case DISARM: {
+                Runnable old = linkTimers.remove(effect.timer);
+                if (old != null) main.removeCallbacks(old);
+                return;
+            }
+            default:
+        }
+    }
+
+    /**
+     * One reconnect attempt: a new session to the computer on screen, until it has the host's
+     * list (or {@link #DIAL_MS} passes). It attaches nothing: LinkMachine lands it only if it
+     * wins its race. Main thread; the session opens on {@link #dials}, unless cancelled first.
+     */
+    private void dialAttempt(int id) {
+        final String hostId = currentHostId;
+        final LinkAttempt attempt = new LinkAttempt(SystemClock.elapsedRealtime(), linkCloser, RemoteNative::close,
+                GpuiTerminalActivity::awaitNativeExit);
+        attempts.put(id, attempt);
         clearLinkProblem();
         publishCurrent("Reconnecting…");
-        connector.execute(() -> {
-            SavedRemoteHost host = null;
-            try {
-                // The rail's cached list is often empty here; the store is truth.
-                for (SavedRemoteHost candidate : new RemoteHostStore(this).read()) {
-                    if (candidate.id.equals(id)) host = candidate;
-                }
-            } catch (Exception ignored) {
-                host = null;
-            }
+        dials.dial(attempt, () -> {
+            SavedRemoteHost host = storedHost(hostId);
             if (host == null) {
-                runOnUiThread(() -> {
-                    if (seq != reconnectSeq) return;
-                    reconnectRunning = false;
-                    if (destroyed || !hostResumed) return;
-                    // A lookup for a computer no longer picked must not stop the
-                    // monitor, label or banner of the one picked since.
-                    if (hostEpoch.stale(epoch)) {
-                        retryCurrentHost();
-                        return;
-                    }
-                    if (monitor != null) monitor.succeeded();
-                    showLinkUp();
+                main.post(() -> {
+                    if (attempts.remove(id) == null) return;
+                    linkStep(LinkMachine.Event.hostGone());
                     showLinkProblem("Open the host list to reconnect");
                 });
                 return;
@@ -1069,78 +1147,204 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 } finally {
                     java.util.Arrays.fill(key, '\0');
                 }
+                // Cancelled while the host and key were read: no session is opened at all.
+                if (attempt.cancelled()) throw new IllegalStateException("cancelled");
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
-                reconnectHandle = handle;
-                // Replaced while it read the store (its handle was not yet there to close).
-                if (seq != reconnectSeq) throw new IllegalStateException("replaced");
-                // Paused before the handle was published: attach nothing.
-                if (!hostResumed) throw new IllegalStateException("left the screen");
-                // Another computer was picked meanwhile (it closed the handle if it saw it).
-                if (hostEpoch.stale(epoch)) throw new IllegalStateException("another computer was picked");
-                // The same computer again: back to its remembered terminal, not its Deacon.
-                String chosen = awaitHostPane(handle, host.id, null, false, ReconnectPolicy.ATTEMPT_MS);
-                if (seq == reconnectSeq) reconnectHandle = 0;
-                android.util.Log.i("herdr-reconnect", "attempt " + seq + ": " + chosen + " ready "
-                        + (SystemClock.uptimeMillis() - startedAt) + " ms after it began" + sinceNetwork());
-                final long readyHandle = handle;
-                final String readyPane = chosen;
-                final SavedRemoteHost readyHost = host;
-                runOnUiThread(() -> {
-                    if (seq != reconnectSeq) {
-                        // Replaced meanwhile: the newer attempt is the one that adopts.
-                        RemoteNative.close(readyHandle);
-                        return;
-                    }
-                    reconnectRunning = false;
-                    if (!hostResumed) {
-                        // Left the screen while connecting: onResume opens it again.
-                        RemoteNative.close(readyHandle);
-                        return;
-                    }
-                    if (hostEpoch.stale(epoch) || !readyHost.id.equals(currentHostId)) {
-                        // Another computer was picked while this one connected: never adopt it.
-                        RemoteNative.close(readyHandle);
-                        retryCurrentHost();
-                        return;
-                    }
-                    clearLinkProblem();
-                    adoptHost(readyHost, readyHandle, readyPane);
-                    // A pane picked offline after the session chose where to land.
-                    String picked = rememberedHostPane(readyHost.id);
-                    Connection now;
-                    synchronized (stateLock) { now = connection; }
-                    if (now != null && !picked.isEmpty() && !picked.equals(readyPane) && hasPane(now.panes, picked)) {
-                        focusRemotePane(now, picked);
-                    }
-                });
+                // Cancelled while it opened: the handle was not there to close yet.
+                if (!attempt.publish(host, handle)) throw new IllegalStateException("cancelled");
                 handle = 0;
+                hostLanding(attempt.handle()).listed(DIAL_MS);
+                android.util.Log.i("herdr-link", "#" + id + " listed in "
+                        + (SystemClock.elapsedRealtime() - attempt.startedAt) + " ms");
+                main.post(() -> {
+                    if (attempts.containsKey(id)) linkStep(LinkMachine.Event.listed(id));
+                    else attempt.cancel();
+                });
             } catch (Exception | LinkageError failure) {
-                if (seq == reconnectSeq) reconnectHandle = 0;
-                if (handle != 0) RemoteNative.close(handle);
-                android.util.Log.i("herdr-reconnect", "attempt " + seq + " failed after "
-                        + (SystemClock.uptimeMillis() - startedAt) + " ms: " + failure);
-                runOnUiThread(() -> {
-                    // Replaced: the newer attempt reports for itself.
-                    if (seq != reconnectSeq) return;
-                    reconnectRunning = false;
-                    // Left the screen meanwhile: onResume reconnects; say nothing.
-                    if (!hostResumed) return;
-                    // A stale attempt for a computer no longer picked says nothing either.
-                    if (hostEpoch.stale(epoch)) {
-                        retryCurrentHost();
-                        return;
-                    }
-                    if (monitor != null) {
-                        // Keep trying while the terminal is on screen and the epoch lasts.
-                        monitor.failed();
-                        showLinkDown();
-                    } else showLinkProblem("Reconnect failed. Check the host and network.");
+                // Its slot is kept until that session's native work has ended, as a cancel's is.
+                attempt.discard(handle);
+                attempt.cancel();
+                android.util.Log.i("herdr-link", "#" + id + " failed after "
+                        + (SystemClock.elapsedRealtime() - attempt.startedAt) + " ms: " + failure);
+                main.post(() -> {
+                    if (attempts.remove(id) != null) linkStep(LinkMachine.Event.failed(id));
                 });
             }
         });
     }
 
+    /** The most a dial's slot waits for a closed session's native work to end. */
+    private static final long NATIVE_EXIT_MS = 30_000;
+
+    /**
+     * Waits for session {@code handle}'s native work to end; false (logged) when it is still
+     * running after {@link #NATIVE_EXIT_MS}. That is LinkAttempt's degraded mode: the slot is freed
+     * anyway, so the cap on sessions at once no longer covers that wedged worker.
+     */
+    private static boolean awaitNativeExit(long handle) {
+        if (RemoteNative.awaitExit(handle, NATIVE_EXIT_MS)) return true;
+        android.util.Log.w("herdr-link", "session " + handle + " still running "
+                + NATIVE_EXIT_MS + " ms after its close; its dial slot is freed (degraded: the dial cap"
+                + " no longer counts it)");
+        return false;
+    }
+
+    /** The attempt that won: lands it on the pane last shown there, and adopts it. Main thread. */
+    private void landAttempt(int id) {
+        final LinkAttempt attempt = attempts.get(id);
+        if (attempt == null) return;
+        boolean landing = dials.land(attempt, () -> {
+            try {
+                long handle = attempt.handle();
+                if (handle <= 0) throw new IllegalStateException("cancelled");
+                // The same computer again: back to its remembered terminal, not its Deacon.
+                String pane = hostLanding(handle).land(attempt.host().id, false);
+                main.post(() -> {
+                    if (attempts.remove(id) == null) return;
+                    long owned = machine != null && machine.landing() == id
+                            && attempt.host().id.equals(currentHostId) ? attempt.take() : 0;
+                    if (owned <= 0) {
+                        attempt.cancel();
+                        linkStep(LinkMachine.Event.failed(id));
+                        return;
+                    }
+                    android.util.Log.i("herdr-link", "#" + id + " adopted "
+                            + (SystemClock.elapsedRealtime() - attempt.startedAt) + " ms after it began" + linkNote());
+                    clearLinkProblem();
+                    // The user's latest pick, read before anything here writes one: a pane picked
+                    // offline after the landing returned wins over where it landed.
+                    String picked = rememberedHostPane(attempt.host().id);
+                    adoptHost(attempt.host(), owned, pane);
+                    Connection now;
+                    synchronized (stateLock) { now = connection; }
+                    if (now != null && !picked.isEmpty() && !picked.equals(pane) && hasPane(now.panes, picked)) {
+                        focusRemotePane(now, picked);
+                    } else {
+                        // Its pane is remembered only now that this terminal owns the session.
+                        rememberHostPane(attempt.host().id, pane);
+                    }
+                });
+            } catch (Exception | LinkageError failure) {
+                attempt.cancel();
+                android.util.Log.i("herdr-link", "#" + id + " did not land: " + failure);
+                main.post(() -> {
+                    if (attempts.remove(id) != null) linkStep(LinkMachine.Event.failed(id));
+                });
+            }
+        });
+        if (landing) return;
+        // Its session was closed meanwhile: nothing to land. Posted, as this runs inside a step.
+        main.post(() -> {
+            if (attempts.remove(id) != null) linkStep(LinkMachine.Event.failed(id));
+        });
+    }
+
+    /** The saved host {@code id}, read from the store (the rail's cached list is often empty); null if gone. */
+    private SavedRemoteHost storedHost(String id) {
+        try {
+            for (SavedRemoteHost candidate : new RemoteHostStore(this).read()) {
+                if (candidate.id.equals(id)) return candidate;
+            }
+        } catch (Exception ignored) {
+            // Unreadable: as good as gone.
+        }
+        return null;
+    }
+
+    /**
+     * Session {@code handle} lost its race: its frame is held while the spare lands or the ladder
+     * dials. Main thread; its close runs on a thread of its own (fail).
+     */
+    private void dropLiveLink(long handle) {
+        Connection current;
+        synchronized (stateLock) { current = connection; }
+        if (current == null || current.shell || current.remoteHandle != handle || current.isClosed()) return;
+        LinkMachine.Trigger cause = machine == null ? LinkMachine.Trigger.NONE : machine.trigger();
+        fail(current, cause == LinkMachine.Trigger.NO_NETWORK ? "No network"
+                : cause == LinkMachine.Trigger.NETWORK ? "The network changed"
+                : "The host stopped answering");
+    }
+
+    /**
+     * Off screen, the live session waits for a minute instead of closing: hidden from the core
+     * (it releases the pane's size and focus) and not polled. Main thread.
+     */
+    private void parkLink(long handle) {
+        synchronized (stateLock) {
+            Connection current = connection;
+            // A session already closed is parked by no one: its posted loss ends the park.
+            if (current == null || current.remoteHandle != handle || current.isClosed()) return;
+            if (current.poll != null) current.poll.cancel(false);
+            current.poll = null;
+            RemoteNative.setVisible(current.remoteHandle, false);
+        }
+    }
+
+    /**
+     * Back on screen within the minute: the parked session is shown and polled again; it takes
+     * input once its probe comes back. Main thread.
+     */
+    private void unparkLink(long handle) {
+        synchronized (stateLock) {
+            final Connection current = connection;
+            if (current == null || current.remoteHandle != handle || current.isClosed()) return;
+            RemoteNative.setVisible(current.remoteHandle, true);
+            current.nextRemotePollAt = 0;
+            if (current.poll == null) {
+                current.poll = worker.scheduleWithFixedDelay(() -> pump(current), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    /**
+     * The parked session's minute is over: closed. Back on screen (the minute passed while the
+     * process was frozen), its frame is held while a new session dials. Main thread.
+     */
+    private void closeParkedLink(long handle) {
+        Connection current;
+        synchronized (stateLock) { current = connection; }
+        if (current == null || current.remoteHandle != handle) return;
+        if (hostResumed && current.remoteHandle > 0 && !current.isClosed()) fail(current, "Reconnecting…");
+        else if (!hostResumed) stopConnection();
+    }
+
+    /** The link is parked: leaving the screen keeps its session. */
+    private boolean linkParked() {
+        return machine != null && machine.phase() == LinkMachine.Phase.PARKED;
+    }
+
+    /**
+     * What the poll saw, when it matters to LinkMachine: the probe a race waits for answered,
+     * or the live session silent past its bound. At most one report is on its way to the main
+     * thread; the machine ignores one about a session no longer its own. Poll thread.
+     */
+    private void reportHeard(Connection current, long proved) {
+        LinkMachine link = machine;
+        if (link == null) return;
+        LinkMachine.Phase phase = link.status().phase;
+        final long handle = current.remoteHandle;
+        final boolean racing = phase == LinkMachine.Phase.RACING && proved > 0;
+        boolean silent = phase == LinkMachine.Phase.LIVE && current.ready
+                && current.quietMs >= LinkMachine.SILENT_MS;
+        if (!racing && !silent || !heardPending.compareAndSet(false, true)) return;
+        final long quiet = current.quietMs;
+        final long readAt = SystemClock.elapsedRealtime();
+        main.post(() -> {
+            heardPending.set(false);
+            if (racing) linkStep(LinkMachine.Event.proved(handle, proved));
+            // The silence as of now, not as of the poll.
+            else linkStep(LinkMachine.Event.heard(handle, quiet + SystemClock.elapsedRealtime() - readAt));
+        });
+    }
+
+    /** " (TRIGGER, N ms after the outage began)" for the outage the last landing ended; "" if none. Main thread. */
+    private String linkNote() {
+        LinkMachine link = machine;
+        long at = link == null ? -1 : link.lastOutageAt();
+        return at < 0 ? "" : " (" + link.lastTrigger() + ", " + (SystemClock.elapsedRealtime() - at)
+                + " ms after the outage began)";
+    }
 
     /** The pane text this client already holds: no daemon round trip, no selection UI. */
     private void copyPaneText() {
@@ -1944,7 +2148,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
 
         @Override public boolean ready(Connection pane) { return pane.ready; }
 
-        @Override public boolean inDoubt(Connection pane) { return linkInDoubt(pane); }
+        @Override public boolean inDoubt(Connection pane) { return !linkInputAllowed(pane); }
 
         @Override public boolean held(int lines) { return scrollHeld(lines, false); }
 
@@ -1953,22 +2157,13 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         @Override public boolean local(Connection pane, int lines) { return scrollLocalOnly(pane, lines); }
     };
 
-    /**
-     * Whether a live pane's link is in doubt (no network, or quiet just after a change): then a
-     * drag scrolls the phone's own rows and sends nothing (factory-9zz.1: a full-screen agent
-     * otherwise gets wheel input over a dead link, and nothing moves). Any thread.
-     */
-    private boolean linkInDoubt(Connection target) {
-        return target != null && monitor != null && monitor.suspect(target.quietMs);
-    }
-
     /** Once per gesture, where its steps go: what the device check reads (factory-9zz.1). Main thread. */
     private void sayRoute(Connection target) {
         if (routeSaid) return;
         routeSaid = true;
         android.util.Log.i("herdr-scroll", "drag: " + (target == null ? "no pane"
                 : "closed=" + target.isClosed() + " ready=" + target.ready + " handle=" + target.remoteHandle
-                + " doubt=" + linkInDoubt(target)));
+                + " input=" + linkInputAllowed(target)));
     }
 
     /** The edge rule has answered the gesture now running: once per drag or fling. Main thread. */
@@ -2681,7 +2876,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             note("Trust " + host.name + " from Remote hosts first");
             return;
         }
-        if (monitor != null && monitor.offline()) {
+        if (machine != null && machine.status().offline()) {
             // No network at all: no attempt to wait on, show it from the cache.
             switchHostOffline(host, pane, picked);
             return;
@@ -2718,6 +2913,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
         connector.execute(() -> {
             long handle = 0;
+            // Whether hostEpoch holds the session (then only its take decides who closes it).
+            boolean fenced = false;
             try {
                 char[] key = new RemoteIdentityStore(this).read();
                 String credential;
@@ -2726,27 +2923,38 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 } finally {
                     java.util.Arrays.fill(key, '\0');
                 }
+                // Off screen it lands nowhere: a switch from before the screen was left (onPause
+                // advances hostEpoch) opens nothing, focuses nothing and is never adopted. Its
+                // session stays hidden (not visible) until adoption shows it.
+                if (hostEpoch.stale(epoch)) throw new java.util.concurrent.CancellationException("left the screen");
                 handle = RemoteNative.connectGrid(host.connectionJson(), credential, terminalGrid(), false);
                 if (handle <= 0) throw new IllegalStateException("connection refused");
+                fenced = hostEpoch.hold(epoch, handle);
+                if (!fenced) throw new java.util.concurrent.CancellationException("left the screen");
                 // Another computer: its live Deacon unless a terminal there was picked.
-                String chosen = awaitHostPane(handle, host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
+                final HostLanding landing = switchLanding(handle, epoch);
+                String chosen = landing.await(host.id, forcedPane, true, MACHINE_SWITCH_READY_MS);
                 final long readyHandle = handle;
                 final String readyPane = chosen;
                 runOnUiThread(() -> {
-                    if (hostEpoch.stale(epoch)) {
-                        // Picked something else meanwhile.
-                        RemoteNative.close(readyHandle);
-                        switchingHost = false;
-                        switchingTo = null;
-                        runWaitingPick();
-                        return;
+                    HostEpoch.Claim claim = hostEpoch.take(epoch, readyHandle);
+                    if (claim == HostEpoch.Claim.ADOPT && picked && readyPane.equals(forcedPane)) {
+                        rail.requestRailReveal(host.id, readyPane);
                     }
-                    if (picked && readyPane.equals(forcedPane)) rail.requestRailReveal(host.id, readyPane);
-                    adoptHost(host, readyHandle, readyPane);
+                    // Shown (sized, focused) only once it is this screen's connection: a finishing
+                    // screen closes it unshown.
+                    HostEpoch.decide(claim, () -> adoptHost(host, readyHandle, readyPane),
+                            () -> RemoteNative.setVisible(readyHandle, true), () -> RemoteNative.close(readyHandle));
+                    if (claim == HostEpoch.Claim.ADOPT) return;
+                    switchingHost = false;
+                    switchingTo = null;
+                    runWaitingPick();
                 });
                 handle = 0;
             } catch (Exception | LinkageError failure) {
-                if (handle != 0) RemoteNative.close(handle);
+                if (handle > 0 && (!fenced || hostEpoch.take(epoch, handle) != HostEpoch.Claim.GONE)) {
+                    RemoteNative.close(handle);
+                }
                 runOnUiThread(() -> {
                     switchingHost = false;
                     switchingTo = null;
@@ -2758,9 +2966,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                             case REFUSED:
                                 // It answered and said no: not offline, so no cached view; stay here.
                                 note(host.name + " refused that terminal: " + ((HostLanding.Refused) failure).reason);
+                                settleRefusedSwitch();
                                 break;
                             case OFFLINE:
-                                // Unreachable: show it from the cache; the monitor keeps trying it.
+                                // Unreachable: show it from the cache; the link keeps trying it.
                                 switchHostOffline(host, forcedPane, picked);
                                 break;
                         }
@@ -2795,37 +3004,91 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     /** How long a machine switch waits for the new host's list, as before reconnects were bounded. */
     private static final long MACHINE_SWITCH_READY_MS = 45_000;
 
-    /** " (the network came back N ms ago)", when it did while the terminal was on screen; else "". */
-    private String sinceNetwork() {
-        long arrived = monitor == null ? 0 : monitor.arrivedAt();
-        return arrived <= 0 ? "" : " (network back " + (SystemClock.uptimeMillis() - arrived) + " ms ago)";
+    /**
+     * A switch the host refused stays on the computer shown: its live session goes on, else
+     * (the switch closed it to show a saved copy) the link reconnects there. Main thread.
+     */
+    private void settleRefusedSwitch() {
+        Connection now;
+        synchronized (stateLock) { now = connection; }
+        boolean live = now != null && now.remoteHandle > 0 && !now.isClosed() && now.ready;
+        linkStep(live ? LinkMachine.Event.adopted(now.remoteHandle) : LinkMachine.Event.noSession());
     }
 
-    /** Where a new session lands (HostLanding), on this phone's native session and saved panes. */
-    private String awaitHostPane(long handle, String hostId, String forcedPane, boolean machineSwitch,
-            long readyWithinMs) throws Exception {
+    /** How long a reconnect attempt may take to reach the host's list. */
+    private static final long DIAL_MS = 8_000;
+
+    /**
+     * Where a switch's new session lands (HostLanding), on this phone's native session and saved
+     * panes; begun at {@code epoch}, it focuses nothing once that is stale.
+     *
+     * <p>A candidate until adopted: on a core that can attach a hidden viewer it is hidden before
+     * each focus (its list, which comes first, says whether it can), so its attach is hidden and
+     * unfocused, and a focus queued just before a pause claims no pane on the desktop; adoption
+     * shows it. Known limit: a core without {@code viewer_visibility} attaches the pick as it
+     * always did, visibly, before the claim, so there a switch landing just as the app leaves the
+     * screen may attach (and size) the pane on the desktop before its close runs. Hiding it there
+     * would park the pick until shown, which the landing cannot wait for.
+     */
+    private HostLanding switchLanding(long handle, int epoch) {
+        return hostLanding(handle, focus -> hostEpoch.whileCurrent(epoch, () -> {
+            if (attachesHidden(handle)) RemoteNative.setVisible(handle, false);
+            focus.run();
+        }));
+    }
+
+    /** Whether session {@code handle}'s core can attach a hidden viewer (its hello's viewer_visibility). */
+    private static boolean attachesHidden(long handle) {
+        try {
+            String view = RemoteNative.poll(handle, 0, false);
+            if (view == null) return false;
+            JSONObject features = new JSONObject(view).optJSONObject("features");
+            return features != null && features.optBoolean("viewer_visibility");
+        } catch (org.json.JSONException unreadable) {
+            return false;
+        }
+    }
+
+    private HostLanding hostLanding(long handle) {
+        return hostLanding(handle, focus -> {
+            focus.run();
+            return true;
+        });
+    }
+
+    /** {@code current} runs a focus only while the landing is still wanted (false: it did not). */
+    private HostLanding hostLanding(long handle, java.util.function.Predicate<Runnable> current) {
         HostLanding.Link link = new HostLanding.Link() {
             @Override public JSONObject poll() throws Exception { return new JSONObject(RemoteNative.poll(handle, 0, false)); }
-            @Override public void focus(String pane) { RemoteNative.focus(handle, pane); }
+            @Override public void focus(String pane) {
+                if (!current.test(() -> RemoteNative.focus(handle, pane))) {
+                    throw new java.util.concurrent.CancellationException("left the screen");
+                }
+            }
         };
         HostLanding.Memory memory = new HostLanding.Memory() {
             @Override public String remembered(String host) { return rememberedHostPane(host); }
             @Override public void remember(String host, String pane) { rememberHostPane(host, pane); }
         };
-        return new HostLanding(link, memory, SystemClock::uptimeMillis, Thread::sleep)
-                .await(hostId, forcedPane, machineSwitch, readyWithinMs);
+        return new HostLanding(link, memory, SystemClock::uptimeMillis, Thread::sleep);
     }
 
-    private void adoptHost(SavedRemoteHost host, long handle, String pane) {
+    /** Makes session {@code handle} this screen's connection; false when finishing (then it is closed). */
+    private boolean adoptHost(SavedRemoteHost host, long handle, String pane) {
         if (destroyed || isFinishing()) {
             RemoteNative.close(handle);
-            return;
+            return false;
         }
         Connection next;
         synchronized (stateLock) {
             Connection previous = connection;
             connection = null;
-            if (previous != null) previous.close();
+            if (previous != null) {
+                // No longer the one on screen from here on; its native close runs off this thread,
+                // once the frame it showed is held (below).
+                previous.closed = true;
+                if (previous.poll != null) previous.poll.cancel(false);
+            }
             // Resuming the same host keeps the last frame, the strip and the
             // keyboard until the new session paints; another host starts clean.
             // The same profile with the same connection revision: an edited endpoint or session is
@@ -2856,9 +3119,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             lastSnapshotTitle = lastSnapshotText = lastSnapshotStatus = lastSnapshotShortcuts = null;
             // A saved pane on screen stays, like a resumed frame, until this one paints.
             if (next.resumed || host.id.equals(savedShownHost)) {
+                // Holds the renderer on screen now, before its session's close can run.
                 nativeHold(next.generation);
                 if (imeSession > 0) nativeSetImeSession(next.generation, imeSession);
             } else nativeSetActive(next.generation, false);
+            if (previous != null) linkCloser.execute(previous::close);
             publish(next, "Connecting to " + host.name + "…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
         }
@@ -2866,7 +3131,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         switchingTo = null;
         sidebarSignature = "";
         rail.refreshSidebar(true);
+        // A landed reconnect or a finished switch: live (parked, if it finished off screen).
+        linkStep(LinkMachine.Event.adopted(handle));
         runWaitingPick();
+        return true;
     }
 
     /** The pick kept while a switch ran (HostPick.Queue): the latest one. */
@@ -2877,7 +3145,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (!hostPicks.waiting()) return;
         main.post(() -> {
             HostPick pick = hostPicks.take();
-            if (pick == null || destroyed) return;
+            if (pick == null || destroyed || !hostResumed) return;
             if (pick.pin != null) { rail.openPin(pick.pin); return; }
             SavedRemoteHost host = savedHost(pick.hostId);
             if (host == null) return;
@@ -3192,8 +3460,19 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private LinkBadge.Look linkLook = LinkBadge.HIDDEN;
     /** A failure the indicator explains on tap (the old banner's text), or null. Main thread. */
     private String linkProblem;
-    /** Reconnects a dropped remote session while this terminal is on screen. */
-    private ConnectionMonitor monitor;
+    /**
+     * The link to the computer on screen (LinkMachine): every reconnect decision. Null in a raw
+     * shell. Stepped on the main thread; its snapshots are read by the poll.
+     */
+    private volatile LinkMachine machine;
+    /** The phone's network callbacks, as LinkMachine events. */
+    private LinkNetworks networks;
+    /** LinkMachine's armed timers. Main thread. */
+    private final java.util.EnumMap<LinkMachine.Timer, Runnable> linkTimers = new java.util.EnumMap<>(LinkMachine.Timer.class);
+    /** Reconnect attempts in flight, by LinkMachine's number. Main thread. */
+    private final java.util.Map<Integer, LinkAttempt> attempts = new java.util.HashMap<>();
+    /** A poll's report is on its way to LinkMachine (reportHeard). */
+    private final java.util.concurrent.atomic.AtomicBoolean heardPending = new java.util.concurrent.atomic.AtomicBoolean();
     /** Held composer messages, on disk; shared by every terminal activity. Sent only by a tap. */
     private OutboxCourier outbox;
     /** Which machine each profile revision reaches, proven by a direct hello. */
@@ -3234,20 +3513,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private volatile java.util.Map<String, HomeCache.Entry> fleetCache = java.util.Collections.emptyMap();
     /** The terminal has been on screen before (later resumes reopen the pane last shown). */
     private boolean openedOnce;
-    /** A reconnect is running: the one numbered {@link #reconnectSeq}. Main thread. */
-    private boolean reconnectRunning;
-    /**
-     * The latest reconnect's number. A newer attempt replaces a running one; the older one's
-     * result is then ignored. Written on the main thread, read by attempts on the worker.
-     */
-    private volatile int reconnectSeq;
     /**
      * Which computer was picked last: an attempt (reconnect or switch) that
      * began before another pick is stale and must not adopt its host.
      */
     private final HostEpoch hostEpoch = new HostEpoch();
-    /** The session a reconnect is opening; closed if the terminal leaves the screen first. */
-    private volatile long reconnectHandle;
     /** The pane the rail last scrolled into view. */
     private String revealedPane = "";
     private LinearLayout tabStrip;
@@ -4178,7 +4448,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         showSaved(host, paneId);
         if (picked) rail.requestRailReveal(host, paneId);
         rail.refreshSidebar(picked);
-        // One attempt now unless one is running; the monitor keeps trying.
+        // One attempt now unless one is running; the link keeps trying.
         reconnectCurrentHost();
     }
 
@@ -4901,8 +5171,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (binding != null && !binding.bound()) refused = binding.refusedBy;
             }
             long attach = c == null ? 0 : c.attach;
+            // LinkMachine's rule too: never while parked or in doubt (a message waits, held).
             boolean live = c != null && c.machine != null && c.ready && !c.isClosed() && !c.offline
-                    && c.painted && attach > 0 && c.remoteHandle > 0 && pane.equals(c.chromePane);
+                    && c.painted && attach > 0 && c.remoteHandle > 0 && pane.equals(c.chromePane)
+                    && linkInputAllowed(c);
             Long created = null;
             String label = "", status = "";
             JSONArray panes = c == null ? null : c.panes;
@@ -4995,7 +5267,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 refreshOffer();
                 return;
             }
-            outbox.send(id, lane, tap.handle, tap.attach, text, true, outcome -> {
+            outbox.send(id, lane, tap.handle, tap.attach, text, true, this::handleTakesInput, outcome -> {
                 if (outcome == null) note(NOT_TRIED);
                 else if (outcome == Outbox.Outcome.UNWRITTEN) note("Not sent: the pane was not live; it waits in the queue");
                 else if (outcome == Outbox.Outcome.UNSURE) note("It may have been sent, or may sit unsent in the input box");
@@ -5098,7 +5370,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
         String wire = HeldWords.wire(m.text, m.composed.wallMs, java.util.TimeZone.getDefault(),
                 !here.status.isEmpty(), false);
-        outbox.send(id, here.lane(), tap.handle, tap.attach, wire, false, outcome -> {
+        outbox.send(id, here.lane(), tap.handle, tap.attach, wire, false, this::handleTakesInput, outcome -> {
             if (outcome == null) note(NOT_TRIED);
             else if (outcome == Outbox.Outcome.WRITTEN) note("Sent · check it arrived");
             else if (outcome == Outbox.Outcome.UNWRITTEN) note("Not sent: the pane was not live; it still waits");
@@ -5136,6 +5408,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 actionWorker.execute(() -> {
                     long within = (deadline - System.nanoTime()) / 1_000_000;
                     if (within <= 0) return; // late: the messages wait in the agent's own queue
+                    // An early out: the session thread checks the link's gate again at the write.
+                    if (!handleTakesInput(tap.handle)) return;
                     try {
                         RemoteNative.press(tap.handle, tap.attach, provider.name.wire, within);
                     } catch (IllegalArgumentException | IllegalStateException | LinkageError refused) {
@@ -5148,7 +5422,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
         String wire = HeldWords.wire(m.text, m.composed.wallMs, java.util.TimeZone.getDefault(),
                 !here.status.isEmpty(), false);
-        outbox.send(m.id, here.lane(), tap.handle, tap.attach, wire, false, outcome -> main.post(() -> {
+        outbox.send(m.id, here.lane(), tap.handle, tap.attach, wire, false, this::handleTakesInput, outcome -> main.post(() -> {
             if (outcome == Outbox.Outcome.WRITTEN) {
                 flushNext(tap, sent + 1);
                 return;
@@ -5406,7 +5680,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (painted && current.ready && !current.paintLogged) {
             // How long the way back took, for the device check (factory-9zz.1).
             current.paintLogged = true;
-            android.util.Log.i("herdr-reconnect", "live: first paint of " + pane + sinceNetwork());
+            android.util.Log.i("herdr-link", "live: first paint of " + pane + linkNote());
         }
         if (transcripts != null && current.ready && painted && current.machine != null && current.transcripts) {
             // One bounded read at a time, off this thread: it returns at once.
@@ -5562,7 +5836,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
                 return false;
             }
-            if (target != null && !target.ready && monitor != null && monitor.reconnecting()) {
+            if (target != null && (target.ready ? !linkInputAllowed(target)
+                    : machine != null && machine.status().reconnecting())) {
                 // Never replayed on a later attach: a key means what the screen showed.
                 main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
                 return false;
@@ -5793,15 +6068,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         takeSharedImages();
         // Herdr in front is Wolf looking at it (item 71): the attach that follows says so.
         markUsed();
-        if (monitor == null && !launch.shell) {
-            monitor = new ConnectionMonitor(this, main, new ConnectionMonitor.Listener() {
-                @Override public void attempt() { autoReconnect(); }
-                @Override public void changed() { showLinkDown(); }
-                @Override public void gone() { networkGone(); }
-                @Override public void exhausted() { showLinkDown(); }
-            });
+        if (machine == null && !launch.shell) {
+            machine = new LinkMachine(new LinkLadder(new java.util.Random()::nextDouble));
+            networks = new LinkNetworks(this, main, this::linkStep);
         }
-        if (monitor != null) monitor.start();
         loadFleetCache();
         updateHostSampling();
         if (launch.shell) {
@@ -5809,6 +6079,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (connection != null) return;
             }
             startShell();
+            return;
+        }
+        boolean parked;
+        synchronized (stateLock) { parked = connection != null; }
+        if (parked) {
+            // The session parked when the terminal left the screen: shown again, it proves itself
+            // (LinkMachine knows whether it is still parked, or already lost).
+            if (launch.remoteHost != null) linkStep(LinkMachine.Event.foreground(0, networksNow()));
             return;
         }
         synchronized (stateLock) {
@@ -5831,7 +6109,10 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                         // panes switch while the link is still down.
                         installOffline(currentHostId, launch.name(), shown);
                         showSaved(currentHostId, shown);
-                        main.post(this::reconnectCurrentHost);
+                        // Posted: only if the terminal is still on screen by then.
+                        main.post(() -> {
+                            if (hostResumed) linkStep(LinkMachine.Event.foreground(0, networksNow()));
+                        });
                         return;
                     }
                     android.util.Log.w("herdr-gpui", "Remote session was paused. Reconnect from Remote hosts");
@@ -5849,21 +6130,23 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             publish(next, "Connecting…");
             next.poll = worker.scheduleWithFixedDelay(() -> pump(next), 0, COMMAND_POLL_MS, TimeUnit.MILLISECONDS);
         }
+        // Home's session, handed over.
+        long handedOver;
+        synchronized (stateLock) { handedOver = connection == null ? 0 : connection.remoteHandle; }
+        if (launch.remoteHost != null) linkStep(LinkMachine.Event.foreground(handedOver, networksNow()));
     }
 
     @Override protected void onPause() {
         hostResumed = false;
-        // Off screen nothing reconnects; onResume opens the session again.
-        if (monitor != null) {
-            monitor.stop();
-            monitor.succeeded();
-        }
-        // A reconnect still opening must not attach (and size) a pane while
-        // the terminal is off screen: closing it releases any claim, and the
-        // attempt then fails quietly; onResume reconnects.
-        long opening = reconnectHandle;
-        reconnectHandle = 0;
-        if (opening > 0) RemoteNative.close(opening);
+        // Off screen nothing reconnects, and an attempt still opening is closed before it can
+        // attach (and size) a pane. A live session is parked for a minute (LinkMachine.PARK_MS):
+        // back within it, the terminal is live at once.
+        linkStep(LinkMachine.Event.background());
+        // A machine switch still landing ends here too, wherever its worker is (see HostEpoch),
+        // and so does a pick waiting on it: back on screen, the computer shown reconnects.
+        long switching = hostEpoch.leave();
+        if (switching > 0) linkCloser.execute(() -> RemoteNative.close(switching));
+        hostPicks.take();
         // Mirrors are only useful on screen; three SSH sessions polling in the
         // background would spend battery for a rail nobody can see.
         stopHostSampling();
@@ -5879,7 +6162,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 rememberHostPane(connection.paneId);
             }
         }
-        stopConnection();
+        if (!linkParked()) stopConnection();
         if (hostStarted) {
             claimRendererTouch();
             nativeSetTerminalTouchActive(false);
@@ -5911,7 +6194,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             foldWatcher.stop();
             foldWatcher = null;
         }
-        stopConnection();
+        if (!linkParked()) stopConnection();
         super.onStop();
     }
 
@@ -5926,9 +6209,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (workPanel != null) workPanel.detach();
         Dictation.pending(this).setListener(null);
         stopHostSampling();
+        if (networks != null) networks.listen(false);
+        for (Runnable timer : linkTimers.values()) main.removeCallbacks(timer);
+        linkTimers.clear();
+        for (LinkAttempt attempt : attempts.values()) attempt.cancel();
+        attempts.clear();
         stopConnection();
         worker.shutdownNow();
         connector.shutdownNow();
+        dials.shutdown();
+        // Queued closes still run: a session is never left open.
+        linkCloser.shutdown();
         GpuiLaunch.release(launch);
         launch = null;
         shortcutJson = null;
@@ -6805,8 +7096,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                     return;
                 }
                 if (!current(current)) return;
-                if (!current.ready) {
-                    // Taken in the moment the pane stopped being ready: what a key
+                if (!current.ready || !linkInputAllowed(current)) {
+                    // Taken in the moment the pane stopped being ready, or while its link is in
+                    // doubt: what a key
                     // means depends on the screen at that moment, so it is never
                     // replayed later (messages are held by the outbox instead).
                     main.post(() -> note(OfflineSwitch.KEYS_REFUSED));
@@ -6841,12 +7133,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 if (rawState == null || rawState.length() > 1024 * 1024) throw new IOException("Oversized remote state");
                 JSONObject state = new JSONObject(rawState);
                 current.quietMs = state.optLong("quiet_ms", 0);
-                // herdr-core answers a refresh every two seconds; silence well
-                // past that is a dead path (TCP would take far longer to say so).
-                if (current.ready && monitor != null && monitor.dead(current.quietMs)) {
-                    fail(current, "The host stopped answering");
-                    return;
-                }
+                // The session pings its core every second, beside any slow call: silence past
+                // two pings puts the link in doubt (TCP would take far longer to say so).
+                reportHeard(current, state.optLong("proved", 0));
                 // A checkpoint of the pane on screen, so it reads offline as it
                 // was (item 77): at its turn's end, and every two minutes at most
                 // while it prints.
@@ -6868,7 +7157,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                             || !state.optString("boot_id", "").equals(current.remoteBoot == null ? "" : current.remoteBoot);
                     if (!smallChange) {
                         final boolean quietBack = state.optLong("local_offset", 0) > 0;
-                        if (quietBack != shownScrolledBack) main.post(() -> showLatest(quietBack));
+                        // Delivered only while this poll's connection is still the one shown.
+                        if (quietBack != shownScrolledBack) main.post(() -> { if (current(current)) showLatest(quietBack); });
                         JSONObject quietScroll = state.optJSONObject("scroll");
                         if (quietScroll != null) {
                             current.scrollOffset = quietScroll.optLong("offset", 0);
@@ -6935,7 +7225,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 // An agent's `hc open-file` for the pane on screen (core_session's open_file).
                 final JSONObject openFile = state.optJSONObject("open_file");
                 final String shownPane = current.paneId;
-                main.post(() -> { if (filePager != null) filePager.offer(openFile, shownPane); });
+                main.post(() -> { if (filePager != null && current(current)) filePager.offer(openFile, shownPane); });
                 String keyboardTarget = current.generation + "/" + pane;
                 if (selected && !keyboardTarget.equals(autoKeyboardTarget)) {
                     // Opening an agent that is waiting on Wolf (a question or a
@@ -7086,28 +7376,17 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
     }
 
-    /**
-     * The phone has no network at all (ConnectionMonitor's grace has passed): the live link is
-     * dead now, so the frame is held and scrolls on the phone at once, instead of after the
-     * link's silence proves it (factory-9zz.1: 3.7 s of drags sent over a dead link). Main thread.
-     */
-    private void networkGone() {
-        final Connection current;
-        synchronized (stateLock) { current = connection; }
-        if (current == null || current.shell || current.isClosed() || !current.ready) return;
-        fail(current, "No network");
-    }
-
     private void fail(Connection failed, String message) {
         synchronized (stateLock) {
             if (!current(failed)) return;
             // The agent's dialog belongs to this connection: its sheet closes with it.
             main.post(elicitation::close);
-            failed.cancel();
+            // Closed to everything here; its native close runs below, outside the lock and off main.
+            failed.stop();
             if (failed.poll != null) failed.poll.cancel(false);
             if (resumable(failed)) {
                 // The frame stays, in full colour, with the keyboard up; input not yet
-                // sent waits for the same pane and the monitor reconnects.
+                // sent waits for the same pane and the link reconnects.
                 failed.ready = false;
                 holdUnsent(failed);
                 nativeHold(failed.generation);
@@ -7120,15 +7399,16 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 }
                 publish(failed, message);
                 android.util.Log.i("herdr-reconnect", "link lost: " + message);
-                main.post(() -> {
-                    if (monitor == null || !hostResumed) return;
-                    monitor.lost();
-                    showLinkDown();
-                });
             } else {
                 nativeSetActive(failed.generation, false);
                 publish(failed, message);
                 showLinkProblem(message);
+            }
+            if (failed.remoteHandle > 0 && machine != null) {
+                // In order behind whatever the main thread has queued (leaving the screen, say):
+                // LinkMachine ends this session only if it is still its own.
+                final long handle = failed.remoteHandle;
+                main.post(() -> linkStep(LinkMachine.Event.liveLost(handle)));
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -7280,7 +7560,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
      * Another computer picked while it cannot be reached (item 77): it
      * becomes the one on screen anyway, as a terminal opened with no link
      * does. Its picked (else last) pane is drawn from the cache and the
-     * monitor reconnects to it. Main thread.
+     * link reconnects to it. Main thread.
      */
     private void switchHostOffline(SavedRemoteHost host, String pane, boolean picked) {
         String shown = pane != null && !pane.isEmpty() ? pane : rememberedHostPane(host.id);
@@ -7306,13 +7586,13 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (picked) rail.requestRailReveal(host.id, pane);
         sidebarSignature = "";
         rail.refreshSidebar(true);
-        if (monitor != null) monitor.lost();
+        linkStep(LinkMachine.Event.noSession());
         showLinkDown();
     }
 
     /** A Herdr session on a saved host: the pane outlives the link, so it can be resumed. */
     private boolean resumable(Connection failed) {
-        return failed.remoteHandle > 0 && !shellMode() && currentHostId != null && monitor != null;
+        return failed.remoteHandle > 0 && !shellMode() && currentHostId != null && machine != null;
     }
 
     /**
@@ -7340,18 +7620,12 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         }
     }
 
-    /** The monitor's attempt. Main thread. */
-    private void autoReconnect() {
-        if (destroyed || isFinishing() || !hostResumed || currentHostId == null) return;
-        showLinkDown();
-        reconnectCurrentHost();
-    }
-
     /** The status line while the link is down; dense, in the crumb's own slot. Main thread. */
     private void showLinkDown() {
         updateLinkBadge();
         refreshOffer();
-        if (monitor == null || !monitor.reconnecting() || crumb == null) return;
+        LinkMachine link = machine;
+        if (link == null || !link.status().reconnecting() || crumb == null) return;
         // The rail's machine row says offline too.
         rail.refreshSidebar(false);
     }
@@ -7375,10 +7649,11 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             String when = cachedHost != null && savedAt > 0 ? OfflineSwitch.when(savedAt, System.currentTimeMillis(),
                     java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(this),
                     java.util.Locale.getDefault()) : null;
-            boolean down = monitor != null && monitor.reconnecting();
-            boolean noNetwork = monitor != null && monitor.offline();
-            boolean stopped = monitor != null && monitor.exhausted();
-            look = LinkBadge.look(down, noNetwork, stopped, linkProblem, cachedHost != null, when, waiting);
+            // The mark waits out a blip (LinkMachine.MARK_MS); it never stops trying on screen.
+            LinkMachine link = machine;
+            look = link == null ? LinkBadge.look(false, false, linkProblem, cachedHost != null, when, waiting)
+                    : LinkBadge.look(link.status(), SystemClock.elapsedRealtime(), linkProblem, cachedHost != null,
+                            when, waiting);
         }
         boolean changed = look.shown != linkLook.shown;
         linkLook = look;
@@ -7597,7 +7872,6 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
     private void showLinkUp() {
         savedShownHost = null;
         savedShownAt = 0;
-        if (monitor != null) monitor.succeeded();
         linkProblem = null;
         crumbText = null;
         updateLinkBadge();
@@ -7734,7 +8008,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         /**
          * A stand-in for a computer with no session (item 77): opened or
          * switched to with no link. Its lists are the last ones seen; it is
-         * never polled, and the monitor's reconnect replaces it.
+         * never polled, and the link's reconnect replaces it.
          */
         boolean offline;
         long degradedSince;
@@ -7825,6 +8099,15 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             if (client != null) client.cancel();
             else if (shell) closeShell();
             else closeRemote();
+        }
+        /**
+         * Marks it closed without waiting on anything (safe under stateLock on the UI thread):
+         * a remote session's native close is left to {@link #close}, which the caller runs after.
+         */
+        void stop() {
+            closed = true;
+            if (client != null) client.cancel();
+            else if (shell) closeShell();
         }
         void close() {
             closed = true;

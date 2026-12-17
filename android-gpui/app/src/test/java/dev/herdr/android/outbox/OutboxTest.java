@@ -217,6 +217,49 @@ public final class OutboxTest {
         assertNull(outbox.message(m.id));
     }
 
+    /**
+     * Review of PR #135: a write in doubt is one record (where, exactly what, since when, why),
+     * kept on disk. No normal tap sends it again; only Send again or Discard moves it, or a
+     * late outcome for the same id, which settles it.
+     */
+    @Test public void aWriteInDoubtIsOneRecordThatOnlyTheUserOrItsLateOutcomeMoves() {
+        Outbox outbox = fresh();
+        Outbox.Live here = live(A, "p", "t1", 7L);
+        Outbox.Message m = hold(outbox, A, "p", "t1", "maybe typed");
+        assertTrue(outbox.claim(m.id, here, "wire: maybe typed", 2_000, true));
+        outbox.settle(m.id, Outbox.Outcome.UNSURE, 2_500, false);
+        assertTrue(outbox.save());
+        Outbox reread = fresh();
+        List<Outbox.Uncertain> doubts = reread.uncertain();
+        assertEquals(1, doubts.size());
+        Outbox.Uncertain doubt = doubts.get(0);
+        assertEquals(m.id, doubt.id);
+        assertEquals("t1", doubt.owner.address);
+        assertEquals("wire: maybe typed", doubt.text);
+        assertEquals(2_000, doubt.since);
+        assertEquals(Outbox.Reason.UNSURE, doubt.why);
+        assertFalse("a normal tap never sends it again", reread.claim(m.id, here, "again", 3_000, true));
+        assertFalse(reread.resolve(m.id, Outbox.Outcome.UNSURE, 3_000));
+        // Its late outcome: never written, so pending again, a tap away.
+        assertTrue(reread.resolve(m.id, Outbox.Outcome.UNWRITTEN, 3_000));
+        assertEquals(Outbox.State.PENDING, reread.message(m.id).state);
+        assertTrue(reread.uncertain().isEmpty());
+        // In doubt again, then written after all: typed at once, so it leaves.
+        assertTrue(reread.claim(m.id, here, "again", 4_000, true));
+        reread.settle(m.id, Outbox.Outcome.UNSURE, 4_000, false);
+        assertTrue(reread.resolve(m.id, Outbox.Outcome.WRITTEN, 5_000));
+        assertNull(reread.message(m.id));
+        assertFalse("settled once", reread.resolve(m.id, Outbox.Outcome.UNWRITTEN, 5_000));
+        // The user's own ways out: Send again, or Discard.
+        Outbox.Message kept = hold(reread, A, "p", "t1", "kept");
+        tap(reread, kept, here, Outbox.Outcome.UNSURE);
+        assertTrue(reread.resend(kept.id));
+        assertEquals(Outbox.State.PENDING, reread.message(kept.id).state);
+        tap(reread, kept, here, Outbox.Outcome.UNSURE);
+        assertEquals("kept", reread.take(kept.id));
+        assertTrue(reread.uncertain().isEmpty());
+    }
+
     // ---- E8: a removed terminal ----
 
     @Test public void e8_aRemovedTerminalsMessagesNeedTheUserAndADoubtfulOneKeepsItsDoubt() {
@@ -343,16 +386,37 @@ public final class OutboxTest {
         courier.observe(A, Collections.singletonMap("t1", 7L));
         assertEquals("held, never sent without a tap", 0, writes.get());
         List<Outbox.Outcome> outcomes = new ArrayList<>();
-        courier.send(m.id, live(B, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(B, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
         assertEquals("another machine's pane writes nothing", 0, writes.get());
         assertNull(outcomes.get(0));
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
         assertEquals(1, writes.get());
         assertTrue("sending was on disk before the write", seenOnDisk.get(0).contains("\"state\":\"sending\""));
         assertEquals(Outbox.Outcome.WRITTEN, outcomes.get(1));
         assertEquals(Outbox.State.SENT, courier.outbox().message(m.id).state);
         // A second tap on a sent message writes nothing.
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, outcomes::add);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 42, "hello", false, handle -> true, outcomes::add);
+        assertEquals(1, writes.get());
+    }
+
+    @Test public void aLinkInDoubtWritesNothingAndTheMessageStaysHeld() {
+        AtomicInteger writes = new AtomicInteger();
+        OutboxCourier courier = new OutboxCourier(file(), Runnable::run, (handle, attach, text) -> {
+            writes.incrementAndGet();
+            return "{\"outcome\":\"written\"}";
+        });
+        Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
+        List<Outbox.Outcome> outcomes = new ArrayList<>();
+        // Tapped while the link races: nothing tried.
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> false, outcomes::add);
+        // Queued while live, and the link fell in doubt before its turn to write.
+        AtomicInteger asked = new AtomicInteger();
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> asked.incrementAndGet() == 1,
+                outcomes::add);
+        assertEquals(0, writes.get());
+        assertEquals(java.util.Arrays.asList(null, null), outcomes);
+        assertEquals("still held, for a tap once live", Outbox.State.PENDING, courier.outbox().message(m.id).state);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", true, handle -> true, outcomes::add);
         assertEquals(1, writes.get());
     }
 
@@ -368,7 +432,7 @@ public final class OutboxTest {
         courier.outbox().failSaves = false;
         Outbox.Message m = courier.add("s", target(A, "p", "t1", 7L), "x", new Outbox.Composed(1, 1, 1));
         courier.outbox().failSaves = true;
-        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", false, null);
+        courier.send(m.id, live(A, "p", "t1", 7L), 1, 1, "x", false, handle -> true, null);
         assertEquals("no write without a saved attempt", 0, writes.get());
         assertEquals(Outbox.State.PENDING, courier.outbox().message(m.id).state);
     }

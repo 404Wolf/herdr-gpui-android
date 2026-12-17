@@ -45,7 +45,7 @@ fn drag(steps: &[i64]) -> u64 {
 #[test]
 fn wolf_ask_offline_scrolling_a_drag_and_a_fling_move_the_held_frame_and_redraw_it() {
     let held = offline_grid(40);
-    crate::remote::hold(held.clone());
+    crate::remote::hold(1, held.clone());
     let history = held.grid().lock().history_size() as u64;
     assert!(history >= 30, "the grid keeps its history offline: {history}");
     let newest = held.screen_text();
@@ -99,7 +99,7 @@ fn wolf_ask_offline_scrolling_online_offline_online_keeps_the_position_sane() {
     // Online: the live grid, at its newest line.
     let live = offline_grid(40);
     // The link drops: the same grid is held, where it was.
-    crate::remote::hold(live.clone());
+    crate::remote::hold(1, live.clone());
     assert_eq!(live.grid().lock().display_offset(), 0);
     // Read back offline.
     assert_eq!(drag(&[4, 4]), 8);
@@ -167,7 +167,7 @@ fn wolf_ask_offline_scrolling_a_held_full_screen_agent_says_it_did_not_move() {
     // rows above its screen, so a drag back moves nothing. The answer says so,
     // and the activity answers the drag with a note instead of nothing.
     let held = full_screen_grid(std::io::sink());
-    crate::remote::hold(held.clone());
+    crate::remote::hold(1, held.clone());
     let before = held.screen_text();
     let step = answer(crate::remote::scroll_held(3, false));
     assert_eq!(step["moved"], false);
@@ -182,7 +182,7 @@ fn wolf_ask_offline_scrolling_a_held_full_screen_agent_says_it_did_not_move() {
 #[test]
 fn wolf_ask_offline_scrolling_a_held_main_screen_pane_reports_its_history_and_each_move() {
     let held = offline_grid(40);
-    crate::remote::hold(held.clone());
+    crate::remote::hold(1, held.clone());
     let step = answer(crate::remote::scroll_held(2, false));
     assert_eq!((step["moved"].as_bool(), step["local_offset"].as_u64()), (Some(true), Some(2)));
     assert!(step["history"].as_u64().unwrap() >= 30);

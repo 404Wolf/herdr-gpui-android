@@ -146,4 +146,43 @@ public final class LinkBadgeTest {
         // Spent but back up (no reconnect wanted): hidden as before.
         assertFalse(LinkBadge.look(false, false, true, null, false, null, 0).shown);
     }
+
+    @Test public void theLinksStatusSaysWhyAndForHowLongOnTap() {
+        LinkMachine.Status noNetwork = new LinkMachine.Status(LinkMachine.Phase.NO_NETWORK, true,
+                LinkMachine.Trigger.NO_NETWORK, 1_000);
+        LinkBadge.Look look = LinkBadge.look(noNetwork, 13_500, null, false, null, 0);
+        assertEquals("No network. Reconnecting for 12 s.", look.title);
+        assertTrue(look.description.startsWith("No network. Offline."));
+        LinkMachine.Status silent = new LinkMachine.Status(LinkMachine.Phase.DIALING, true,
+                LinkMachine.Trigger.SILENCE, 0);
+        assertEquals("The host stopped answering. Reconnecting for 3 s.",
+                LinkBadge.look(silent, 3_000, null, false, null, 0).title);
+        LinkMachine.Status blip = new LinkMachine.Status(LinkMachine.Phase.RACING, false,
+                LinkMachine.Trigger.NETWORK, 0);
+        assertFalse("a blip shows nothing", LinkBadge.look(blip, 300, null, false, null, 0).shown);
+        // Review of PR #135: a failure kept from before follows the current reason and time.
+        assertEquals("No network. Reconnecting for 12 s. Last failure: The host refused the key.",
+                LinkBadge.look(noNetwork, 13_500, "The host refused the key", false, null, 0).title);
+    }
+
+    /** Review of PR #135: the corner itself says why, and a failure kept from before never hides no network. */
+    @Test public void theCornerSaysNoNetworkServerUnreachableOrReconnecting() {
+        LinkMachine.Status noNetwork = new LinkMachine.Status(LinkMachine.Phase.NO_NETWORK, true,
+                LinkMachine.Trigger.NETWORK, 0);
+        assertEquals("no network", LinkBadge.look(noNetwork, 0, null, false, null, 0).text);
+        assertEquals("no network", LinkBadge.look(noNetwork, 0, "The host refused the key", false, null, 0).text);
+        assertEquals("no network · 14:32", LinkBadge.look(noNetwork, 0, null, true, "14:32", 0).text);
+        LinkMachine.Status silent = new LinkMachine.Status(LinkMachine.Phase.RACING, true,
+                LinkMachine.Trigger.SILENCE, 0);
+        assertEquals("server unreachable", LinkBadge.look(silent, 0, null, false, null, 0).text);
+        assertEquals(LinkBadge.Tone.WARN, LinkBadge.look(silent, 0, null, false, null, 0).tone);
+        LinkMachine.Status failing = new LinkMachine.Status(LinkMachine.Phase.BACKOFF, true,
+                LinkMachine.Trigger.NETWORK, 0);
+        assertEquals("server unreachable", LinkBadge.look(failing, 0, null, false, null, 0).text);
+        LinkMachine.Status changed = new LinkMachine.Status(LinkMachine.Phase.DIALING, true,
+                LinkMachine.Trigger.NETWORK, 0);
+        LinkBadge.Look reconnecting = LinkBadge.look(changed, 0, null, false, null, 3);
+        assertEquals("reconnecting · 3 queued", reconnecting.text);
+        assertEquals(LinkBadge.Tone.QUIET, reconnecting.tone);
+    }
 }

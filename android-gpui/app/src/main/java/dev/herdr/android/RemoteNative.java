@@ -35,6 +35,35 @@ final class RemoteNative {
      * key, typing, Herdr in front, the keyboard or a fold. Cheap; any thread.
      */
     static native void used();
+    /**
+     * Whether the session's terminal is on screen: a hidden one (parked off screen) gives up its
+     * pane's size and focus without detaching, and is shown again with a fresh size.
+     */
+    static native void setVisible(long handle, boolean visible);
+
+    /**
+     * Whether the session takes input now (LinkMachine's gate, mirrored). Every close starts a
+     * new input epoch. Input (keys, a held message, a send-now press, an action, a file put) is
+     * admitted with the epoch it was allowed in, and the session thread writes each part of it
+     * (a paste and its submit key separately) only while the gate is open in that same epoch,
+     * checked under the session's lock: nothing admitted before a close is ever written after
+     * it, even once the gate opens again. Sessions start open (a shell or the companion has no
+     * machine). Any thread; takes the session's lock briefly.
+     */
+    static native void setInputAllowed(long handle, boolean allowed);
+
+    /**
+     * The session's input epoch while its gate is open, -1 while it is closed or the session is
+     * gone: what input admitted now is stamped with (see {@link #setInputAllowed}).
+     */
+    static native long inputEpoch(long handle);
+
+    /**
+     * Asks for proof number {@code probe} (numbers only grow) that the session's link is alive: the
+     * core is refreshed at once, and the poll's {@code proved} reaches {@code probe} when that round
+     * trip has completed. A closed session ignores it.
+     */
+    static native void probe(long handle, long probe);
     /** Paints the native body and returns metadata only; zero tokens refresh frame/navigation. */
     static native String pollTerminal(long handle, long sinceRevision, long sinceChromeRevision,
             long generation, String hostId, String shortcuts);
@@ -104,7 +133,18 @@ final class RemoteNative {
      * Reads the phone's own grid; nothing is sent.
      */
     static native String fileRefs(long handle);
+    /**
+     * Closes the session: asks its native work to stop, and returns. That work (its runtime,
+     * transport and resolver) ends later; see {@link #awaitExit}.
+     */
     static native void close(long handle);
+
+    /**
+     * Waits up to {@code waitMs} for session {@code handle}'s native work to have ended: its
+     * thread returned, its runtime dropped and its transport shut down. True once it has (or it
+     * never ran); false while it still runs. Blocks: worker threads only.
+     */
+    static native boolean awaitExit(long handle, long waitMs);
 
     /** A raw login shell on a remote PTY, drawn by the Rio terminal. Blocks for SSH: worker only. */
     static native long openShell(String configJson, String credentialJson, int columns, int rows);
