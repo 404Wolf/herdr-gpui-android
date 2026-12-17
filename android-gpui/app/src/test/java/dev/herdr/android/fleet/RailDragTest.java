@@ -64,6 +64,15 @@ public final class RailDragTest {
         lands = frames(f, scrollY, h, end);
         assertEquals(0, scrollY[0]);
         assertEquals(50f, lands.get(lands.size() - 1), 0f);
+        // Exactly at the top: still over the rail, at full speed up; a subpixel above it is not.
+        f.at(1000, 1000);
+        assertEquals(-18f, f.step(h, 100, 18), 0f);
+        f.at(999.6f, 1000);
+        assertEquals(0f, f.step(h, 100, 18), 0f);
+        // A finger between pixels stays there: its speed and where it lands are not rounded.
+        f.at(1950.4f, 1000);
+        assertEquals(9.072f, f.step(h, 100, 18), 1e-3f);
+        assertEquals(1959.4f, f.scrolled(1000, 1009), 1e-3f);
         // Off the rail: no scroll, nowhere to land.
         f.gone();
         assertEquals(0f, f.step(h, 100, 18), 0f);
@@ -73,9 +82,18 @@ public final class RailDragTest {
     // Source-text pin: docs/source-pins.md, "fleet".
     @Test public void theDragAndEachFrameAskTheFinger() throws IOException {
         String drag = SourceText.of("RailDrag");
-        assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_LOCATION:\n"
+        // Every drag event of a rail row reaches the finger as it comes, nothing kept from an
+        // earlier one to skip it by.
+        assertTrue(drag.contains("        rows.setOnDragListener(this::onDrag);\n"));
+        assertTrue(SourceText.body(drag, "onDrag").startsWith("{\n        Object state = e.getLocalState();\n"
+                + "        if (!(state instanceof Ref)) return false;\n        Ref item = (Ref) state;\n"
+                + "        switch (e.getAction()) {\n            case DragEvent.ACTION_DRAG_STARTED:\n                return true;\n"
+                + "            case DragEvent.ACTION_DRAG_LOCATION:\n"
                 + "                finger.at(e.getY(), scroll.getScrollY());\n"
                 + "                dragging = item;\n                show(item, e.getY());\n                autoScroll();\n"));
+        assertFalse(drag.contains("lastY"));
+        assertEquals(48, RailDrag.EDGE_DP);
+        assertEquals(18, RailDrag.MAX_SCROLL_DP);
         assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_EXITED:\n                finger.gone();\n"));
         assertTrue(drag.contains("            case DragEvent.ACTION_DRAG_ENDED:\n                finger.gone();\n"));
         assertEquals("{\n        if (scrolling) return;\n        scrolling = true;\n"
