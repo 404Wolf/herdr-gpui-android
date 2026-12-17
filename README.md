@@ -73,6 +73,7 @@ Lockfiles and the GPUI Mobile revision are pinned, but bit-for-bit reproducibili
 - `android-remote/`: embedded SSH/Iroh transport, synthetic fixtures and dependency notices
 - `android/`: shared Java companion code and the earlier Java-only app
 - `crates/`: upstream desktop/client/protocol/companion sources required by this source snapshot
+- [Testing the phone app](android-gpui/TESTING.md): test layers, `just phone-test`, and how to add a test
 - [Remote validation](android-gpui/docs/history/REMOTE-VALIDATION.md): historical build/runtime evidence and limitations
 - [Provenance](PROVENANCE.md): exact upstream baseline and publication changes
 
