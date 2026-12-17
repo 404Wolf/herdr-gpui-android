@@ -199,6 +199,9 @@ fn refused(view: &mut Value, terminal: &str, why: &str) {
     view["pane_id"] = json!("");
     view["refused"] = json!({"terminal": terminal, "reason": why.chars().take(240).collect::<String>()});
     view["status"] = json!("herdr-core refused that terminal");
+    if let Some(fields) = view.as_object_mut() {
+        fields.remove("parked_pane");
+    }
     bump(view);
 }
 
@@ -609,9 +612,22 @@ impl Connection<'_> {
             && self.channel == 0
             && let Some(pane) = self.claim.parked.take()
         {
-            self.attach(&pane, cols, rows)?;
-            if !self.claim.frames {
-                self.resize(cols, rows)?;
+            match self.attach(&pane, cols, rows) {
+                Ok(()) => {
+                    if !self.claim.frames {
+                        self.resize(cols, rows)?;
+                    }
+                }
+                // herdr-core refused the pane kept while hidden (a switch's pick
+                // on a core that cannot attach hidden, a pane gone meanwhile):
+                // as a refused switch, the session stays and says why, so the
+                // phone's landing can fall back (its Deacon), not reconnect.
+                Err(reason @ (Error::Protocol(_) | Error::Timeout { .. } | Error::Rpc { .. })) => {
+                    let why = reason.to_string();
+                    self.refresh()?;
+                    refused(&mut lock(&self.owner.state).view, &pane, &why);
+                }
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -6879,6 +6895,33 @@ mod claim_tests {
             core.quiet(Duration::from_millis(500));
             core.close();
         }
+    }
+
+    /// A pick parked while hidden on a core that cannot attach hidden, then
+    /// refused once shown, does not end the session: the view says why (as
+    /// a refused switch), and another pick (the Deacon) still attaches.
+    #[test]
+    fn a_parked_pick_refused_once_shown_keeps_the_session_and_says_why() {
+        let core = Mock::start(json!([]), true, false, false);
+        *lock(&core.owner.focus) = Some(("gone".into(), Instant::now()));
+        reviewer_wait(|| lock(&core.owner.state).view["parked_pane"] == "gone");
+        core.set_visible(true);
+        let Seen::Attach(params) = core.next() else { panic!("attach when shown") };
+        assert_eq!(params["terminal"], "gone");
+        reviewer_wait(|| lock(&core.owner.state).view["refused"]["terminal"] == "gone");
+        {
+            let state = lock(&core.owner.state);
+            assert_eq!(state.view["state"], "ready");
+            assert!(state.view["refused"]["reason"].as_str().is_some_and(|why| why.contains("finished")), "{}", state.view);
+            assert!(state.view.get("parked_pane").is_none());
+        }
+        // Still up: the fallback pick attaches.
+        *lock(&core.owner.focus) = Some(("t1".into(), Instant::now()));
+        let Seen::Attach(params) = core.next() else { panic!("attach the fallback") };
+        assert_eq!(params["terminal"], "t1");
+        reviewer_wait(|| lock(&core.owner.state).view["pane_id"] == "t1");
+        assert!(lock(&core.owner.state).view.get("refused").is_none());
+        core.close();
     }
 
     /// On screen, the same switch on a core that cannot attach hidden waits
