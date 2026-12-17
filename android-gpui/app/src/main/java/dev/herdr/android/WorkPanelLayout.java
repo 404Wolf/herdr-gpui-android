@@ -12,7 +12,8 @@ package dev.herdr.android;
  * finger the whole way ({@link #live}), down to zero; released under
  * {@link #HIDE_BELOW_DP} it is hidden, else it stays exactly where it was
  * let go. Hidden, a drag in from the right edge grows it from zero with the
- * finger and keeps the width it is let go at. On the cover there is no
+ * finger and, let go, lands on the saved width (half when none was saved;
+ * Wolf, 12-16). The rail beside it is {@link SplitScreen}'s. On the cover there is no
  * split: a pull in from the right edge brings the page in under the finger
  * and it settles full or gone ({@link #coverOpens}); a drag or fling back
  * toward the right sends it away. Pure: sizes in dp in, a layout out.
@@ -70,6 +71,16 @@ final class WorkPanelLayout {
 
         static final Choice DEFAULT = new Choice(0, false);
 
+        @Override public boolean equals(Object o) {
+            if (!(o instanceof Choice)) return false;
+            Choice c = (Choice) o;
+            return Float.compare(share, c.share) == 0 && hidden == c.hidden;
+        }
+
+        @Override public int hashCode() {
+            return 31 * Float.floatToIntBits(share) + (hidden ? 1 : 0);
+        }
+
         /** How it is kept: "0.420" or "hidden:0.420". */
         String stored() {
             return (hidden ? "hidden:" : "") + String.format(java.util.Locale.ROOT, "%.3f", share);
@@ -106,21 +117,26 @@ final class WorkPanelLayout {
 
     /** At {@code widthDp}; {@code open}: the cover's panel was opened; {@code choice}: the divider's. */
     static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice) {
+        return of(widthDp, shell, open, choice, 0);
+    }
+
+    /** As {@link #of(int, boolean, boolean, Choice)} beside a docked rail {@code railDp} wide. */
+    static WorkPanelLayout of(int widthDp, boolean shell, boolean open, Choice choice, int railDp) {
         if (shell) return new WorkPanelLayout(false, false, false, 0, false, false);
         if (widthDp < COVER_DP) return new WorkPanelLayout(open, true, true, 1, false, false);
         Choice c = choice == null ? Choice.DEFAULT : choice;
         float fallback = widthDp <= SPLIT_DP ? 0.5f : 0.3f;
-        float share = clamp(c.share > 0 ? c.share : fallback, widthDp);
+        float share = clamp(c.share > 0 ? c.share : fallback, widthDp, railDp);
         return new WorkPanelLayout(!c.hidden, false, false, share, true, c.hidden);
     }
 
     /**
      * The panel while a finger moves the divider or reveals it: exactly at
-     * {@code share} (zero included), only the terminal's minimum holding.
-     * Nothing is kept until the release.
+     * {@code share} (zero included), only the terminal's minimum holding,
+     * beside a docked rail {@code railDp} wide. Nothing is kept until the release.
      */
-    static WorkPanelLayout live(int widthDp, float share) {
-        float most = widthDp <= 0 ? 1 : Math.max(0, 1 - (float) TERMINAL_MIN_DP / widthDp);
+    static WorkPanelLayout live(int widthDp, float share, int railDp) {
+        float most = widthDp <= 0 ? 1 : Math.max(0, 1 - (float) (TERMINAL_MIN_DP + railDp) / widthDp);
         return new WorkPanelLayout(true, false, false, Math.max(0, Math.min(most, share)), true, false);
     }
 
@@ -144,8 +160,13 @@ final class WorkPanelLayout {
 
     /** Each side keeps its minimum; a window too narrow for both splits it evenly. */
     static float clamp(float share, int widthDp) {
+        return clamp(share, widthDp, 0);
+    }
+
+    /** As {@link #clamp(float, int)}, the terminal's minimum measured after a docked rail {@code railDp} wide. */
+    static float clamp(float share, int widthDp, int railDp) {
         if (widthDp <= 0) return share;
-        float least = (float) PANEL_MIN_DP / widthDp, most = 1 - (float) TERMINAL_MIN_DP / widthDp;
+        float least = (float) PANEL_MIN_DP / widthDp, most = 1 - (float) (TERMINAL_MIN_DP + railDp) / widthDp;
         if (least > most) return 0.5f;
         return Math.max(least, Math.min(most, share));
     }
@@ -174,11 +195,12 @@ final class WorkPanelLayout {
 
     /**
      * A reveal from the right edge let go with the divider at {@code dividerXDp}:
-     * shown at that width, or still hidden (at {@code before}) when it is
-     * narrower than {@link #HIDE_BELOW_DP}. Never a preset width.
+     * still hidden when it is narrower than {@link #HIDE_BELOW_DP}, else shown
+     * at {@code before}, the saved share (Wolf, 12-16: the release snaps to
+     * it; with none saved, 0, the default: half the unfolded split).
      */
     static Choice revealed(float dividerXDp, int widthDp, float before) {
-        return released(dividerXDp, widthDp, before);
+        return new Choice(before, widthDp - dividerXDp < HIDE_BELOW_DP);
     }
 
     /** The choice with the panel shown again, at the share it had. */

@@ -617,8 +617,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         root.addView(workPanel.view(), new FrameLayout.LayoutParams(0, -1, android.view.Gravity.END));
         workPanel.attach();
         panelDivider = new PanelDivider(this, chrome, new PanelDivider.Moves() {
-            @Override public void chose(WorkPanelLayout.Choice next) { choosePanel(next); }
-            @Override public void live(float share) { dragPanel(share); }
+            @Override public void split(SplitScreen.Event event) { split(event); }
             @Override public void cover(float visible) { coverDrag(visible); }
             @Override public void coverSettled(boolean open) { coverSettle(open); }
         });
@@ -705,10 +704,34 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         return railShown().drawer(railCompact());
     }
 
-    /** No room to dock the rail: the cover, or the unfolded screen while the work panel takes its half. */
+    /** No room to dock the rail: the cover, or the unfolded screen while the work panel shows or comes in. */
     private boolean railCompact() {
-        return ScreenLayout.of(null, getResources().getConfiguration().screenWidthDp, shellMode(), false,
-                panelChoice(), imeShown).railCompact;
+        return splitState().railCompact();
+    }
+
+    /** The panel and the rail as SplitScreen takes them: this window, the kept choices, the rail now, a finger. */
+    private SplitScreen.State splitState() {
+        return new SplitScreen.State(getResources().getConfiguration().screenWidthDp, shellMode(), panelChoice(),
+                railPanel, railShown(), panelLive);
+    }
+
+    /**
+     * A panel event (the divider, the edge, the menu, TalkBack, a new
+     * configuration) through SplitScreen: the choice it keeps is stored, and
+     * the rail and the panel take the places it gives them, every time.
+     */
+    private void split(SplitScreen.Event event) {
+        SplitScreen.State before = splitState();
+        SplitScreen.State after = SplitScreen.reduce(before, event);
+        panelLive = after.live;
+        if (!after.choice.equals(before.choice)) keepPanel(before.choice, after.choice);
+        boolean opening = after.rail.open && !sidebarOpen, changed = after.rail.open != sidebarOpen;
+        setRailShown(after.rail);
+        applySidebarWidth();
+        if (changed) updateHostSampling();
+        // A closed rail builds no rows (refreshSidebar), so one docked by unfolding or by
+        // hiding the panel would stay empty until the tree next changed: fill it now.
+        if (opening) rail.refreshSidebar(true);
     }
 
     /** Opens the rail as a drawer over the terminal, never narrowing it. */
@@ -1346,7 +1369,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             }
             else if (item.getItemId() == 9) {
                 if (ScreenLayout.cover(getResources().getConfiguration().screenWidthDp)) toggleWorkPanel(!workPanelOpen);
-                else choosePanel(WorkPanelLayout.toggled(panelChoice()));
+                else split(SplitScreen.Event.MENU_TOGGLE);
             }
             else if (item.getItemId() == 8) showUsage();
             else if (item.getItemId() == 7) showAttachSources();
@@ -1446,9 +1469,9 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // A finger on the divider or the edge: the panel is exactly where it is, nothing kept yet.
         boolean cover = screen.cover;
         boolean coverMoving = cover && !shellMode() && !Float.isNaN(coverLive);
-        WorkPanelLayout layout = Float.isNaN(panelLive) || shellMode() || cover
+        WorkPanelLayout layout = shellMode() || cover
                 ? (coverMoving ? WorkPanelLayout.of(widthDp, shellMode(), true, choice) : screen.panel)
-                : WorkPanelLayout.live(widthDp, panelLive);
+                : SplitScreen.frame(splitState()).panel;
         int rootWidth = root().getWidth();
         // The cover's page follows the finger, then settles (coverSettle animates it); docked it never moves.
         if (!coverSettling) {
@@ -1469,7 +1492,7 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         if (panelDivider != null) {
             int[] origin = new int[2];
             root().getLocationOnScreen(origin);
-            panelDivider.place(filePager == null || !filePager.showingFile(), layout, choice,
+            panelDivider.place(filePager == null || !filePager.showingFile(), layout,
                     rootWidth - (layout.shown ? width : 0), rootWidth, origin[0]);
         }
 
@@ -1580,23 +1603,14 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
                 }).start();
     }
 
-    /** The panel's share while a finger drags it (PanelDivider, at most once a frame); NaN otherwise. */
+    /** The panel's share while a finger drags or reveals it (SplitScreen's live share); NaN otherwise. */
     private float panelLive = Float.NaN;
 
-    /** Follows the finger: the panel and the terminal take the live width; NaN puts the kept choice back. */
-    private void dragPanel(float share) {
-        panelLive = share;
-        applyWorkPanel();
-    }
-
-    /** A drag's release, the reveal from the edge or TalkBack: kept, then laid out at it. */
-    private void choosePanel(WorkPanelLayout.Choice next) {
-        panelLive = Float.NaN;
-        boolean was = panelChoice().hidden;
+    /** A drag's release, the reveal from the edge, the menu or TalkBack changed the split: kept. */
+    private void keepPanel(WorkPanelLayout.Choice was, WorkPanelLayout.Choice next) {
         getSharedPreferences("terminal-display", MODE_PRIVATE).edit().putString(panelChoiceKey(), next.stored()).apply();
         // TalkBack hears the change itself, once, on the release (not while dragging).
-        if (was != next.hidden) root().announceForAccessibility(next.hidden ? "Work panel hidden" : "Work panel restored");
-        applySidebarWidth();
+        if (was.hidden != next.hidden) root().announceForAccessibility(next.hidden ? "Work panel hidden" : "Work panel restored");
         rail.refreshSidebar(true);
         if (next.hidden) note("Work panel hidden · swipe in from the right edge, or ⋮ › Overview and tasks, to bring it back");
     }
@@ -2799,14 +2813,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
         // Item 83: the stored choice is open, minimized to a strip, or closed.
         // A drawer open across the fold ends here: it never decides the docked choice.
         railPanel = storedRailPanel();
-        RailPanel.Shown next = RailPanel.Shown.configured(railPanel, !railCompact(), shellMode());
-        boolean opening = next.open && !sidebarOpen;
-        setRailShown(next);
-        applySidebarWidth();
+        split(SplitScreen.Event.resized(getResources().getConfiguration().screenWidthDp, shellMode(), panelChoice()));
         updateHostSampling();
-        // A closed rail builds no rows (refreshSidebar), so one docked by
-        // unfolding would stay empty until the tree next changed: fill it now.
-        if (opening) rail.refreshSidebar(true);
     }
 
     private static SurfaceView findSurface(View view) {
@@ -3035,8 +3043,8 @@ public final class GpuiTerminalActivity extends GpuiInputActivity implements Sur
             // Modal drawer: wide enough to read titles, never the whole window.
             width = available > 0 ? Math.min(dp(320), Math.round(available * 0.86f)) : dp(300);
         } else {
-            width = Math.min(dp(240), Math.max(dp(140),
-                    terminalRoot == null ? dp(180) : terminalRoot.getWidth() / 3));
+            // The width SplitScreen keeps the terminal's minimum after.
+            width = dp(SplitScreen.railDockedDp(getResources().getConfiguration().screenWidthDp));
         }
         android.view.ViewGroup.LayoutParams layout = sidebar.getLayoutParams();
         if (layout != null && layout.width != width) {

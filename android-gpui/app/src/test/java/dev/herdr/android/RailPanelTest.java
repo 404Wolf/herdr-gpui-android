@@ -152,8 +152,6 @@ public final class RailPanelTest {
 
     @Test public void everyRailChangeGoesThroughTheTestedTransitions() throws IOException {
         String ui = source("GpuiTerminalActivity");
-        assertTrue(section(ui, "private void applySidebarDefault(", "private static SurfaceView findSurface(")
-                .contains("RailPanel.Shown.configured("));
         assertTrue(section(ui, "private void showRailOverlay(", "private RailPanel.Shown railShown(")
                 .contains(".floated(railCompact())"));
         assertTrue(section(ui, "private void setSidebarOpen(", "private RailPanel storedRailPanel(")

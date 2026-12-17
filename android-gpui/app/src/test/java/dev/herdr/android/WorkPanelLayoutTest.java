@@ -44,14 +44,16 @@ public final class WorkPanelLayoutTest {
         assertTrue(WorkPanelLayout.restores(-12, 2));
         assertFalse(WorkPanelLayout.restores(-4, 0));
         assertFalse(WorkPanelLayout.restores(-60, 80));
-        // A reveal keeps exactly the width it was let go at, from zero up; none at all stays hidden.
-        assertEquals(37f / FOLD, WorkPanelLayout.revealed(FOLD - 37, FOLD, 0.42f).share, 1e-6f);
+        // A reveal lands on the saved width wherever it is let go (Wolf, 12-16); none at all stays hidden.
+        assertEquals(0.42f, WorkPanelLayout.revealed(FOLD - 37, FOLD, 0.42f).share, 0f);
         assertFalse(WorkPanelLayout.revealed(FOLD - 37, FOLD, 0.42f).hidden);
         assertTrue(WorkPanelLayout.revealed(FOLD - 2, FOLD, 0.42f).hidden);
         // While the finger is down the panel is exactly there, zero included.
-        assertEquals(0f, WorkPanelLayout.live(FOLD, 0).share, 0f);
-        assertTrue(WorkPanelLayout.live(FOLD, 0).shown);
-        assertEquals(1 - 320f / FOLD, WorkPanelLayout.live(FOLD, 0.95f).share, 1e-6f);
+        assertEquals(0f, WorkPanelLayout.live(FOLD, 0, 0).share, 0f);
+        assertTrue(WorkPanelLayout.live(FOLD, 0, 0).shown);
+        assertEquals(1 - 320f / FOLD, WorkPanelLayout.live(FOLD, 0.95f, 0).share, 1e-6f);
+        // Beside a docked rail the terminal's minimum is measured after it.
+        assertEquals(1 - (320f + 240) / FOLD, WorkPanelLayout.live(FOLD, 0.95f, 240).share, 1e-6f);
         assertFalse(WorkPanelLayout.shownAgain(hidden).hidden);
         assertEquals(0.42f, WorkPanelLayout.shownAgain(hidden).share, 0f);
         // The drag never squeezes the terminal under its minimum.
@@ -101,22 +103,14 @@ public final class WorkPanelLayoutTest {
         assertEquals(0f, WorkPanelLayout.Choice.parse(null).share, 0f);
     }
 
-    @Test public void thePanelFollowsTheFingerAndOnlyTheReleaseIsKept() throws IOException {
+    @Test public void theSplitIsKeptPerOrientationAndTheEdgeIsOutOfBacksWay() throws IOException {
+        // What follows the finger and what is kept is SplitScreenTest's; these are the activity's own.
         String divider = new String(Files.readAllBytes(Paths.get("src/main/java/dev/herdr/android/PanelDivider.java")), StandardCharsets.UTF_8);
-        int move = divider.indexOf("case MotionEvent.ACTION_MOVE:"), up = divider.indexOf("case MotionEvent.ACTION_UP:");
-        // A move hands the live share on (once a frame); the choice waits for the lift.
-        assertTrue(divider.substring(move, up).contains("liveShare(WorkPanelLayout.dragged("));
-        assertFalse(divider.substring(move, up).contains("finish("));
-        assertTrue(divider.substring(up, divider.indexOf("case MotionEvent.ACTION_CANCEL:")).contains("finish(WorkPanelLayout.released("));
-        assertTrue(divider.contains("finish(WorkPanelLayout.revealed("));
         assertTrue(divider.contains("divider.postOnAnimation("));
-        assertFalse(divider.contains("preview"));
         // The right edge's strip is excluded from Android's Back gesture.
         assertTrue(divider.contains("setSystemGestureExclusionRects"));
         String gta = TerminalSource.text();
         assertTrue(gta.contains("\"work_panel_\" + (getResources().getConfiguration().orientation"));
         assertTrue(gta.contains("root().announceForAccessibility(next.hidden ? \"Work panel hidden\" : \"Work panel restored\");"));
-        assertTrue(gta.contains("@Override public void live(float share) { dragPanel(share); }"));
-        assertTrue(gta.contains(": WorkPanelLayout.live(widthDp, panelLive);"));
     }
 }

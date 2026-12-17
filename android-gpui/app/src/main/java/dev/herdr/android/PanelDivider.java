@@ -16,12 +16,11 @@ import java.util.Collections;
 /**
  * The divider between the terminal and the docked work panel (factory-9zz.9):
  * a quiet 1dp line with a small grip, on a 24dp-wide touch strip. The panel
- * follows the finger continuously (Wolf): each move hands the live share to
- * {@code live}, at most once a frame, down to zero; the release keeps it, or
- * hides the panel under {@link WorkPanelLayout#HIDE_BELOW_DP}. Hidden, a short
- * strip at the right edge (excluded from Android's Back gesture) takes a drag
- * inward that grows the panel from zero with the finger, kept at the width it
- * is let go at. TalkBack gets Hide and Show actions.
+ * follows the finger continuously (Wolf): each move goes to {@link SplitScreen}
+ * as an event, at most once a frame, and the release decides what is kept
+ * there. Hidden, a short strip at the right edge (excluded from Android's Back
+ * gesture) takes a drag inward that grows the panel from zero with the finger.
+ * TalkBack gets Hide and Show actions.
  *
  * <p>On the cover the same right-edge strip pulls the full-page panel in under
  * the finger ({@link Moves#cover}), and the release settles it full or gone
@@ -38,10 +37,8 @@ final class PanelDivider {
 
     /** What the divider and the edge strip report to the activity. */
     interface Moves {
-        /** A release, a reveal or a TalkBack action: the docked split to keep. */
-        void chose(WorkPanelLayout.Choice next);
-        /** The docked share while a finger is down, at most once a frame; NaN: back to the kept one. */
-        void live(float share);
+        /** The divider's and the edge's gestures, and TalkBack's Hide and Show (a move at most once a frame). */
+        void split(SplitScreen.Event event);
         /** The cover: how much of the full page shows while a finger pulls it in. */
         void cover(float visible);
         /** The cover: the release settles the page open (full) or gone. */
@@ -51,12 +48,11 @@ final class PanelDivider {
     private final Activity activity;
     private final FrameLayout divider, edge;
     private final Moves moves;
-    private float pendingShare = Float.NaN;
+    /** The latest move not yet handed on; null when there is none. */
+    private Runnable pendingMove;
     private boolean framePosted, revealing, cover;
     private final View line, grip;
     private final int gripColor, lineColor, dragColor;
-    private WorkPanelLayout.Choice choice = WorkPanelLayout.Choice.DEFAULT;
-    private float share;
     private int widthPx, originPx;
 
     PanelDivider(Activity activity, GpuiChrome chrome, Moves moves) {
@@ -81,7 +77,7 @@ final class PanelDivider {
         // TalkBack's double-tap (a touch listener takes real taps first).
         edge.setOnClickListener(v -> {
             if (cover) moves.coverSettled(true);
-            else moves.chose(WorkPanelLayout.shownAgain(choice));
+            else moves.split(SplitScreen.Event.SHOW);
         });
         dragging();
         restoring();
@@ -105,23 +101,23 @@ final class PanelDivider {
     View divider() { return divider; }
     View edge() { return edge; }
 
-    /** One live update a frame: the latest share wins. */
-    private void liveShare(float share) {
-        pendingShare = share;
+    /** One live update a frame: the latest move wins. */
+    private void liveMove(Runnable move) {
+        pendingMove = move;
         if (framePosted) return;
         framePosted = true;
         divider.postOnAnimation(() -> {
             framePosted = false;
-            if (Float.isNaN(pendingShare)) return;
-            if (cover) moves.cover(pendingShare);
-            else moves.live(pendingShare);
+            Runnable next = pendingMove;
+            pendingMove = null;
+            if (next != null) next.run();
         });
     }
 
     /** The cover's pull is over: settled open or gone when it moved at all ({@code moved}). */
     private void finishCover(boolean moved, boolean open) {
         boolean was = revealing;
-        pendingShare = Float.NaN;
+        pendingMove = null;
         revealing = false;
         if (moved || was) moves.coverSettled(open);
     }
@@ -136,24 +132,20 @@ final class PanelDivider {
         return vx;
     }
 
-    /** The gesture is over: no live share pending; {@code next} is kept, or null to fall back to the kept one. */
-    private void finish(WorkPanelLayout.Choice next) {
-        pendingShare = Float.NaN;
+    /** The gesture is over: no move pending; {@code end} is its release, or {@link SplitScreen.Event#CANCEL}. */
+    private void finish(SplitScreen.Event end) {
+        pendingMove = null;
         revealing = false;
-        if (next != null) moves.chose(next);
-        else moves.live(Float.NaN);
+        moves.split(end);
     }
 
     /**
      * Where things are now: the docked panel's left edge ({@code panelLeftPx}),
-     * the window's width, the choice it came from; {@code movable} false hides
-     * the divider and the edge (the cover, a shell).
+     * the window's width; {@code movable} false hides the divider and the
+     * edge (the cover, a shell).
      */
-    void place(boolean movable, WorkPanelLayout layout, WorkPanelLayout.Choice choice, int panelLeftPx, int windowPx,
-            int originPx) {
+    void place(boolean movable, WorkPanelLayout layout, int panelLeftPx, int windowPx, int originPx) {
         this.originPx = originPx;
-        this.choice = choice == null ? WorkPanelLayout.Choice.DEFAULT : choice;
-        this.share = layout.share;
         this.widthPx = windowPx;
         boolean showDivider = movable && layout.divider && !layout.hidden;
         divider.setVisibility(showDivider ? View.VISIBLE : View.GONE);
@@ -204,7 +196,6 @@ final class PanelDivider {
         float[] down = new float[1];
         divider.setOnTouchListener((v, e) -> {
             float xDp = (e.getRawX() - originPx) / density();
-            int windowDp = Math.round(widthPx / density());
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     down[0] = e.getRawX();
@@ -213,17 +204,17 @@ final class PanelDivider {
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     // The panel itself follows, down to zero (the hinge holds it within the snap).
-                    liveShare(WorkPanelLayout.dragged(WorkPanelLayout.snapped(xDp, windowDp), windowDp));
+                    liveMove(() -> moves.split(SplitScreen.Event.dividerMove(xDp)));
                     return true;
                 case MotionEvent.ACTION_UP:
                     dragged(false);
                     // A tap is no drag: nothing changes.
-                    if (Math.abs(e.getRawX() - down[0]) < dp(4)) { finish(null); return true; }
-                    finish(WorkPanelLayout.released(WorkPanelLayout.snapped(xDp, windowDp), windowDp, share));
+                    if (Math.abs(e.getRawX() - down[0]) < dp(4)) { finish(SplitScreen.Event.CANCEL); return true; }
+                    finish(SplitScreen.Event.dividerUp(xDp));
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     dragged(false);
-                    finish(null);
+                    finish(SplitScreen.Event.CANCEL);
                     return true;
                 default:
                     return true;
@@ -260,20 +251,24 @@ final class PanelDivider {
                     // Inward and mostly sideways: the panel comes in from zero with the finger.
                     if (!revealing && !WorkPanelLayout.restores(dx, dy)) return true;
                     revealing = true;
-                    liveShare(cover ? WorkPanelLayout.coverRevealed(xDp, windowDp)
-                            : WorkPanelLayout.dragged(WorkPanelLayout.snapped(xDp, windowDp), windowDp));
+                    if (cover) {
+                        float visible = WorkPanelLayout.coverRevealed(xDp, windowDp);
+                        liveMove(() -> moves.cover(visible));
+                    } else {
+                        liveMove(() -> moves.split(SplitScreen.Event.edgeMove(xDp)));
+                    }
                     return true;
                 case MotionEvent.ACTION_UP: {
                     float vx = velocityDp(speed);
                     // A tap on the invisible strip does nothing (no handle to tap).
                     if (!revealing) { finishCover(false, false); return true; }
                     if (cover) finishCover(true, WorkPanelLayout.coverOpens(WorkPanelLayout.coverRevealed(xDp, windowDp), vx));
-                    else finish(WorkPanelLayout.revealed(WorkPanelLayout.snapped(xDp, windowDp), windowDp, share));
+                    else finish(SplitScreen.Event.edgeUp(xDp));
                     return true;
                 }
                 case MotionEvent.ACTION_CANCEL:
                     if (cover) finishCover(revealing, false);
-                    else finish(null);
+                    else finish(SplitScreen.Event.CANCEL);
                     return true;
                 default:
                     return true;
@@ -294,7 +289,7 @@ final class PanelDivider {
 
             @Override public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
                 if (action == R.id.panel_hide_action) {
-                    moves.chose(new WorkPanelLayout.Choice(share, true));
+                    moves.split(SplitScreen.Event.HIDE);
                     return true;
                 }
                 return super.performAccessibilityAction(host, action, args);
