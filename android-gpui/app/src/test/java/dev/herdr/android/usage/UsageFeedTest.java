@@ -2,9 +2,14 @@ package dev.herdr.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import dev.herdr.android.testing.FakeClock;
+import dev.herdr.android.testing.SourceText;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 
@@ -136,5 +141,73 @@ public final class UsageFeedTest {
         assertEquals("usage.sheet fresh rows 741 ms after open: the main thread took 560 ms to run it, drawing 30 ms",
                 UsageTiming.drawn("fresh", 741) + UsageTiming.onMain(560, 30));
         assertEquals(": drawing 4 ms", UsageTiming.onMain(-1, 4));
+    }
+
+    /** A look whose call takes {@code callMs} on the elapsed clock, then answers or throws. */
+    private static UsageFeed.Answer ask(FakeClock elapsed, long callMs, java.util.function.Supplier<String> reply,
+            List<String> kept) {
+        return UsageFeed.asked("laptop", () -> {
+            elapsed.advance(callMs);
+            return reply.get();
+        }, 100, elapsed, () -> 1_795_257_720_000L, (r, at) -> kept.add(at + " " + r));
+    }
+
+    @Test public void aLooksAccountsAreDataKeptWithTheirDateAndTimedFromTheQueue() {
+        FakeClock elapsed = new FakeClock(103);
+        List<String> kept = new ArrayList<>();
+        UsageFeed.Answer answer = ask(elapsed, 840, () -> REPLY, kept);
+        assertEquals("laptop", answer.hostId);
+        assertEquals(UsageFeed.Outcome.DATA, answer.outcome);
+        assertEquals(UsageModel.Kind.ACCOUNTS, answer.look.kind);
+        assertEquals(1_795_257_720_000L, answer.atMs);
+        assertEquals(java.util.Arrays.asList("1795257720000 " + REPLY), kept);
+        // Queued at 100, started at 103, answered 840 ms later; the reply's own timing.
+        assertEquals(3, answer.timing.queuedMs);
+        assertEquals(840, answer.timing.callMs);
+        assertEquals(72, answer.timing.rpcMs);
+        assertEquals(60, answer.timing.execMs);
+        assertFalse("the log line never carries the reply", answer.timing.line().contains("demo-a"));
+    }
+
+    @Test public void aReplyWithoutAccountsIsDataButNotKept() {
+        List<String> kept = new ArrayList<>();
+        UsageFeed.Answer missing = ask(new FakeClock(100), 5, () -> "{\"queued\":true,\"missing\":true}", kept);
+        assertEquals(UsageFeed.Outcome.DATA, missing.outcome);
+        assertEquals(UsageModel.Kind.MISSING, missing.look.kind);
+        UsageFeed.Answer refused = ask(new FakeClock(100), 5, () -> "{\"queued\":false,\"error\":\"no\"}", kept);
+        assertEquals(UsageFeed.Outcome.DATA, refused.outcome);
+        assertTrue(kept.isEmpty());
+    }
+
+    @Test public void aFailedLookIsAnsweredByItsKindAndKeepsNothing() {
+        List<String> kept = new ArrayList<>();
+        UsageFeed.Answer switched = ask(new FakeClock(100), 5, () -> { throw new HostSwitched(); }, kept);
+        assertEquals(UsageFeed.Outcome.SWITCHED, switched.outcome);
+        assertNull(switched.look);
+        assertEquals(5, switched.timing.callMs);
+        assertEquals(UsageFeed.Outcome.BUSY, ask(new FakeClock(100), 5,
+                () -> { throw new RemoteError(RemoteError.BUSY, "", "busy"); }, kept).outcome);
+        assertEquals("a core out of exec slots is busy too", UsageFeed.Outcome.BUSY, ask(new FakeClock(100), 5,
+                () -> { throw new RemoteError(RemoteError.REFUSED, "unavailable", "full"); }, kept).outcome);
+        assertEquals(UsageFeed.Outcome.UNREACHABLE, ask(new FakeClock(100), 5,
+                () -> { throw new RemoteError(RemoteError.NETWORK, "", "down"); }, kept).outcome);
+        assertEquals(UsageFeed.Outcome.UNREACHABLE, ask(new FakeClock(100), 5,
+                () -> { throw new IllegalStateException("closed"); }, kept).outcome);
+        assertEquals("a missing native library", UsageFeed.Outcome.UNREACHABLE, ask(new FakeClock(100), 5,
+                () -> { throw new UnsatisfiedLinkError("no lib"); }, kept).outcome);
+        assertTrue(kept.isEmpty());
+    }
+
+    // Source-text pin: docs/source-pins.md, "usage". Wiring, needs a device test.
+    @Test public void theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply() {
+        String feed = SourceText.of("UsageFeed");
+        String ask = SourceText.section(feed, "thread.execute(() -> {\n            Answer answer = asked(", "main.post(");
+        assertTrue(ask.contains("Answer answer = asked(host, asking, queued, SystemClock::elapsedRealtime, System::currentTimeMillis,\n"
+                + "                    (reply, at) -> keep(host, reply, at));"));
+        assertTrue(ask.contains("android.util.Log.i(\"herdr-ops\", answer.timing.line() + \" (\"\n"
+                + "                    + answer.outcome.name().toLowerCase(java.util.Locale.ROOT) + \")\");"));
+        for (String source : new String[] {feed, SourceText.of("UsageView")}) {
+            assertFalse(source.contains("log(reply") || source.contains("+ reply"));
+        }
     }
 }

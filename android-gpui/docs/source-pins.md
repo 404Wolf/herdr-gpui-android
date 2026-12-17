@@ -48,6 +48,7 @@ A pin is retired in one of three ways:
 | `RefusedAttachTest.aFileReadOnAClosedSessionIsAnAnswerNotACrash` | (a) `FileRead.through` makes every `file.read` (the terminal's, the prefetch's, another machine's) and turns a session's failure into a reply by kind. `FileReadTest` throws a closed, a busy and a plain failure through it. |
 | `MdTextTest.thePanelOpensAFileOnTheMachineItsTextCameFrom` | (a) `MdText.tap` sends a tapped link to Tasks (a bead), to the file on the machine the text came from (a path), or to the browser; `MdTextTest` taps each kind. Call site still pinned, wiring, needs a device test: the panel renders with the text's machine and its taps reach `openBead`, `openFile` and `openLink` unchanged (`MdTextTest.thePanelsLinksCarryTheMachineTheTextCameFrom`). |
 | `CoverPageTest.theEdgeOpensItOnTheCoverAndThePageTakesOnlyClearlySidewaysDrags`, the dismiss claim | (a) `WorkPanelLayout.coverPageClaims`: rightward past the slop, clearly sideways, nothing selected (asked last); `CoverPageTest.thePageClaimsOnlyAClearlySidewaysRightwardDragWithNothingSelected`. The call site stays in the same pin. |
+| `OpTimingTest.theUsageLookIsTimed` | (a) `UsageFeed.asked` makes one look and answers by kind, timed from the queue, keeping only a reply with accounts; `UsageFeedTest` asks it with a fake look and clock (data, no accounts, switched, busy, unreachable, a missing library) and checks the timing line never carries the reply. Call site still pinned, wiring, needs a device test: `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhenNoPaneIsOpen` | (a) `HeldScrollEntryTest.withNoPaneOpenEveryStepScrollsTheHeldFrame`, through `HeldScroll.entry` with a fake `Screen`. |
 | `HeldScrollEntryTest.theEntryScrollsAClosedPanesHeldFrame` | (a) `HeldScrollEntryTest.aClosedPanesStepsScrollItsHeldFrame`. |
 | `HeldScrollEntryTest.theEntryScrollsTheHeldFrameWhileAReconnectAttaches` | (a) `HeldScrollEntryTest.aReconnectNotYetAttachedScrollsTheHeldFrame`. |
@@ -139,7 +140,6 @@ there is an emulator test that CI runs.
 | --- | --- |
 | `FocusByUseTest` (4): every touch, key, fold, resume and typed character counts as use | Wiring, needs a device test: Android's event dispatch. The one decision (only a Herdr session reports use) could become a pure function. |
 | `ErrorWordsTest.theRailAndHomeSayItByKind` | Goes away with the fleet row list above. |
-| `OpTimingTest.theUsageLookIsTimed` | (a) A test of `UsageFeed` with a fake look. |
 
 ### terminal
 
@@ -153,7 +153,8 @@ there is an emulator test that CI runs.
 
 | Pins | Replace with |
 | --- | --- |
-| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | (a) `UsageFeed`'s answers (kept, switched) are testable now. The menu entry follows `MoreMenuModel`. |
+| `UsageFeedTest.theFeedAsksThroughAskedAndLogsItsTimingNeverItsReply`: the usage thread asks through `UsageFeed.asked` and logs only its timing and outcome | Wiring, needs a device test (the call site of `asked`). |
+| `UsageModelTest` (2): the sheet draws the feed, closes on a machine switch, the menu offers Usage only with Herdr | Wiring, needs a device test: the sheet's views, the pause watch and the feed's thread. A look's answers are `UsageFeedTest`'s. The menu entry follows a `MoreMenu` model, after #129. |
 
 ### Not yet migrated
 

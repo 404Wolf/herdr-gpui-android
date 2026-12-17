@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import java.util.function.ObjLongConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -279,29 +281,11 @@ final class UsageFeed {
         pace.started();
         long queued = SystemClock.elapsedRealtime();
         thread.execute(() -> {
-            long started = SystemClock.elapsedRealtime();
-            Outcome outcome;
-            UsageModel.Look parsed = null;
-            String reply = null;
-            try {
-                reply = asking.get();
-                parsed = UsageModel.parse(reply);
-                outcome = Outcome.DATA;
-            } catch (HostSwitched gone) {
-                outcome = Outcome.SWITCHED;
-            } catch (RuntimeException e) {
-                OpTiming.reason("usage.look", e);
-                outcome = RemoteError.busy(e) ? Outcome.BUSY : Outcome.UNREACHABLE;
-            } catch (LinkageError e) {
-                outcome = Outcome.UNREACHABLE;
-            }
-            long ended = SystemClock.elapsedRealtime();
-            UsageTiming timing = UsageTiming.of(started - queued, ended - started, reply);
-            android.util.Log.i("herdr-ops", timing.line() + " (" + outcome.name().toLowerCase(java.util.Locale.ROOT) + ")");
-            long at = System.currentTimeMillis();
-            if (outcome == Outcome.DATA && parsed.kind == UsageModel.Kind.ACCOUNTS) keep(host, reply, at);
-            Answer answer = new Answer(host, outcome, parsed, at, timing);
-            Outcome said = outcome;
+            Answer answer = asked(host, asking, queued, SystemClock::elapsedRealtime, System::currentTimeMillis,
+                    (reply, at) -> keep(host, reply, at));
+            android.util.Log.i("herdr-ops", answer.timing.line() + " ("
+                    + answer.outcome.name().toLowerCase(java.util.Locale.ROOT) + ")");
+            Outcome said = answer.outcome;
             answer.postedMs = SystemClock.elapsedRealtime();
             main.post(() -> {
                 pace.ended(said, SystemClock.elapsedRealtime());
@@ -311,6 +295,37 @@ final class UsageFeed {
                 schedule();
             });
         });
+    }
+
+    /**
+     * One look at {@code host}, on the usage thread: asks {@code look} and answers by kind (data,
+     * busy, unreachable, or no longer that machine), timed from {@code queuedMs} on the
+     * {@code elapsed} clock and dated by {@code wall}. A reply with accounts is handed to
+     * {@code keep} with that date; nothing else is kept.
+     */
+    static Answer asked(String host, Supplier<String> look, long queuedMs, LongSupplier elapsed, LongSupplier wall,
+            ObjLongConsumer<String> keep) {
+        long started = elapsed.getAsLong();
+        Outcome outcome;
+        UsageModel.Look parsed = null;
+        String reply = null;
+        try {
+            reply = look.get();
+            parsed = UsageModel.parse(reply);
+            outcome = Outcome.DATA;
+        } catch (HostSwitched gone) {
+            outcome = Outcome.SWITCHED;
+        } catch (RuntimeException e) {
+            OpTiming.reason("usage.look", e);
+            outcome = RemoteError.busy(e) ? Outcome.BUSY : Outcome.UNREACHABLE;
+        } catch (LinkageError e) {
+            outcome = Outcome.UNREACHABLE;
+        }
+        long ended = elapsed.getAsLong();
+        UsageTiming timing = UsageTiming.of(started - queuedMs, ended - started, reply);
+        long at = wall.getAsLong();
+        if (outcome == Outcome.DATA && parsed.kind == UsageModel.Kind.ACCOUNTS) keep.accept(reply, at);
+        return new Answer(host, outcome, parsed, at, timing);
     }
 
     // ---- the kept answers, on the usage thread ----
