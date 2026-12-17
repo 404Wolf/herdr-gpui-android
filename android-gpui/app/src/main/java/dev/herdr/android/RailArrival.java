@@ -47,7 +47,11 @@ final class RailArrival {
         return who + " isn't on " + (machine == null || machine.isEmpty() ? "that computer" : machine) + " any more";
     }
 
-    /** The one rail tap waiting for its machine's first own list. Any thread. */
+    /**
+     * The one rail tap waiting for its machine's first own list. Any thread: the lock covers only
+     * publishing a tap and taking it, so the poll never waits on a tap's cache read, and a tap
+     * published between the poll's look and its clear can no longer be cleared unseen.
+     */
     static final class Waiting {
         private RailArrival arriving;
 
@@ -57,11 +61,12 @@ final class RailArrival {
          * cached row (read from {@code cachedPanes}, named by {@code cachedName}) switches with
          * null and waits, replacing any earlier tap that was waiting.
          */
-        synchronized String tap(String hostId, String paneId, boolean mirrored, Supplier<JSONArray> cachedPanes,
+        String tap(String hostId, String paneId, boolean mirrored, Supplier<JSONArray> cachedPanes,
                 Function<JSONArray, String> cachedName) {
             if (mirrored || paneId == null || paneId.isEmpty()) return paneId;
             JSONArray panes = cachedPanes.get();
-            arriving = new RailArrival(hostId, paneId, createdOf(panes, paneId), cachedName.apply(panes));
+            RailArrival next = new RailArrival(hostId, paneId, createdOf(panes, paneId), cachedName.apply(panes));
+            synchronized (this) { arriving = next; }
             return null;
         }
 
