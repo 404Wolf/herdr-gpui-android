@@ -36,8 +36,8 @@ public final class HomeCacheTest {
 
     @Test public void onlyTheTreeAndGitLookAreKeptAndReadBack() throws Exception {
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll(), "P\t/a\t/a/.git\t/a\tmain\nR\t/a/.git\nworktree /a\n\nE\n", true, null, null));
-        entries.put("early", new HomeCache.Entry(new JSONObject().put("state", "connecting"), "", false, null, null));
+        entries.put("laptop", new HomeCache.Entry(poll(), "P\t/a\t/a/.git\t/a\tmain\nR\t/a/.git\nworktree /a\n\nE\n", true));
+        entries.put("early", new HomeCache.Entry(new JSONObject().put("state", "connecting"), "", false));
         Map<String, HomeCache.Entry> back = HomeCache.decode(HomeCache.encode(entries));
 
         assertEquals(1, back.size());
@@ -50,20 +50,8 @@ public final class HomeCacheTest {
         assertTrue(look.allTruncated);
     }
 
-    @Test public void wolfsOrderIsKeptSoAColdLaunchDrawsInIt() throws Exception {
-        JSONObject order = new JSONObject().put("groups", new JSONArray().put("herdr"));
-        Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll(), "", false, order, "rev-1"));
-        entries.put("plain", new HomeCache.Entry(poll(), "", false, null, null));
-        Map<String, HomeCache.Entry> back = HomeCache.decode(HomeCache.encode(entries));
-        assertEquals(order.toString(), back.get("laptop").order.toString());
-        assertEquals("the revision it was read on", "rev-1", back.get("laptop").orderRevision);
-        assertNull("a core without one has none", back.get("plain").order);
-        assertNull(back.get("plain").orderRevision);
-    }
-
     @Test public void noGitLookIsNullNotEmpty() throws Exception {
-        assertNull(new HomeCache.Entry(poll(), "", false, null, null).look());
+        assertNull(new HomeCache.Entry(poll(), "", false).look());
     }
 
     @Test public void anUnreadableOrOtherVersionCacheIsEmpty() {
@@ -77,7 +65,7 @@ public final class HomeCacheTest {
         File dir = tmp.newFolder();
         File file = new File(dir, HomeCache.FILE_NAME);
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
-        entries.put("laptop", new HomeCache.Entry(poll(), "", false, null, null));
+        entries.put("laptop", new HomeCache.Entry(poll(), "", false));
         HomeCache.write(file, HomeCache.encode(entries));
         HomeCache.write(file, HomeCache.encode(entries));
         assertEquals(1, HomeCache.read(file).size());

@@ -182,10 +182,10 @@ public final class FleetReposTest {
         // Both draw FleetTree.sections (FleetTreeTest): each heading keyed, folded and counted by its
         // own section's fold and fold kind, set once; only a section's idle row has a fold of its own.
         String home = SourceText.of("HomeActivity");
-        int at = home.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n");
-        assertTrue(at > 0);
+        int at = home.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n");
+        assertTrue("Home draws the named groups too", at > 0);
         String homeLoop = SourceText.code(home.substring(at, home.indexOf("        return rows;", at)));
-        assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n"
+        assertTrue(homeLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n"
                 + "            Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));\n"
                 + "            group.fold = m + \"/\" + section.fold;\n"
                 + "            group.foldedByDefault = section.foldedAtRestOnHome();\n"
@@ -200,12 +200,11 @@ public final class FleetReposTest {
                 + "                        String tag = \"deacon\".equals(node.member.role) ? \"another deacon\" : null;\n"
                 + "                        group.kids.add(agentTree(m, node, tag));"));
         String rail = SourceText.of("RailController");
-        at = rail.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n");
+        at = rail.indexOf("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n");
         assertTrue(at > 0);
-        String railLoop = SourceText.code(rail.substring(at, rail.indexOf("    private static String railCheckoutKey(", at)))
-                .replaceAll("\n[ \t]*\n", "\n");
-        assertTrue(railLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree)) {\n"
-                + "            String key = railKey(host, section.railFold());\n"
+        String railLoop = SourceText.code(rail.substring(at, rail.indexOf("    private static String railCheckoutKey(", at)));
+        assertTrue(railLoop.startsWith("        for (FleetTree.Section section : FleetTree.sections(tree, true)) {\n"
+                + "            String key = railFold(railKey(host, section.fold), section.foldKind());\n"
                 + "            boolean folded = railFolded(key);\n"));
         assertTrue(railLoop.contains("railHeader(host, live, current, id, section.title, section.meta(folded), key,\n"
                 + "                    folded, 0, \"\", order, keep);"));

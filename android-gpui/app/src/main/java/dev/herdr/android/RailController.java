@@ -102,7 +102,7 @@ final class RailController {
         if (until != null && android.os.SystemClock.uptimeMillis() < until) return droppedOrders.get(hostId);
         droppedOrders.remove(hostId);
         droppedUntil.remove(hostId);
-        return railOrders.of(hostId, RemoteHostStore.connectionRevision(hostId));
+        return railOrders.get(hostId);
     }
 
     /**
@@ -153,8 +153,8 @@ final class RailController {
                 reply -> regroup(current, leads, i + 1, group, then), () -> refreshSidebar(true));
     }
 
-    /** Each machine's projects.order as last read on its profile's revision, and its tree as last drawn (a drop plans on it). */
-    private final HostOrders railOrders = new HostOrders();
+    /** Each machine's projects.order as last read, and its tree as last drawn (a drop plans on it). */
+    private final java.util.Map<String, org.json.JSONObject> railOrders = new java.util.HashMap<>();
     final java.util.Map<String, FleetTree.PmTree> railTrees = new java.util.HashMap<>();
 
     /** Reused rail rows, so a sampler refresh never replaces the view under a finger. */
@@ -211,7 +211,6 @@ final class RailController {
         java.util.Set<String> keep = new java.util.HashSet<>();
         // The machine a terminal is on leads the rail; the others follow in
         // saved order, so the top of the rail always names where you are.
-        railOrders.keepOnly(savedIds);
         java.util.List<SavedRemoteHost> hosts = new java.util.ArrayList<>(a.savedHosts);
         for (int h = 0; h < hosts.size(); h++) {
             if (hosts.get(h).id.equals(a.currentHostId)) { hosts.add(0, hosts.remove(h)); break; }
@@ -296,11 +295,8 @@ final class RailController {
         }
         if (live && current != null) maybeRailGitLook(host, current, members);
         FleetTree.Fleet fleet = FleetTree.build(members, FleetPanes.LOOKS.get(host.id));
-        // Wolf's order of this machine's groups, repos and PMs: its live doc, else its mirror's, on that
-        // connection's revision; the last one read when this read has none.
-        if (live && current != null) railOrders.read(host.id, current.connectionRevision, current.projectsOrder);
-        HostOrders.Seen mirrored = live || sample == null ? null : sample.order;
-        if (mirrored != null) railOrders.read(host.id, mirrored.revision, mirrored.order);
+        // Wolf's order of this machine's groups, repos and PMs: its live doc, else the last one read.
+        if (live && current != null && current.projectsOrder != null) railOrders.put(host.id, current.projectsOrder);
         fleet.order = orderOf(host.id);
         FleetTree.PmTree tree = FleetTree.pmTree(fleet);
         railTrees.put(host.id, tree);
@@ -403,8 +399,8 @@ final class RailController {
                     order, keep);
         }
         // PMs labelled herdr.group=<name>, in their named groups above the repositories (factory-r8f.6).
-        for (FleetTree.Section section : FleetTree.sections(tree)) {
-            String key = railKey(host, section.railFold());
+        for (FleetTree.Section section : FleetTree.sections(tree, true)) {
+            String key = railFold(railKey(host, section.fold), section.foldKind());
             boolean folded = railFolded(key);
             String id;
             switch (section.kind) {
@@ -597,7 +593,7 @@ final class RailController {
     }
 
     private boolean railFolded(String foldKey) {
-        return FleetTree.railFolded(foldKey, collapsedRepos());
+        return foldKey.endsWith(":open") != collapsedRepos().contains(foldKey);
     }
 
     /** Project folds (opened projects live in the rail's fold set as ":open" keys). */

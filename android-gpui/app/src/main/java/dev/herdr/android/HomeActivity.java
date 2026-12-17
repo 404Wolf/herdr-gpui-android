@@ -75,8 +75,6 @@ public final class HomeActivity extends Activity {
          * the last session) and nothing on it can be opened or started.
          */
         long liveHandle;
-        /** The profile revision the session in {@link #handle} was opened on (its polls' orders are read on it). */
-        String handleRevision;
         /** The git look's text as the core sent it, kept for the cache. */
         String gitText = "";
         boolean gitTruncated;
@@ -109,8 +107,6 @@ public final class HomeActivity extends Activity {
     private final HomeNavigation navigation = new HomeNavigation();
     private final ExecutorService worker = Executors.newFixedThreadPool(4);
     private final Map<String, Machine> machines = new LinkedHashMap<>();
-    /** Each machine's projects.order as this Home last read it (HostOrders). */
-    private final HostOrders orders = new HostOrders();
     /** Folded rows (and "open:" rows that start folded), kept across launches. */
     private final Set<String> collapsed = new HashSet<>();
     /** Git looks: at most every GIT_MS per machine, sooner (GIT_NEW_MS) for a new folder. */
@@ -368,15 +364,12 @@ public final class HomeActivity extends Activity {
                 machine.gitText = entry.git;
                 machine.gitTruncated = entry.gitTruncated;
                 if (machine.git == null) machine.git = entry.look();
-                // Only for the revision it was read on, and only where this Home has read none.
-                orders.seed(host.id, host.connectionRevision, entry.orderRevision, entry.order);
             }
             next.put(host.id, machine);
         }
         for (Machine gone : machines.values()) if (gone.handle > 0) RemoteNative.close(gone.handle);
         machines.clear();
         machines.putAll(next);
-        orders.keepOnly(machines.keySet());
         for (Machine machine : machines.values()) {
             if (!"tcp".equals(machine.host.transport) && !"iroh".equals(machine.host.transport)) continue;
             if (machine.host.expectedFingerprint.isEmpty()) {
@@ -407,8 +400,7 @@ public final class HomeActivity extends Activity {
         Map<String, HomeCache.Entry> entries = new LinkedHashMap<>();
         for (Machine machine : machines.values()) {
             if (HomeCache.hasTree(machine.view)) {
-                entries.put(machine.host.id, new HomeCache.Entry(machine.view, machine.gitText, machine.gitTruncated,
-                        orders.of(machine.host.id, machine.host.connectionRevision), machine.host.connectionRevision));
+                entries.put(machine.host.id, new HomeCache.Entry(machine.view, machine.gitText, machine.gitTruncated));
             }
         }
         if (entries.isEmpty()) return;
@@ -465,10 +457,7 @@ public final class HomeActivity extends Activity {
                     if (ready > 0) RemoteNative.close(ready);
                     return;
                 }
-                if (ready > 0) {
-                    machine.handle = ready;
-                    machine.handleRevision = host.connectionRevision;
-                }
+                if (ready > 0) machine.handle = ready;
                 else { machine.state = "closed"; machine.status = reason; }
                 render(false);
             });
@@ -493,7 +482,6 @@ public final class HomeActivity extends Activity {
                 if (HomeCache.hasTree(view)) {
                     machine.view = view;
                     machine.liveHandle = handle;
-                    orders.read(machine.host.id, machine.handleRevision, FleetTree.orderOf(view));
                 }
                 machine.status = view.optString("status", "");
                 if ("closed".equals(state)) {
@@ -845,9 +833,7 @@ public final class HomeActivity extends Activity {
         key.append(shared == null ? "" : shared).append('\n');
         for (Machine machine : machines.values()) {
             key.append(machine.host.id).append(machine.state).append(machine.status).append(machine.ui).append(live(machine))
-                    .append(machine.git == null ? 0 : System.identityHashCode(machine.git))
-                    .append(String.valueOf(orders.of(machine.host.id, machine.host.connectionRevision)))
-                    .append('\n');
+                    .append(machine.git == null ? 0 : System.identityHashCode(machine.git)).append('\n');
             for (Map.Entry<String, List<Agent>> space : spaces(machine).entrySet()) {
                 key.append(space.getKey()).append('\n');
                 for (Agent agent : space.getValue()) {
@@ -1022,8 +1008,6 @@ public final class HomeActivity extends Activity {
             machine.gitAt = Math.max(machine.gitAt, FleetPanes.LOOKED_AT.getOrDefault(machine.host.id, 0L));
         }
         FleetTree.Fleet fleet = FleetTree.build(all, machine.git);
-        // Wolf's order of its groups, repos and PMs: the last one read on this profile's revision.
-        fleet.order = orders.of(machine.host.id, machine.host.connectionRevision);
         FleetTree.PmTree tree = FleetTree.pmTree(fleet);
         // A cached view is drawn as it was, in full colour (the machine row says
         // offline); it is live only once this session lists terminals.
@@ -1198,7 +1182,7 @@ public final class HomeActivity extends Activity {
     private List<Row> bodyRows(Machine machine, FleetTree.PmTree tree, boolean ready) {
         String m = machine.host.id;
         List<Row> rows = new ArrayList<>();
-        for (FleetTree.Section section : FleetTree.sections(tree)) {
+        for (FleetTree.Section section : FleetTree.sections(tree, true)) {
             Row group = new Row((guide, self) -> groupLine(guide, self, section.title, section.meta(folded(self))));
             group.fold = m + "/" + section.fold;
             group.foldedByDefault = section.foldedAtRestOnHome();

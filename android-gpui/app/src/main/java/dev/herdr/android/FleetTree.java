@@ -47,6 +47,7 @@ final class FleetTree {
         String placement() {
             return role + '\t' + project + '\t' + parent + '\t' + cwd + '\t' + group;
         }
+
         /** Tells it from another agent here with the same name: its folder, or "2" (AgentNames.disambiguate). */
         String nameNote = "";
         /** The foreground program's name, when the core says ("" when unknown). */
@@ -832,22 +833,16 @@ final class FleetTree {
      * under the Deacon or a PM (helpers, workers, leftovers) waits behind its
      * chevron; once a PM is opened, its workers show their own sub-agents.
      */
+    static boolean foldedByDefault(Fold fold) {
+        return fold != Fold.AGENT && fold != Fold.REPO && fold != Fold.GROUP;
+    }
+
     /**
-     * The rail's stored-fold rule, as old as its fold set (rail_collapsed): a key ending in ":open"
-     * names a row that starts folded, which the key's presence opens; any other key's presence folds
-     * it. Kept as is so no stored bit changes meaning.
+     * The rail's stored-fold rule (RailController.railFolded, as old as its fold set): a key
+     * ending in ":open" names a row that starts folded, which the key's presence opens.
      */
     static boolean foldedAtRest(String railKey) {
         return railKey.endsWith(":open");
-    }
-
-    /** Whether the rail's row under {@code railKey} is folded, with {@code stored} its fold set. */
-    static boolean railFolded(String railKey, java.util.Set<String> stored) {
-        return foldedAtRest(railKey) != stored.contains(railKey);
-    }
-
-    static boolean foldedByDefault(Fold fold) {
-        return fold != Fold.AGENT && fold != Fold.REPO && fold != Fold.GROUP;
     }
 
     // A step deeper than the 16dp it was: rows inside a group or a repo read as inside it (Wolf, factory-r8f.8).
@@ -1292,14 +1287,6 @@ final class FleetTree {
     }
 
     /**
-     * A poll's projects.order (the core's doc of Wolf's order of groups, repos and PMs, as the
-     * desktop keeps it), or null when the core has none. Home and the rail read it here.
-     */
-    static org.json.JSONObject orderOf(org.json.JSONObject view) {
-        return view == null ? null : view.optJSONObject("projects_order");
-    }
-
-    /**
      * One top-level section of a machine's tree under its Deacon, as Home and the rail both draw
      * it: a named group of PMs, a repository, Outside git, or Other agents; its heading, the
      * meta beside it, and how it folds.
@@ -1335,26 +1322,21 @@ final class FleetTree {
         }
 
         /**
-         * Its key in the rail's fold set, under the machine's: {@link #fold}, marked ":open" when its
-         * kind starts folded. A group or repository whose own name ends in ":open" reads as marked
-         * too ({@link #railFolded}); fixing that needs its stored keys moved, so it stays.
+         * Its key in the rail's fold set, under the machine's, as the rail builds it: {@link #fold},
+         * marked ":open" when its kind starts folded. A group or repository whose own name ends in
+         * ":open" reads as marked too; fixing that needs the stored keys moved, so it stays.
          */
         String railFold() {
             return foldedByDefault(foldKind()) ? fold + ":open" : fold;
         }
 
-        /** Whether it starts folded on the rail, by the rail's rule for its key. */
-        boolean foldedAtRest() {
-            return FleetTree.foldedAtRest(railFold());
-        }
-
         /**
-         * Whether it starts folded on Home. A group heading, new to Home, follows the rail's rule,
-         * so both agree; a repository and the foot sections keep Home's own default for their kind,
-         * as Home always had it (its stored folds mean what they meant).
+         * Whether it starts folded on Home. A group heading, new to Home, starts as the rail's does
+         * (by the rail's rule for its key), so both agree; a repository and the foot sections keep
+         * Home's own default for their kind, as on main (its stored folds mean what they meant).
          */
         boolean foldedAtRestOnHome() {
-            return kind == Kind.GROUP ? foldedAtRest() : foldedByDefault(foldKind());
+            return kind == Kind.GROUP ? foldedAtRest(railFold()) : foldedByDefault(foldKind());
         }
 
         /** Beside the heading: a group's or repository's counts (their totals while folded); else a count. */
@@ -1364,14 +1346,15 @@ final class FleetTree {
     }
 
     /**
-     * {@code tree}'s sections in the order Home and the rail draw them: the named groups, the
-     * repositories, then Outside git and Other agents when they hold anything; Other agents'
-     * count says "!" when one of them is blocked. A grouped PM is in its group only, so a view
-     * that skips the groups loses it.
+     * {@code tree}'s sections in the order they are drawn: the named groups (when
+     * {@code groups}), the repositories, then Outside git and Other agents when they hold
+     * anything; Other agents' count says "!" when one of them is blocked.
      */
-    static List<Section> sections(PmTree tree) {
+    static List<Section> sections(PmTree tree, boolean groups) {
         List<Section> out = new ArrayList<>();
-        for (RepoRow group : tree.groups) out.add(new Section(Section.Kind.GROUP, group.name, "group/" + group.key, group, ""));
+        if (groups) {
+            for (RepoRow group : tree.groups) out.add(new Section(Section.Kind.GROUP, group.name, "group/" + group.key, group, ""));
+        }
         for (RepoRow repo : tree.repos) out.add(new Section(Section.Kind.REPO, repo.name, "repo/" + repo.key, repo, ""));
         if (tree.outsideCount() > 0) {
             out.add(new Section(Section.Kind.OUTSIDE, "Outside git", "outside", null, "" + tree.outsideCount()));
